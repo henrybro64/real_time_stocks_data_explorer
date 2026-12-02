@@ -1447,3 +1447,561 @@ def test_twse_ok_with_empty_data_is_provider_validation(
         key_stats_service._fetch_twse_daily_pe_snapshot(date(2024, 6, 28))
     assert str(excinfo.value) == "provider_validation:TWSE_PE_empty_data"
     key_stats_service.clear_official_pe_snapshot_cache()
+
+
+def _tw_stock(*, stock_id: str, symbol: str, exchange: str, name: str = "Test Co"):
+    return stock_record(
+        stock_id,
+        market="TW",
+        symbol=symbol,
+        name=name,
+        exchange=exchange,
+        currency="TWD",
+        timezone="Asia/Taipei",
+    )
+
+
+def _official_row(
+    *,
+    pe_ratio=18.5,
+    pe_status=None,
+    price_used=100.0,
+    pb_ratio=2.4,
+    dividend_yield=1.8,
+):
+    return {
+        "peRatio": pe_ratio,
+        "peStatus": pe_status,
+        "priceUsed": price_used,
+        "pbRatio": pb_ratio,
+        "dividendYieldPercent": dividend_yield,
+    }
+
+
+def _freeze_key_stats_now(monkeypatch: pytest.MonkeyPatch, fixed_now: datetime) -> None:
+    """Freeze ``key_stats_service.datetime.now`` for Taipei lookback anchoring."""
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # noqa: ANN001
+            if tz is None:
+                return fixed_now.replace(tzinfo=None)
+            return fixed_now.astimezone(tz)
+
+    monkeypatch.setattr(key_stats_service, "datetime", _FrozenDateTime)
+
+
+def _pe_url_session_day(url: str) -> str:
+    from urllib.parse import parse_qs, urlparse
+
+    raw = (parse_qs(urlparse(url).query).get("date") or [""])[0]
+    if "/" in raw:
+        year, month, day = raw.split("/")
+        return f"{year}-{month}-{day}"
+    return f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
+
+
+def _twse_bwibbu_payload(
+    *,
+    symbol: str,
+    publication_yyyymmdd: str,
+    pe: str = "18.50",
+    price: str = "100.00",
+    pb: str = "2.40",
+    dividend_yield: str = "1.80",
+) -> dict:
+    return {
+        "stat": "OK",
+        "date": publication_yyyymmdd,
+        "fields": ["證券代號", "本益比", "收盤價", "股價淨值比", "殖利率(%)"],
+        "data": [[symbol, pe, price, pb, dividend_yield]],
+    }
+
+
+def _tpex_pe_qry_payload(
+    *,
+    symbol: str,
+    publication_yyyymmdd: str,
+    pe: str = "18.50",
+    pb: str = "2.40",
+    dividend_yield: str = "1.80",
+) -> dict:
+    return {
+        "stat": "ok",
+        "date": publication_yyyymmdd,
+        "tables": [
+            {
+                "fields": [
+                    "股票代號",
+                    "公司名稱",
+                    "本益比",
+                    "每股股利",
+                    "股利年度",
+                    "殖利率(%)",
+                    "股價淨值比",
+                    "財報年/季",
+                ],
+                "data": [
+                    [symbol, "Test Co", pe, "6.5", "113", dividend_yield, pb, "113/1"]
+                ],
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("stock_id", "symbol", "exchange", "fetch_attr", "source_label"),
+    [
+        ("TW:6202", "6202", "TWSE", "_fetch_twse_daily_pe_snapshot", "TWSE official daily P/E"),
+        ("TW:6451", "6451", "TPEx", "_fetch_tpex_daily_pe_snapshot", "TPEx official daily P/E"),
+    ],
+)
+@pytest.mark.parametrize("public_fn_name", ["get_key_statistics", "get_valuation_statistics"])
+@pytest.mark.parametrize(
+    ("fixed_now", "expected_first_day"),
+    [
+        # 2026-11-29T16:30Z == Monday 2026-11-30 00:30 Asia/Taipei
+        (datetime(2026, 11, 29, 16, 30, tzinfo=ZoneInfo("UTC")), "2026-11-30"),
+        # Sunday morning Taipei → first weekday lookback is Friday 2026-11-27
+        (datetime(2026, 11, 29, 10, 0, tzinfo=ZoneInfo("Asia/Taipei")), "2026-11-27"),
+    ],
+)
+def test_tw_valuation_without_quote_success_preserves_publication_date(
+    monkeypatch,
+    stock_id: str,
+    symbol: str,
+    exchange: str,
+    fetch_attr: str,
+    source_label: str,
+    public_fn_name: str,
+    fixed_now: datetime,
+    expected_first_day: str,
+) -> None:
+    """Cold quote cache must still apply official TW valuation (#362)."""
+    stock = _tw_stock(stock_id=stock_id, symbol=symbol, exchange=exchange)
+    _patch_common(monkeypatch, stock, None)
+    _freeze_key_stats_now(monkeypatch, fixed_now)
+    seen_days: list = []
+
+    def fake_snapshot(target_day):
+        seen_days.append(target_day)
+        return ({symbol: _official_row()}, "2026-11-28")
+
+    monkeypatch.setattr(key_stats_service, fetch_attr, fake_snapshot)
+
+    payload = getattr(key_stats_service, public_fn_name)(stock_id)
+
+    assert payload is not None
+    assert payload["peRatio"] == 18.5
+    assert payload["peRatioType"] == "official_daily"
+    assert payload["peRatioSource"] == source_label
+    assert payload["pbRatio"] == 2.4
+    assert payload["pbRatioType"] == "official_daily"
+    assert payload["dividendYieldPercent"] == 1.8
+    assert payload["dividendYieldType"] == "official_daily"
+    assert payload["valuationAsOf"] == "2026-11-28"
+    assert payload["valuationWarning"] is None
+    # Publication date from exchange — not the Taipei lookup anchor.
+    assert payload["valuationAsOf"] != expected_first_day
+    if public_fn_name == "get_key_statistics":
+        assert payload["lastPrice"] is None
+        assert payload["volume"] is None
+    assert seen_days
+    assert seen_days[0].isoformat() == expected_first_day
+
+
+def test_quote_local_date_uses_taipei_when_quote_missing_across_utc_midnight() -> None:
+    stock = _tw_stock(stock_id="TW:8358", symbol="8358", exchange="TPEx")
+    # 2026-11-28 16:30 UTC == 2026-11-29 00:30 Asia/Taipei
+    fixed_utc = datetime(2026, 11, 28, 16, 30, tzinfo=ZoneInfo("UTC"))
+    anchor = key_stats_service._quote_local_date(stock, None, now=fixed_utc)
+    assert anchor.isoformat() == "2026-11-29"
+    assert fixed_utc.date().isoformat() == "2026-11-28"
+
+
+@pytest.mark.parametrize("exchange", ["TWSE", "TPEx"])
+def test_tw_valuation_without_quote_authoritative_blank_pe(monkeypatch, exchange: str) -> None:
+    symbol = "6202" if exchange == "TWSE" else "6451"
+    stock_id = f"TW:{symbol}"
+    stock = _tw_stock(stock_id=stock_id, symbol=symbol, exchange=exchange)
+    _patch_common(monkeypatch, stock, None)
+    fetch_attr = (
+        "_fetch_twse_daily_pe_snapshot"
+        if exchange == "TWSE"
+        else "_fetch_tpex_daily_pe_snapshot"
+    )
+
+    def fake_snapshot(_day):
+        return (
+            {
+                symbol: _official_row(
+                    pe_ratio=None,
+                    pe_status="missing",
+                    pb_ratio=1.5,
+                    dividend_yield=0.5,
+                )
+            },
+            "2026-11-27",
+        )
+
+    monkeypatch.setattr(key_stats_service, fetch_attr, fake_snapshot)
+
+    for fn_name in ("get_key_statistics", "get_valuation_statistics"):
+        payload = getattr(key_stats_service, fn_name)(stock_id)
+        assert payload is not None
+        assert payload["peRatio"] is None
+        assert payload["pbRatio"] == 1.5
+        assert payload["dividendYieldPercent"] == 0.5
+        assert payload["valuationAsOf"] == "2026-11-27"
+        assert "did not report a usable P/E" in str(payload["valuationWarning"])
+
+
+@pytest.mark.parametrize("exchange", ["TWSE", "TPEx"])
+def test_tw_valuation_without_quote_transient_failure(monkeypatch, exchange: str) -> None:
+    symbol = "8358" if exchange == "TPEx" else "6202"
+    stock_id = f"TW:{symbol}"
+    stock = _tw_stock(stock_id=stock_id, symbol=symbol, exchange=exchange)
+    _patch_common(monkeypatch, stock, None)
+    fetch_attr = (
+        "_fetch_twse_daily_pe_snapshot"
+        if exchange == "TWSE"
+        else "_fetch_tpex_daily_pe_snapshot"
+    )
+
+    def boom(_day):
+        raise key_stats_service._PeFetchTransient("upstream timed out") from TimeoutError(
+            "upstream timed out"
+        )
+
+    monkeypatch.setattr(key_stats_service, fetch_attr, boom)
+
+    for fn_name in ("get_key_statistics", "get_valuation_statistics"):
+        payload = getattr(key_stats_service, fn_name)(stock_id)
+        assert payload is not None
+        assert payload["peRatio"] is None
+        warning = str(payload.get("valuationWarning") or "")
+        assert warning.startswith("transient_timeout:TimeoutError")
+        assert "official_pe_unavailable" not in warning
+
+
+@pytest.mark.parametrize("exchange", ["TWSE", "TPEx"])
+def test_tw_valuation_without_quote_definitive_no_data(monkeypatch, exchange: str) -> None:
+    symbol = "6202" if exchange == "TWSE" else "6451"
+    stock_id = f"TW:{symbol}"
+    stock = _tw_stock(stock_id=stock_id, symbol=symbol, exchange=exchange)
+    _patch_common(monkeypatch, stock, None)
+    fetch_attr = (
+        "_fetch_twse_daily_pe_snapshot"
+        if exchange == "TWSE"
+        else "_fetch_tpex_daily_pe_snapshot"
+    )
+    monkeypatch.setattr(key_stats_service, fetch_attr, lambda _day: None)
+
+    for fn_name in ("get_key_statistics", "get_valuation_statistics"):
+        payload = getattr(key_stats_service, fn_name)(stock_id)
+        assert payload is not None
+        assert payload["peRatio"] is None
+        assert payload["valuationWarning"] == "official_pe_no_recent_snapshot"
+        assert payload["valuationAsOf"] is None
+
+
+@pytest.mark.parametrize("exchange", ["TWSE", "TPEx"])
+def test_tw_valuation_without_quote_symbol_absent(monkeypatch, exchange: str) -> None:
+    symbol = "6202" if exchange == "TWSE" else "8358"
+    stock_id = f"TW:{symbol}"
+    stock = _tw_stock(stock_id=stock_id, symbol=symbol, exchange=exchange)
+    _patch_common(monkeypatch, stock, None)
+    fetch_attr = (
+        "_fetch_twse_daily_pe_snapshot"
+        if exchange == "TWSE"
+        else "_fetch_tpex_daily_pe_snapshot"
+    )
+    monkeypatch.setattr(
+        key_stats_service,
+        fetch_attr,
+        lambda _day: ({"9999": _official_row()}, "2026-11-27"),
+    )
+
+    for fn_name in ("get_key_statistics", "get_valuation_statistics"):
+        payload = getattr(key_stats_service, fn_name)(stock_id)
+        assert payload is not None
+        assert payload["peRatio"] is None
+        assert payload["valuationWarning"] == "official_pe_symbol_not_in_snapshot"
+        assert payload["valuationAsOf"] is None
+
+
+def test_tw_valuation_without_quote_flows_through_enrichment(monkeypatch) -> None:
+    from app.services.tw_research.enrichment import EnrichmentResult, _enrich_valuation
+
+    stock = _tw_stock(stock_id="TW:6202", symbol="6202", exchange="TWSE")
+    _patch_common(monkeypatch, stock, None)
+    monkeypatch.setattr(
+        key_stats_service,
+        "_fetch_twse_daily_pe_snapshot",
+        lambda _day: (
+            {"6202": _official_row(pe_ratio=22.1, pb_ratio=3.3, dividend_yield=2.2)},
+            "2026-11-26",
+        ),
+    )
+
+    stats = key_stats_service.get_valuation_statistics("TW:6202")
+    assert stats is not None
+    result = EnrichmentResult(stock_id="TW:6202", qualified=True)
+    _enrich_valuation(
+        result,
+        "TW:6202",
+        loader=lambda _sid: stats,
+        captured_at="2026-11-29T00:00:00Z",
+    )
+    assert result.fields["official_pe"].status == "ok"
+    assert result.fields["official_pe"].source_as_of == "2026-11-26"
+    assert result.fields["official_pe"].value["peRatio"] == 22.1
+    assert result.fields["official_pb"].status == "ok"
+    assert result.fields["official_pb"].value["pbRatio"] == 3.3
+    assert result.fields["official_dividend_yield"].status == "ok"
+    assert result.fields["official_dividend_yield"].value["dividendYieldPercent"] == 2.2
+
+
+def test_tw_valuation_without_quote_transient_marks_pb_yield_not_retrieved(
+    monkeypatch,
+) -> None:
+    from app.services.http_client import HttpFetchError
+    from app.services.tw_research.enrichment import EnrichmentResult, _enrich_valuation
+
+    stock = _tw_stock(stock_id="TW:8358", symbol="8358", exchange="TPEx")
+    _patch_common(monkeypatch, stock, None)
+
+    def boom(_day):
+        raise key_stats_service._PeFetchTransient("rate limited") from HttpFetchError(
+            "HTTP 429",
+            status_code=429,
+            classification="rate_limited",
+            retry_after_seconds=7,
+        )
+
+    monkeypatch.setattr(key_stats_service, "_fetch_tpex_daily_pe_snapshot", boom)
+    stats = key_stats_service.get_valuation_statistics("TW:8358")
+    assert stats is not None
+    result = EnrichmentResult(stock_id="TW:8358", qualified=True)
+    _enrich_valuation(
+        result,
+        "TW:8358",
+        loader=lambda _sid: stats,
+        captured_at="2026-11-29T00:00:00Z",
+    )
+    assert result.fields["official_pe"].status == "unavailable"
+    assert result.fields["official_pe"].source_as_of is None
+    assert str(result.fields["official_pe"].reason).startswith("rate_limited")
+    assert result.fields["official_pb"].reason == "official_pb_not_retrieved"
+    assert result.fields["official_dividend_yield"].reason == "official_yield_not_retrieved"
+
+
+@pytest.mark.parametrize(
+    ("stock_id", "symbol", "exchange", "source_label"),
+    [
+        ("TW:6202", "6202", "TWSE", "TWSE official daily P/E"),
+        ("TW:6451", "6451", "TPEx", "TPEx official daily P/E"),
+    ],
+)
+@pytest.mark.parametrize("public_fn_name", ["get_key_statistics", "get_valuation_statistics"])
+def test_tw_valuation_without_quote_http_seam_success(
+    monkeypatch: pytest.MonkeyPatch,
+    stock_id: str,
+    symbol: str,
+    exchange: str,
+    source_label: str,
+    public_fn_name: str,
+) -> None:
+    from app.services import http_client
+
+    stock = _tw_stock(stock_id=stock_id, symbol=symbol, exchange=exchange)
+    _patch_common(monkeypatch, stock, None)
+    # Monday 00:30 Taipei while UTC is still Sunday.
+    _freeze_key_stats_now(
+        monkeypatch, datetime(2026, 11, 29, 16, 30, tzinfo=ZoneInfo("UTC"))
+    )
+    key_stats_service.clear_official_pe_snapshot_cache()
+    publication = "20261128"
+    calls: list[str] = []
+
+    def fake_fetch_json(url, **_kwargs):
+        calls.append(url)
+        if exchange == "TWSE":
+            return _twse_bwibbu_payload(symbol=symbol, publication_yyyymmdd=publication)
+        return _tpex_pe_qry_payload(symbol=symbol, publication_yyyymmdd=publication)
+
+    monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
+    try:
+        payload = getattr(key_stats_service, public_fn_name)(stock_id)
+        assert payload is not None
+        assert payload["peRatio"] == 18.5
+        assert payload["pbRatio"] == 2.4
+        assert payload["dividendYieldPercent"] == 1.8
+        assert payload["peRatioSource"] == source_label
+        assert payload["valuationAsOf"] == "2026-11-28"
+        assert payload["valuationAsOf"] != "2026-11-30"
+        assert payload["valuationWarning"] is None
+        assert calls
+        assert _pe_url_session_day(calls[0]) == "2026-11-30"
+    finally:
+        key_stats_service.clear_official_pe_snapshot_cache()
+
+
+@pytest.mark.parametrize("exchange", ["TWSE", "TPEx"])
+def test_tw_valuation_without_quote_http_seam_rate_limited_negative_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    exchange: str,
+) -> None:
+    from app.services import http_client
+    from app.services.http_client import HttpFetchError
+
+    symbol = "6202" if exchange == "TWSE" else "6451"
+    stock_id = f"TW:{symbol}"
+    stock = _tw_stock(stock_id=stock_id, symbol=symbol, exchange=exchange)
+    _patch_common(monkeypatch, stock, None)
+    _freeze_key_stats_now(
+        monkeypatch, datetime(2026, 11, 30, 10, 0, tzinfo=ZoneInfo("Asia/Taipei"))
+    )
+    key_stats_service.clear_official_pe_snapshot_cache()
+    calls: list[str] = []
+
+    def fake_fetch_json(url, **_kwargs):
+        calls.append(url)
+        raise HttpFetchError(
+            f"Retryable HTTP 429 from {url}",
+            status_code=429,
+            classification="rate_limited",
+            retry_after_seconds=7,
+        )
+
+    monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
+    try:
+        first = key_stats_service.get_key_statistics(stock_id)
+        assert first is not None
+        assert len(calls) == 1
+        warning = str(first.get("valuationWarning") or "")
+        assert warning.startswith("rate_limited")
+
+        second = key_stats_service.get_key_statistics(stock_id)
+        assert second is not None
+        assert len(calls) == 1
+        second_warning = str(second.get("valuationWarning") or "")
+        assert "negative_cache" in second_warning
+        assert second_warning.startswith("rate_limited")
+    finally:
+        key_stats_service.clear_official_pe_snapshot_cache()
+
+
+def test_tw_valuation_without_quote_http_seam_shared_day_cache_two_symbols(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import http_client
+
+    stocks = {
+        "TW:6202": _tw_stock(stock_id="TW:6202", symbol="6202", exchange="TWSE"),
+        "TW:2330": _tw_stock(stock_id="TW:2330", symbol="2330", exchange="TWSE"),
+    }
+    monkeypatch.setattr(quote_service, "get_stock", lambda sid: stocks.get(sid))
+    monkeypatch.setattr(quote_service, "get_quote", lambda _sid: None)
+    monkeypatch.setattr(key_stats_service, "_tw_from_candles", lambda _s, base: dict(base))
+    monkeypatch.setattr(
+        key_stats_service, "_finnhub_enrich", lambda payload, _s: dict(payload)
+    )
+    _freeze_key_stats_now(
+        monkeypatch, datetime(2026, 11, 30, 10, 0, tzinfo=ZoneInfo("Asia/Taipei"))
+    )
+    key_stats_service.clear_official_pe_snapshot_cache()
+    calls: list[str] = []
+
+    def fake_fetch_json(url, **_kwargs):
+        calls.append(url)
+        return {
+            "stat": "OK",
+            "date": "20261128",
+            "fields": ["證券代號", "本益比", "收盤價", "股價淨值比", "殖利率(%)"],
+            "data": [
+                ["6202", "18.50", "100.00", "2.40", "1.80"],
+                ["2330", "22.10", "900.00", "3.30", "2.20"],
+            ],
+        }
+
+    monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
+    try:
+        first = key_stats_service.get_key_statistics("TW:6202")
+        second = key_stats_service.get_key_statistics("TW:2330")
+        assert first is not None and second is not None
+        assert first["peRatio"] == 18.5
+        assert second["peRatio"] == 22.1
+        assert len(calls) == 1
+    finally:
+        key_stats_service.clear_official_pe_snapshot_cache()
+
+
+@pytest.mark.parametrize("exchange", ["TWSE", "TPEx"])
+def test_tw_valuation_without_quote_http_seam_skips_today_no_data(
+    monkeypatch: pytest.MonkeyPatch,
+    exchange: str,
+) -> None:
+    from app.services import http_client
+
+    symbol = "6202" if exchange == "TWSE" else "6451"
+    stock_id = f"TW:{symbol}"
+    stock = _tw_stock(stock_id=stock_id, symbol=symbol, exchange=exchange)
+    _patch_common(monkeypatch, stock, None)
+    _freeze_key_stats_now(
+        monkeypatch, datetime(2026, 11, 30, 10, 0, tzinfo=ZoneInfo("Asia/Taipei"))
+    )
+    key_stats_service.clear_official_pe_snapshot_cache()
+    seen_days: list[str] = []
+
+    def fake_fetch_json(url, **_kwargs):
+        day = _pe_url_session_day(url)
+        seen_days.append(day)
+        if day == "2026-11-30":
+            return {"stat": "很抱歉，沒有符合條件的資料!"}
+        if exchange == "TWSE":
+            return _twse_bwibbu_payload(symbol=symbol, publication_yyyymmdd="20261127")
+        return _tpex_pe_qry_payload(symbol=symbol, publication_yyyymmdd="20261127")
+
+    monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
+    try:
+        payload = key_stats_service.get_key_statistics(stock_id)
+        assert payload is not None
+        assert seen_days[:2] == ["2026-11-30", "2026-11-27"]
+        assert payload["valuationAsOf"] == "2026-11-27"
+        assert payload["peRatio"] == 18.5
+        assert payload["valuationAsOf"] != "2026-11-30"
+    finally:
+        key_stats_service.clear_official_pe_snapshot_cache()
+
+
+def test_us_valuation_without_quote_unchanged(monkeypatch) -> None:
+    from app.services import http_client
+
+    stock = stock_record(
+        "US:AAPL",
+        market="US",
+        symbol="AAPL",
+        name="Apple Inc.",
+        exchange="NASDAQ",
+        currency="USD",
+        timezone="America/New_York",
+    )
+    _patch_common(monkeypatch, stock, None)
+    calls: list[str] = []
+
+    def fake_fetch_json(url, **_kwargs):
+        calls.append(url)
+        raise AssertionError(f"US cold-quote path must not call fetch_json: {url}")
+
+    monkeypatch.setattr(http_client, "fetch_json", fake_fetch_json)
+
+    assert key_stats_service.get_valuation_statistics("US:AAPL") is None
+
+    payload = key_stats_service.get_key_statistics("US:AAPL")
+    assert payload is not None
+    assert payload["lastPrice"] is None
+    assert payload["peRatio"] is None
+    assert payload["peRatioType"] is None
+    assert payload["valuationAsOf"] is None
+    assert calls == []

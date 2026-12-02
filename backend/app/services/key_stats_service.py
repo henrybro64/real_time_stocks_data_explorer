@@ -507,14 +507,32 @@ def _finnhub_enrich(out: dict[str, object], stock: StockRecord) -> dict[str, obj
     return out
 
 
-def _quote_local_date(stock: StockRecord, quote_record: QuoteRecord) -> date:
-    raw_timestamp = quote_record.timestamp.strip()
-    if raw_timestamp:
-        try:
-            return datetime.fromisoformat(raw_timestamp).astimezone(ZoneInfo(stock.timezone)).date()
-        except ValueError:
-            pass
-    return date.today()
+def _quote_local_date(
+    stock: StockRecord,
+    quote_record: QuoteRecord | None,
+    *,
+    now: datetime | None = None,
+) -> date:
+    """Local calendar date used to anchor the bounded weekday PE lookback.
+
+    When a quote is missing (cold cache), use the current date in the stock's
+    timezone — never invent a provider publication date from this anchor.
+    """
+    if quote_record is not None:
+        raw_timestamp = (quote_record.timestamp or "").strip()
+        if raw_timestamp:
+            try:
+                return (
+                    datetime.fromisoformat(raw_timestamp)
+                    .astimezone(ZoneInfo(stock.timezone))
+                    .date()
+                )
+            except ValueError:
+                pass
+    current = now or datetime.now(ZoneInfo(stock.timezone))
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=ZoneInfo(stock.timezone))
+    return current.astimezone(ZoneInfo(stock.timezone)).date()
 
 
 def _recent_weekdays(anchor: date, limit: int = 5) -> list[date]:
@@ -984,15 +1002,23 @@ def _fetch_tpex_daily_pe_snapshot(
 def _apply_tw_official_valuation(
     out: dict[str, object],
     stock: StockRecord,
-    quote_record: QuoteRecord,
+    quote_record: QuoteRecord | None,
+    *,
+    now: datetime | None = None,
 ) -> tuple[dict[str, object], bool]:
+    """Apply TWSE/TPEx official daily valuation.
+
+    ``quote_record`` may be ``None`` (cold quote cache). Lookback still anchors
+    on the stock timezone's current date; ``valuationAsOf`` remains the
+    exchange publication date from the snapshot, never the lookup date.
+    """
     fetch_snapshot = _fetch_tpex_daily_pe_snapshot if stock.exchange == "TPEx" else _fetch_twse_daily_pe_snapshot
     source_label = "TPEx official daily P/E" if stock.exchange == "TPEx" else "TWSE official daily P/E"
     saw_official_snapshot = False
     last_transient: BaseException | None = None
     saw_no_data_only = False
 
-    for session_day in _recent_weekdays(_quote_local_date(stock, quote_record)):
+    for session_day in _recent_weekdays(_quote_local_date(stock, quote_record, now=now)):
         try:
             snapshot = fetch_snapshot(session_day)
         except _PeFetchTransient as exc:
@@ -1200,12 +1226,17 @@ def _apply_us_valuation(
 def _apply_valuation_enrichment(
     out: dict[str, object],
     stock: StockRecord,
-    quote_record: QuoteRecord,
+    quote_record: QuoteRecord | None,
 ) -> dict[str, object]:
     if stock.market == "TW":
         enriched, handled = _apply_tw_official_valuation(out, stock, quote_record)
         if handled:
             return enriched
+        return out
+
+    if quote_record is None:
+        # US / other markets still require a quote for price-anchored valuation.
+        return out
 
     if stock.market == "US":
         return _apply_us_valuation(out, stock, quote_record)
@@ -1280,18 +1311,25 @@ def _merge_range_markers(out: dict[str, object]) -> dict[str, object]:
     return merged
 
 
-def get_valuation_snapshot(stock: StockRecord, quote_record: QuoteRecord) -> dict[str, object]:
-    """Shared valuation-only helper for callers that already have stock and quote objects."""
+def get_valuation_snapshot(
+    stock: StockRecord,
+    quote_record: QuoteRecord | None,
+) -> dict[str, object]:
+    """Shared valuation helper for callers that already have stock (+ optional quote)."""
     return _apply_valuation_enrichment(_null_valuation(), stock, quote_record)
 
 
 def get_valuation_statistics(stock_id: str) -> dict[str, object] | None:
-    """Valuation-only lookup by stock id — does not fetch historical candles."""
+    """Valuation-only lookup by stock id — does not fetch historical candles.
+
+    Taiwan official valuation proceeds even when the quote cache is cold; US
+    still requires a quote because Yahoo/Finnhub PE paths are price-anchored.
+    """
     stock = quote_service.get_stock(stock_id)
     if stock is None:
         return None
     quote = quote_service.get_quote(stock_id)
-    if quote is None:
+    if quote is None and stock.market != "TW":
         return None
     return get_valuation_snapshot(stock, quote)
 
@@ -1338,7 +1376,6 @@ def get_key_statistics(stock_id: str) -> dict[str, object] | None:
         merged = _tw_from_candles(stock, base)
 
     enriched = _finnhub_enrich(merged, stock)
-    if quote is None:
-        # Cold quote cache: stock is known — return empty quote fields, not 404 (#275).
-        return _merge_range_markers(enriched)
+    # Cold quote cache: keep empty quote fields (#275). Taiwan official PE/P/B/yield
+    # still runs without a quote; US valuation remains quote-anchored.
     return _merge_range_markers(_apply_valuation_enrichment(enriched, stock, quote))
