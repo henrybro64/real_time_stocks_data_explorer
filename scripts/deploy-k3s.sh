@@ -182,11 +182,12 @@ build_images() {
     # Runtime ConfigMap cannot rewrite these; unknown SHA means the deploy
     # path forgot --build-arg or an old image is still being served.
     local frontend_build_sha="${BUILD_SHA:-$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
-    if [[ -z "${BUILD_SHA:-}" ]] && [[ -n "$(git -C "${ROOT_DIR}" status --porcelain 2>/dev/null || true)" ]]; then
-      # Dirty working tree must not look like a clean published SHA (#357).
-      if [[ "${frontend_build_sha}" != unknown ]] && [[ "${frontend_build_sha}" != *-dirty ]]; then
-        frontend_build_sha="${frontend_build_sha}-dirty"
-      fi
+    # Dirty working tree must not look like a clean published SHA (#357).
+    if [[ -z "${BUILD_SHA:-}" ]] \
+      && [[ -n "$(git -C "${ROOT_DIR}" status --porcelain 2>/dev/null || true)" ]] \
+      && [[ "${frontend_build_sha}" != unknown ]] \
+      && [[ "${frontend_build_sha}" != *-dirty ]]; then
+      frontend_build_sha="${frontend_build_sha}-dirty"
     fi
     local frontend_build_time="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
     echo "Building frontend image: ${FRONTEND_IMAGE} (BUILD_SHA=${frontend_build_sha})"
@@ -542,6 +543,7 @@ public_origin() {
       echo "STOCK_TICKER_HOSTNAME must be a hostname" >&2
       exit 1
       ;;
+    *) ;;
   esac
   printf '%s://%s' "$(public_scheme)" "${host}"
 }
@@ -700,6 +702,7 @@ _session_secret_is_placeholder() {
     dev-session-secret-change-me|k8s-dev-replace-with-openssl-rand-hex-32-chars-minimum-16|change-me|secret|session-secret)
       return 0
       ;;
+    *) ;;
   esac
   _has_placeholder_marker "${value}"
 }
@@ -711,6 +714,7 @@ _capture_token_is_placeholder() {
     k8s-dev-replace-with-random-capture-token|change-me|capture-token|replace-with-long-random-token)
       return 0
       ;;
+    *) ;;
   esac
   _has_placeholder_marker "${value}"
 }
@@ -723,8 +727,10 @@ _bootstrap_password_is_placeholder() {
     change-me-local-password|change-me|password|admin)
       return 0
       ;;
+    *)
+      return 1
+      ;;
   esac
-  return 1
 }
 
 _live_secret_data_value() {
@@ -808,6 +814,7 @@ preflight_live_auth_secrets() {
       1|true|yes|on)
         problems+=("${auth_label}/LOCAL_AUTH_RESET_PASSWORD is on: every API restart resets the bootstrap account's password. Turn it off after a one-time reset (#286)")
         ;;
+      *) ;;
     esac
     if [[ -n "${local_password}" ]] && _bootstrap_password_is_placeholder "${local_password}"; then
       problems+=("${auth_label}/LOCAL_AUTH_PASSWORD is a placeholder — clear BOTH LOCAL_AUTH_USERNAME and LOCAL_AUTH_PASSWORD (do not set a new password; that can overwrite a stored account when LOCAL_AUTH_RESET_PASSWORD is enabled)")
@@ -889,7 +896,8 @@ PY
 }
 
 _live_secret_keys() {
-  ${KUBECTL_CMD} -n "${NAMESPACE}" get secret "$1" \
+  local secret_name="$1"
+  ${KUBECTL_CMD} -n "${NAMESPACE}" get secret "${secret_name}" \
     -o go-template='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}' 2>/dev/null || true
 }
 
