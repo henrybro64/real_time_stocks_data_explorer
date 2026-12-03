@@ -668,4 +668,53 @@ describe("truthful execution status (#371)", () => {
     expect(historical).not.toContain("paused_auto");
     expect(historical).not.toContain("scheduling_unverified.");
   });
+
+  it("does not apply scheduling options when the run has no job id", () => {
+    const t = ((key: string) => key) as never;
+    const options = {
+      scheduleEnabled: false as const,
+      drain: { armed: false },
+      executionState: "failed",
+      applyToJobId: null,
+      now,
+    };
+    const unfinished = jobHistoryOptionLabel(
+      {
+        jobId: "fpj_hist_open",
+        status: "running",
+        createdAt: "2026-11-16T08:00:35.000Z",
+        cursor: 13,
+        processedCount: 13,
+        universeSize: 73,
+        pendingCount: 60,
+        leaseActive: false,
+        qualityStatus: "incomplete",
+      },
+      t,
+      "en",
+      options,
+    );
+    const completed = jobHistoryOptionLabel(
+      {
+        jobId: "fpj_hist_done",
+        status: "completed",
+        createdAt: "2026-11-01T02:00:00.000Z",
+        processedCount: 10,
+        universeSize: 10,
+        pendingCount: 0,
+        okCount: 10,
+        activeSnapshotId: "fps_done",
+        qualityStatus: "complete_attempted",
+      },
+      t,
+      "en",
+      options,
+    );
+    expect(unfinished).toContain("research.tw.plainStatus.scheduling_unverified");
+    expect(unfinished).not.toMatch(/paused/i);
+    expect(unfinished).not.toMatch(/failed/i);
+    expect(completed).toContain("research.tw.plainStatus.ready_for_candidates");
+    expect(completed).not.toMatch(/paused/i);
+    expect(completed).not.toMatch(/failed/i);
+  });
 });

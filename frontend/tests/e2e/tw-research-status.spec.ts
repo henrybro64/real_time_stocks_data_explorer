@@ -127,7 +127,7 @@ test("0/73 not started", async ({ page }) => {
   await expect(page.getByTestId("tw-research-investor-counts")).toContainText("已處理 0");
 });
 
-test("paused_manual when running without a live lease", async ({ page }) => {
+test("automatic collection is disabled when running without a live lease", async ({ page }) => {
   setE2eTwResearchFirstPass(
     page,
     fixture({

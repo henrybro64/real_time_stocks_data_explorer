@@ -1507,6 +1507,13 @@ export function TwResearchPage({
     });
   };
 
+  // A failed refetch with cached data means we only know the last state.
+  // Declared above the execution banner, which must not claim a live batch.
+  const progressRefreshFailed =
+    firstPassProgressQuery.isError && Boolean(firstPassProgressQuery.data);
+  const runRefreshFailed = researchRunQuery.isError && Boolean(researchRunQuery.data);
+  const investorStale = progressRefreshFailed || runRefreshFailed;
+
   const executionMessageFromState = (
     state: string,
     progress?: {
@@ -1535,12 +1542,22 @@ export function TwResearchPage({
       pending,
     });
     if (sharedKey) {
+      const activelyCollecting = state.trim().toLowerCase() === "actively_collecting";
+      // Cached actively_collecting is not a live batch once refresh has failed.
+      if (investorStale && activelyCollecting) {
+        return withProgress(
+          t("research.tw.plainStatus.scheduling_unverified", {
+            pending: pending ?? 0,
+            time: "",
+          }),
+        );
+      }
       const base = t(sharedKey as TranslationKey, {
         pending: pending ?? 0,
         time: "",
       });
       // A live batch is not "saved and idle"; skip the progress appendix.
-      if (state.trim().toLowerCase() === "actively_collecting") return base;
+      if (activelyCollecting) return base;
       return withProgress(base);
     }
     if (state === "waiting_for_retry") {
@@ -1604,6 +1621,7 @@ export function TwResearchPage({
     researchRunQuery.data?.firstPassJobId,
     firstPassJobId,
     firstPassProgressQuery.data,
+    investorStale,
     language,
     t,
   ]);
@@ -2702,11 +2720,6 @@ export function TwResearchPage({
   const firstPassDrain = researchRunQuery.data?.firstPassDrain ?? null;
   const scheduleEnabled = researchRunQuery.data?.scheduleEnabled ?? null;
 
-  // A failed refetch with cached data means we only know the last state.
-  const progressRefreshFailed =
-    firstPassProgressQuery.isError && Boolean(firstPassProgressQuery.data);
-  const runRefreshFailed = researchRunQuery.isError && Boolean(researchRunQuery.data);
-  const investorStale = progressRefreshFailed || runRefreshFailed;
   const staleDataUpdatedAt = progressRefreshFailed
     ? firstPassProgressQuery.dataUpdatedAt
     : researchRunQuery.dataUpdatedAt;
@@ -3462,6 +3475,7 @@ export function TwResearchPage({
                               researchRunQuery.data?.cronjobRemainsSuspended ?? null,
                             executionState:
                               researchRunQuery.data?.execution?.state ?? null,
+                            stale: investorStale,
                             applyToJobId: runOwnedFirstPassJobId,
                           },
                         )}

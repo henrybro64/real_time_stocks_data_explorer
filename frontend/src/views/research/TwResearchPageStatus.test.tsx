@@ -2351,6 +2351,79 @@ describe("truthful First-Pass execution messaging (#371)", () => {
     await expectConsistent("en");
   });
 
+  async function expectStaleCollectingBecomesUnverified(language: "zh-TW" | "en") {
+    const saved = language === "en" ? SAVED_EN : SAVED_ZH;
+    const collecting = language === "en" ? /Collecting|Collection is running/ : /正在收集|正在背景收集/;
+    const tick = new Date().toISOString();
+    seed({
+      job: { status: "running", cursor: 20, universeSize: 73 },
+      progress: { leaseActive: true, updatedAt: tick },
+      run: {
+        scheduleEnabled: true,
+        firstPassDrain: { armed: true, available: true, lastTickAt: tick },
+        execution: {
+          state: "actively_collecting",
+          leaseActive: true,
+          schedulingReadiness: "unknown",
+          processedCount: 20,
+          pendingCount: 53,
+          universeSize: 73,
+          lastDataProgressAt: tick,
+        },
+      },
+    });
+    const { client } = renderPage(language);
+    await waitForBucket("collecting_now");
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-investor-counts")).toHaveTextContent(
+        language === "en" ? /processed 20/ : "已處理 20",
+      );
+    });
+
+    vi.mocked(fetchTwResearchFirstPassProgress).mockRejectedValue(
+      new ApiError("Request failed: 503", {
+        status: 503,
+        detail: "progress refresh failed",
+        kind: "unavailable",
+      }),
+    );
+    vi.mocked(fetchTwResearchRunCurrent).mockRejectedValue(
+      new ApiError("Request failed: 503", {
+        status: 503,
+        detail: "run refresh failed",
+        kind: "unavailable",
+      }),
+    );
+    await act(async () => {
+      await client.refetchQueries({
+        queryKey: ["tw-research-first-pass-progress", JOB_ID],
+      });
+      await client.refetchQueries({ queryKey: ["tw-research-run-current"] });
+    });
+
+    const plain = await screen.findByTestId("tw-research-plain-status");
+    const execution = screen.getByTestId("tw-research-execution-status");
+    const history = screen.getByTestId("tw-research-first-pass-job-history");
+    await waitFor(() => {
+      expect(plain).toHaveTextContent(saved);
+      expect(execution).toHaveTextContent(saved);
+      expect(history).toHaveTextContent(saved);
+    });
+    expect(plain).toHaveAttribute("data-bucket", "scheduling_unverified");
+    expect(execution).toHaveTextContent("20/73");
+    for (const surface of [plain, execution, history]) {
+      expect(surface.textContent ?? "").not.toMatch(collecting);
+    }
+  }
+
+  it("stale actively_collecting data stays unverified in zh-TW", async () => {
+    await expectStaleCollectingBecomesUnverified("zh-TW");
+  });
+
+  it("stale actively_collecting data stays unverified in English", async () => {
+    await expectStaleCollectingBecomesUnverified("en");
+  });
+
   it("keeps historical selection from replacing the current run explanation", async () => {
     const user = userEvent.setup();
     const HISTORICAL = "fpj_historical_371";

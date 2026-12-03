@@ -596,8 +596,9 @@ export type JobHistoryLabelJob = FirstPassProgressLike & {
 
 export type JobHistoryLabelOptions = PlainStatusOptions & {
   /**
-   * When set, drain / scheduling options apply only to this job id.
-   * Other rows stay on their own status and must not inherit the current run.
+   * Drain / scheduling options apply only when this is set and equals the row.
+   * A missing id applies them to no row, so a run without a job cannot paint
+   * historical rows with the current execution state.
    */
   applyToJobId?: string | null;
 };
@@ -633,7 +634,7 @@ export function firstPassJobLabelProgress(
 /**
  * Plain-language job history Select option: date · status · quality.
  * Raw snake_case status/quality stay out of the visible dropdown.
- * Scheduling options describe only `applyToJobId` (the run-owned job).
+ * Scheduling options apply only when `applyToJobId` is set and matches the row.
  */
 export function jobHistoryOptionLabel(
   job: JobHistoryLabelJob,
@@ -655,7 +656,7 @@ export function jobHistoryOptionLabel(
     return `${date} · ${translate("research.tw.deletionState.failed")}`;
   }
   const applyScheduling =
-    !options.applyToJobId ||
+    Boolean(options.applyToJobId) &&
     String(job.jobId ?? "") === String(options.applyToJobId);
   const statusOptions = applyScheduling ? options : {};
   const bucket = firstPassPlainStatusKey(job, statusOptions);
