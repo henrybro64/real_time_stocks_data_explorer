@@ -50,19 +50,19 @@ Install Docker Engine and k3s ([k3s install docs](https://docs.k3s.io/installati
 
 ### Docker Hub pull timeouts
 
-`deploy-k3s.sh` pre-pulls `python:3.11-slim-bookworm` and `node:20-bookworm-slim` with retries, then falls back to `mirror.gcr.io` and `docker.m.daocloud.io` when Docker Hub times out. If pulls still fail:
+`deploy-k3s.sh` pre-pulls `python:3.11-slim-bookworm` and `node:22-bookworm-slim` with retries, then falls back to `mirror.gcr.io` and `docker.m.daocloud.io` when Docker Hub times out. If pulls still fail:
 
 1. Pull and tag manually (Google mirror):
    ```bash
    docker pull mirror.gcr.io/library/python:3.11-slim-bookworm
    docker tag mirror.gcr.io/library/python:3.11-slim-bookworm python:3.11-slim-bookworm
-   docker pull mirror.gcr.io/library/node:20-bookworm-slim
-   docker tag mirror.gcr.io/library/node:20-bookworm-slim node:20-bookworm-slim
+   docker pull mirror.gcr.io/library/node:22-bookworm-slim
+   docker tag mirror.gcr.io/library/node:22-bookworm-slim node:22-bookworm-slim
    ./scripts/deploy-k3s.sh k3s
    ```
 2. Add a registry mirror in `/etc/docker/daemon.json`, then `sudo systemctl restart docker`.
 3. Point at a mirror directly:
-   `BACKEND_BASE_IMAGE=mirror.gcr.io/library/python:3.11-slim-bookworm FRONTEND_BASE_IMAGE=mirror.gcr.io/library/node:20-bookworm-slim ./scripts/deploy-k3s.sh k3s`
+   `BACKEND_BASE_IMAGE=mirror.gcr.io/library/python:3.11-slim-bookworm FRONTEND_BASE_IMAGE=mirror.gcr.io/library/node:22-bookworm-slim ./scripts/deploy-k3s.sh k3s`
 4. Tune mirrors/retries: `DOCKER_PULL_MIRRORS=mirror.gcr.io DOCKER_PULL_RETRIES=2 ./scripts/deploy-k3s.sh k3s`
 
 ```bash
