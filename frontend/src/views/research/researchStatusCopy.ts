@@ -235,22 +235,40 @@ export function firstPassPlainStatusKey(
 
   if (!status && !executionState) return "idle";
 
+  // Job budget exhaustion must beat execution.state "failed" — the classifier
+  // emits that state for budget_exhausted jobs.
+  if (status === "budget_exhausted") {
+    return "budget_exhausted";
+  }
+
+  const terminal = isTerminalProgress(status, counts, hasSnapshot);
+  // A finished First-Pass job stays authoritative if a later phase fails the run.
+  const firstPassFinishedOk =
+    terminal && status !== "failed" && status !== "cancelled";
+
   if (
     status === "failed" ||
     status === "cancelled" ||
-    executionState === "failed" ||
-    executionState === "cancelled"
+    ((executionState === "failed" || executionState === "cancelled") &&
+      !firstPassFinishedOk)
   ) {
     return jobHasOnlyFailures(counts) ? "all_failed" : "failed";
   }
-  if (status === "budget_exhausted" || executionState === "waiting_for_budget_window") {
+  if (executionState === "waiting_for_budget_window") {
     return "budget_exhausted";
+  }
+
+  // Zero usable rows beats the analyst gate (a snapshot can still be finalized).
+  if (
+    jobHasOnlyFailures(counts) &&
+    (terminal || executionState === "awaiting_analyst_candidate_selection")
+  ) {
+    return "all_failed";
   }
   if (executionState === "awaiting_analyst_candidate_selection") {
     return "ready_for_candidates";
   }
 
-  const terminal = isTerminalProgress(status, counts, hasSnapshot);
   if (terminal) {
     // Honesty: HTTP-success jobs with 0 usable rows must not look ready.
     if (jobHasOnlyFailures(counts)) return "all_failed";

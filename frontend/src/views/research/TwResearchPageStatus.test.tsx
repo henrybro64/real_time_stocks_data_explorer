@@ -2424,6 +2424,89 @@ describe("truthful First-Pass execution messaging (#371)", () => {
     await expectStaleCollectingBecomesUnverified("en");
   });
 
+  it("historical progress refresh failure does not rewrite the current-run collecting banner", async () => {
+    const user = userEvent.setup();
+    const HISTORICAL = "fpj_hist_stale_banner";
+    const tick = new Date().toISOString();
+    seed({
+      jobs: [
+        jobRecord({ jobId: JOB_ID, status: "running", cursor: 20, universeSize: 73 }),
+        jobRecord({
+          jobId: HISTORICAL,
+          status: "completed",
+          activeSnapshotId: "fps_old",
+          createdAt: "2026-11-01T02:00:00.000Z",
+        }),
+      ],
+      progress: { leaseActive: true, updatedAt: tick },
+      run: {
+        scheduleEnabled: true,
+        firstPassDrain: { armed: true, available: true, lastTickAt: tick },
+        execution: {
+          state: "actively_collecting",
+          leaseActive: true,
+          schedulingReadiness: "unknown",
+          processedCount: 20,
+          pendingCount: 53,
+          universeSize: 73,
+          lastDataProgressAt: tick,
+        },
+      },
+    });
+    vi.mocked(fetchTwResearchFirstPassProgress).mockImplementation(async (jobId: string) => {
+      if (jobId === HISTORICAL) {
+        return progressRecord({
+          jobId: HISTORICAL,
+          status: "completed",
+          universeSize: 10,
+          processedCount: 10,
+          pendingCount: 0,
+          okCount: 10,
+          cursor: 10,
+          activeSnapshotId: "fps_old",
+        });
+      }
+      return progressRecord({ leaseActive: true, updatedAt: tick });
+    });
+    const { client } = renderPage("zh-TW");
+    await waitForBucket("collecting_now");
+    expect(screen.getByTestId("tw-research-execution-status")).toHaveTextContent(
+      /正在背景收集/,
+    );
+    await user.selectOptions(
+      screen.getByTestId("tw-research-first-pass-job-history"),
+      HISTORICAL,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-investor-counts")).toHaveTextContent(
+        "研究股票 10 · 已處理 10",
+      );
+    });
+
+    vi.mocked(fetchTwResearchFirstPassProgress).mockRejectedValue(
+      new ApiError("Request failed: 503", {
+        status: 503,
+        detail: "historical progress refresh failed",
+        kind: "unavailable",
+      }),
+    );
+    await act(async () => {
+      await client.refetchQueries({
+        queryKey: ["tw-research-first-pass-progress", HISTORICAL],
+      });
+    });
+
+    expect(screen.getByTestId("tw-research-execution-status")).toHaveTextContent(
+      /正在背景收集/,
+    );
+    expect(screen.getByTestId("tw-research-execution-status")).not.toHaveTextContent(
+      SAVED_ZH,
+    );
+    expect(screen.getByTestId("tw-research-first-pass-job-history")).toHaveTextContent(
+      /正在收集/,
+    );
+  });
+
   it("keeps historical selection from replacing the current run explanation", async () => {
     const user = userEvent.setup();
     const HISTORICAL = "fpj_historical_371";

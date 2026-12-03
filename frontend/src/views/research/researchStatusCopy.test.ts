@@ -627,6 +627,66 @@ describe("truthful execution status (#371)", () => {
     ).toBe("stalled_unverified");
   });
 
+  it("keeps budget_exhausted when execution state is failed", () => {
+    expect(
+      firstPassPlainStatusKey(
+        { status: "budget_exhausted", universeSize: 73, processedCount: 20 },
+        { executionState: "failed", now },
+      ),
+    ).toBe("budget_exhausted");
+  });
+
+  it("keeps all_failed ahead of the analyst gate", () => {
+    expect(
+      firstPassPlainStatusKey(
+        {
+          status: "completed",
+          universeSize: 10,
+          processedCount: 10,
+          okCount: 0,
+          partialCount: 0,
+          failedCount: 10,
+          pendingCount: 0,
+          activeSnapshotId: "fps_all_failed",
+        },
+        { executionState: "awaiting_analyst_candidate_selection", now },
+      ),
+    ).toBe("all_failed");
+  });
+
+  it("does not relabel a completed First-Pass job from a later-phase run failure", () => {
+    expect(
+      firstPassPlainStatusKey(
+        {
+          status: "completed",
+          universeSize: 73,
+          processedCount: 73,
+          okCount: 70,
+          partialCount: 3,
+          failedCount: 0,
+          pendingCount: 0,
+          activeSnapshotId: "fps_done",
+        },
+        { executionState: "failed", now },
+      ),
+    ).toBe("ready_for_candidates");
+    expect(
+      firstPassPlainStatusKey(
+        {
+          status: "completed",
+          universeSize: 73,
+          processedCount: 73,
+          okCount: 70,
+          partialCount: 3,
+          failedCount: 0,
+          pendingCount: 0,
+          activeSnapshotId: "fps_done",
+        },
+        { executionState: "cancelled", now },
+      ),
+    ).toBe("ready_for_candidates");
+  });
+
   it("labels the current job with run scheduling and leaves history isolated", () => {
     const t = ((key: string) => key) as never;
     const current = jobHistoryOptionLabel(

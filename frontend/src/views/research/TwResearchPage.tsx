@@ -1513,6 +1513,19 @@ export function TwResearchPage({
     firstPassProgressQuery.isError && Boolean(firstPassProgressQuery.data);
   const runRefreshFailed = researchRunQuery.isError && Boolean(researchRunQuery.data);
   const investorStale = progressRefreshFailed || runRefreshFailed;
+  const runOwnedJobIdForStale =
+    typeof researchRunQuery.data?.firstPassJobId === "string"
+      ? researchRunQuery.data.firstPassJobId
+      : null;
+  const progressQueryIsRunOwned = Boolean(
+    runOwnedJobIdForStale &&
+      firstPassJobId &&
+      String(runOwnedJobIdForStale) === String(firstPassJobId),
+  );
+  // Current-run execution surfaces only go stale from the run query or the
+  // run-owned progress query — a historical job refetch must not override them.
+  const runOwnedStale =
+    runRefreshFailed || (progressRefreshFailed && progressQueryIsRunOwned);
 
   const executionMessageFromState = (
     state: string,
@@ -1544,7 +1557,7 @@ export function TwResearchPage({
     if (sharedKey) {
       const activelyCollecting = state.trim().toLowerCase() === "actively_collecting";
       // Cached actively_collecting is not a live batch once refresh has failed.
-      if (investorStale && activelyCollecting) {
+      if (runOwnedStale && activelyCollecting) {
         return withProgress(
           t("research.tw.plainStatus.scheduling_unverified", {
             pending: pending ?? 0,
@@ -1621,7 +1634,7 @@ export function TwResearchPage({
     researchRunQuery.data?.firstPassJobId,
     firstPassJobId,
     firstPassProgressQuery.data,
-    investorStale,
+    runOwnedStale,
     language,
     t,
   ]);
@@ -3475,7 +3488,7 @@ export function TwResearchPage({
                               researchRunQuery.data?.cronjobRemainsSuspended ?? null,
                             executionState:
                               researchRunQuery.data?.execution?.state ?? null,
-                            stale: investorStale,
+                            stale: runOwnedStale,
                             applyToJobId: runOwnedFirstPassJobId,
                           },
                         )}
