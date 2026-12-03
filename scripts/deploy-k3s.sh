@@ -42,7 +42,7 @@ Optional env:
                    Deployments are restarted so :local tags replace running pods (#303).
                    Registry and skip-import deploys do not restart those Deployments.
   BACKEND_BASE_IMAGE   Docker base for backend (default: python:3.11-slim-bookworm)
-  FRONTEND_BASE_IMAGE  Docker base for frontend (default: node:20-bookworm-slim)
+  FRONTEND_BASE_IMAGE  Docker base for frontend (default: node:22-bookworm-slim)
   DOCKER_PULL_RETRIES / DOCKER_PULL_RETRY_DELAY_SEC  Pre-pull retry tuning (default: 3 / 15)
   DOCKER_PULL_MIRRORS  Comma-separated mirror hosts (default: mirror.gcr.io,docker.m.daocloud.io)
   DOCKER_PULL_SKIP_MIRRORS=1  Skip mirror fallbacks when Docker Hub works but mirrors do not
@@ -162,7 +162,7 @@ build_images() {
   fi
 
   local backend_base="${BACKEND_BASE_IMAGE:-python:3.11-slim-bookworm}"
-  local frontend_base="${FRONTEND_BASE_IMAGE:-node:20-bookworm-slim}"
+  local frontend_base="${FRONTEND_BASE_IMAGE:-node:22-bookworm-slim}"
 
   if ! is_registry_image "${BACKEND_IMAGE}"; then
     pull_docker_image_with_retry "${backend_base}"
@@ -211,14 +211,14 @@ Try:
   1. Pull via Google mirror, tag locally, then deploy:
        docker pull mirror.gcr.io/library/python:3.11-slim-bookworm
        docker tag mirror.gcr.io/library/python:3.11-slim-bookworm python:3.11-slim-bookworm
-       docker pull mirror.gcr.io/library/node:20-bookworm-slim
-       docker tag mirror.gcr.io/library/node:20-bookworm-slim node:20-bookworm-slim
+       docker pull mirror.gcr.io/library/node:22-bookworm-slim
+       docker tag mirror.gcr.io/library/node:22-bookworm-slim node:22-bookworm-slim
        ./scripts/deploy-k3s.sh k3s
   2. Configure a registry mirror in /etc/docker/daemon.json, then: sudo systemctl restart docker
      Example: { "registry-mirrors": ["https://mirror.gcr.io"] }
   3. Override base images:
        BACKEND_BASE_IMAGE=mirror.gcr.io/library/python:3.11-slim-bookworm \
-       FRONTEND_BASE_IMAGE=mirror.gcr.io/library/node:20-bookworm-slim \
+       FRONTEND_BASE_IMAGE=mirror.gcr.io/library/node:22-bookworm-slim \
        ./scripts/deploy-k3s.sh k3s
   4. Add a reachable mirror: DOCKER_PULL_MIRRORS=mirror.gcr.io,your.mirror.host ./scripts/deploy-k3s.sh k3s
 
