@@ -62,10 +62,11 @@ describe("ResearchInvestorSummary", () => {
     expect(screen.getByTestId("tw-research-investor-summary")).toBeInTheDocument();
     expect(text("tw-research-plain-status")).toMatch(/尚未開始/);
     expect(text("tw-research-investor-counts")).toMatch(/73/);
-    expect(text("tw-research-next-action")).toMatch(/沒有自動收集/);
+    expect(text("tw-research-next-action")).toMatch(/尚未啟用/);
+    expect(text("tw-research-next-action")).not.toMatch(/請再按/);
   });
 
-  it("promises wait-for-auto only when drain is armed", async () => {
+  it("does not promise wait-for-auto when the drain is only armed", async () => {
     await renderSummary({
       progress: {
         status: "pending",
@@ -75,6 +76,23 @@ describe("ResearchInvestorSummary", () => {
         cursor: 0,
       },
       drain: { armed: true, available: true },
+      scheduleEnabled: true,
+    });
+    expect(text("tw-research-next-action")).toMatch(/尚未確認自動收集是否會開始/);
+    expect(text("tw-research-next-action")).not.toMatch(/等待自動收集/);
+  });
+
+  it("promises wait-for-auto only when scheduling is explicitly verified", async () => {
+    await renderSummary({
+      progress: {
+        status: "pending",
+        universeSize: 73,
+        processedCount: 0,
+        pendingCount: 73,
+        cursor: 0,
+      },
+      drain: { armed: true, available: true },
+      schedulingReadiness: "verified",
     });
     expect(text("tw-research-next-action")).toMatch(/等待自動收集/);
   });
@@ -109,10 +127,12 @@ describe("ResearchInvestorSummary", () => {
       progress: { ...unfinished, leaseActive: false },
       drain: { armed: false, available: false },
     });
-    expect(text("tw-research-plain-status")).toBe("目前暫停：沒有正在執行的收集");
+    expect(text("tw-research-plain-status")).toBe(
+      "進度已保存。自動收集目前暫停，尚有 53 檔待處理。",
+    );
     expect(text("tw-research-plain-status")).not.toMatch(/正在收集/);
-    expect(text("tw-research-next-action")).toMatch(/開始研究/);
-    expect(text("tw-research-next-action")).not.toMatch(/手動批次/);
+    expect(text("tw-research-next-action")).toMatch(/自動收集目前暫停/);
+    expect(text("tw-research-next-action")).not.toMatch(/請再按|手動批次/);
   });
 
   it("paused_manual English copy", async () => {
@@ -120,27 +140,31 @@ describe("ResearchInvestorSummary", () => {
       { progress: unfinished, drain: { armed: false, available: false } },
       "en",
     );
-    expect(text("tw-research-plain-status")).toBe("Paused: no collection is running");
-    expect(text("tw-research-next-action")).toMatch(/Start again|Press Start/i);
-    expect(text("tw-research-next-action")).not.toMatch(/manual batch/i);
+    expect(text("tw-research-plain-status")).toBe(
+      "Progress is saved. Automatic collection is paused, with 53 stocks still pending.",
+    );
+    expect(text("tw-research-next-action")).toMatch(/automatic collection is paused/i);
+    expect(text("tw-research-next-action")).not.toMatch(/manual batch|Press Start/i);
   });
 
-  it("paused_auto shows the last run formatted in Taipei time, not raw ISO", async () => {
+  it("verified scheduling still formats the last run in Taipei time", async () => {
     await renderSummary({
       progress: unfinished,
       drain: { armed: true, available: true, lastTickAt: freshTick },
+      schedulingReadiness: "verified",
     });
     const status = text("tw-research-plain-status");
     expect(status).toMatch(/等待下一次自動收集（上次執行 .*11:56.*）/);
     expect(status).not.toMatch(/T0\d:|Z/);
-    expect(text("tw-research-next-action")).not.toMatch(/重新整理/);
+    expect(text("tw-research-next-action")).toMatch(/不需要操作/);
   });
 
-  it("paused_auto English copy with Taipei time", async () => {
+  it("verified scheduling English copy with Taipei time", async () => {
     await renderSummary(
       {
         progress: unfinished,
         drain: { armed: true, available: true, lastTickAt: freshTick },
+        schedulingReadiness: "verified",
       },
       "en",
     );
@@ -149,22 +173,28 @@ describe("ResearchInvestorSummary", () => {
     );
   });
 
-  it("paused_auto_stale when armed but no recent tick (or no tick at all)", async () => {
+  it("armed without verified scheduling does not promise automatic continuation", async () => {
     const old = new Date(NOW - 40 * 60 * 1000).toISOString();
     const first = await renderSummary({
       progress: unfinished,
       drain: { armed: true, available: true, lastTickAt: old },
+      scheduleEnabled: true,
     });
     expect(text("tw-research-plain-status")).toBe(
-      "自動收集已啟用，但最近沒有執行紀錄",
+      "進度已保存，目前沒有批次正在執行，也沒有近期執行紀錄；尚未確認自動收集是否會繼續。",
     );
+    expect(text("tw-research-next-action")).not.toMatch(/不需要操作|下一次自動收集時繼續/);
     first.unmount();
     await renderSummary(
-      { progress: unfinished, drain: { armed: true, available: true } },
+      {
+        progress: unfinished,
+        drain: { armed: true, available: true },
+        scheduleEnabled: true,
+      },
       "en",
     );
     expect(text("tw-research-plain-status")).toBe(
-      "Automatic collection is on, but there is no recent run record",
+      "Progress is saved, no batch is running, and there is no recent run record; automatic collection has not been confirmed to continue.",
     );
   });
 
@@ -200,7 +230,8 @@ describe("ResearchInvestorSummary", () => {
       },
       drain: { armed: true, available: true, lastTickAt: freshTick },
     });
-    expect(text("tw-research-plain-status")).toMatch(/等待下一次自動收集/);
+    expect(text("tw-research-plain-status")).toMatch(/尚未確認自動收集是否會繼續/);
+    expect(text("tw-research-plain-status")).not.toMatch(/等待下一次自動收集/);
     expect(text("tw-research-plain-status")).not.toMatch(/沒有可用/);
     expect(text("tw-research-failures-so-far")).toMatch(/目前 10 檔失敗，已排定重試/);
     expect(screen.queryByTestId("tw-research-batch-all-failed")).not.toBeInTheDocument();
@@ -482,9 +513,11 @@ describe("ResearchInvestorSummary", () => {
     });
     expect(screen.getByTestId("tw-research-plain-status")).toHaveAttribute(
       "data-bucket",
-      "paused_manual",
+      "scheduling_unverified",
     );
-    expect(text("tw-research-plain-status")).not.toMatch(/自動收集|automatic collection/i);
+    expect(text("tw-research-plain-status")).not.toMatch(
+      /等待下一次自動收集|不需要操作|下一次自動執行/,
+    );
     expect(text("tw-research-next-action")).toMatch(/瀏覽/);
   });
 
@@ -510,5 +543,71 @@ describe("ResearchInvestorSummary", () => {
       "aria-label",
       "Research progress 27%",
     );
+  });
+
+  const productionTick = "2026-12-03T02:28:00.000Z";
+  const productionProgress = {
+    status: "running",
+    universeSize: 73,
+    processedCount: 13,
+    pendingCount: 60,
+    okCount: 12,
+    partialCount: 1,
+    failedCount: 0,
+    cursor: 13,
+    leaseActive: false,
+    updatedAt: productionTick,
+  };
+  const productionDrain = {
+    armed: true,
+    available: true,
+    lastTickAt: productionTick,
+  };
+
+  it("production manual tick stays unverified in zh-TW and keeps authoritative counts", async () => {
+    await renderSummary({
+      progress: productionProgress,
+      drain: productionDrain,
+      scheduleEnabled: true,
+      schedulingReadiness: "unknown",
+      executionState: "execution_authorized",
+      now: Date.parse("2026-12-03T02:31:00.000Z"),
+    });
+    const saved =
+      "進度已保存，目前沒有批次正在執行；尚未確認自動收集是否會繼續。";
+    expect(text("tw-research-plain-status")).toBe(saved);
+    expect(text("tw-research-next-action")).toBe(
+      "下一步：進度已保存。尚未確認自動收集是否會繼續。",
+    );
+    expect(text("tw-research-plain-status")).not.toMatch(/等待下一次自動收集|目前暫停|不需要操作/);
+    expect(text("tw-research-investor-counts")).toBe(
+      "研究股票 73 · 已處理 13 · 已確認 12 · 部分完成 1 · 失敗 0 · 待處理 60",
+    );
+    expect(text("tw-research-progress-updated")).toMatch(/2026\/12\/03 10:28/);
+    expect(text("tw-research-investor-summary")).not.toMatch(/CronJob|維運|lease/i);
+  });
+
+  it("production manual tick uses the same unverified English sentence", async () => {
+    await renderSummary(
+      {
+        progress: productionProgress,
+        drain: productionDrain,
+        scheduleEnabled: true,
+        schedulingReadiness: "unknown",
+        executionState: "execution_authorized",
+        now: Date.parse("2026-12-03T02:31:00.000Z"),
+      },
+      "en",
+    );
+    expect(text("tw-research-plain-status")).toBe(
+      "Progress is saved and no batch is running; it has not been confirmed whether automatic collection will continue.",
+    );
+    expect(text("tw-research-next-action")).toMatch(
+      /Automatic collection has not been confirmed to continue/,
+    );
+    expect(text("tw-research-investor-counts")).toMatch(/Stocks 73/);
+    expect(text("tw-research-investor-counts")).toMatch(/processed 13/);
+    expect(text("tw-research-investor-counts")).toMatch(/pending 60/);
+    expect(text("tw-research-progress-updated")).toMatch(/10:28/);
   });
 });

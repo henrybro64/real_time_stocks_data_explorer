@@ -285,7 +285,7 @@ describe("TwResearchPage investor status scenarios (#350/#351)", () => {
       "研究股票 73 · 已處理 0",
     );
     expect(screen.getByTestId("tw-research-next-action")).toHaveTextContent(
-      "目前沒有自動收集",
+      "背景自動收集尚未啟用",
     );
   });
 
@@ -306,13 +306,14 @@ describe("TwResearchPage investor status scenarios (#350/#351)", () => {
     seed({ progress: { leaseActive: false, cursor: 20 } });
     renderPage();
     await waitForBucket("paused_manual");
-    expect(status()).toHaveTextContent("目前暫停：沒有正在執行的收集");
+    expect(status()).toHaveTextContent("進度已保存。自動收集目前暫停，尚有 53 檔待處理。");
     expect(status()).not.toHaveTextContent("正在收集");
   });
 
-  it("paused_auto with the drain's last run in Taipei time", async () => {
+  it("armed fresh tick without verified scheduling does not promise the next run", async () => {
     seed({
       run: {
+        scheduleEnabled: true,
         firstPassDrain: {
           armed: true,
           available: true,
@@ -321,21 +322,29 @@ describe("TwResearchPage investor status scenarios (#350/#351)", () => {
       },
     });
     renderPage();
-    await waitForBucket("paused_auto");
-    expect(status().textContent).toMatch(
-      /^等待下一次自動收集（上次執行 \d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}）$/,
+    await waitForBucket("scheduling_unverified");
+    expect(status()).toHaveTextContent(
+      "進度已保存，目前沒有批次正在執行；尚未確認自動收集是否會繼續。",
+    );
+    expect(status()).not.toHaveTextContent("等待下一次自動收集");
+    expect(screen.getByTestId("tw-research-next-action")).not.toHaveTextContent(
+      "不需要操作",
     );
   });
 
-  it("paused_auto_stale when the drain is armed but has no recent tick", async () => {
+  it("armed drain with no recent tick stays unverified instead of claiming auto is on", async () => {
     seed({
-      run: { firstPassDrain: { armed: true, available: true, lastTickAt: null } },
+      run: {
+        scheduleEnabled: true,
+        firstPassDrain: { armed: true, available: true, lastTickAt: null },
+      },
     });
     renderPage("en");
-    await waitForBucket("paused_auto_stale");
+    await waitForBucket("scheduling_unverified_stale");
     expect(status()).toHaveTextContent(
-      "Automatic collection is on, but there is no recent run record",
+      "there is no recent run record; automatic collection has not been confirmed to continue",
     );
+    expect(status()).not.toHaveTextContent("Automatic collection is on");
   });
 
   it("waiting_retry renders next retry and updatedAt as Taipei times, not ISO", async () => {
@@ -602,7 +611,7 @@ describe("TwResearchPage default UI hides internal terms (#351)", () => {
       },
     });
     const { container } = renderPage(language);
-    await waitForBucket("paused_auto");
+    await waitForBucket("scheduling_unverified");
 
     const clone = document.body.cloneNode(true) as HTMLElement;
     clone
@@ -1268,7 +1277,7 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
     });
     expect(
       await screen.findByTestId("tw-research-execution-status"),
-    ).toHaveTextContent(/no automatic run has started|尚未開始/i);
+    ).toHaveTextContent(/has not been confirmed to continue|尚未確認自動收集是否會繼續/i);
     expect(screen.getByTestId("tw-research-execution-status")).not.toHaveTextContent(
       /actively collecting|正在背景收集|正在進行資料收集/i,
     );
@@ -1292,8 +1301,8 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
     });
     renderPage("zh-TW");
     const status = await screen.findByTestId("tw-research-execution-status");
-    expect(status).toHaveTextContent(/研究尚未開始：背景處理服務尚未啟用/);
-    expect(status).not.toHaveTextContent(/正在背景收集|正在進行資料收集/);
+    expect(status).toHaveTextContent(/自動收集目前暫停/);
+    expect(status).not.toHaveTextContent(/正在背景收集|正在進行資料收集|下一次自動執行/);
     const active = await screen.findByTestId("tw-research-active-job");
     // Job label uses Job createdAt (Taipei), not the older Research Run birth time.
     expect(active).toHaveTextContent(/2026\/11\/17/);
@@ -1425,7 +1434,7 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
     renderPage("zh-TW");
     await user.click(await screen.findByTestId("tw-research-start-full-research"));
     expect(await screen.findByTestId("tw-research-start-outcome")).toHaveTextContent(
-      /已重新授權現有研究的自動收集/,
+      /尚未確認自動收集是否會繼續/,
     );
   });
 
@@ -1487,7 +1496,7 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
     });
     renderPage("zh-TW");
     const status = await screen.findByTestId("tw-research-execution-status");
-    expect(status).toHaveTextContent(/研究尚未開始：背景處理服務尚未啟用/);
+    expect(status).toHaveTextContent(/自動收集目前暫停/);
     expect(status).toHaveTextContent(/0\/73/);
     expect(status).toHaveTextContent(/最後資料進度：—/);
     expect(status).not.toHaveTextContent(/最後執行器心跳|工作狀態更新/);
@@ -1637,9 +1646,11 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
     });
     renderPage("en");
     const status = await screen.findByTestId("tw-research-execution-status");
-    expect(status).toHaveTextContent(/authorized and waiting for the next automatic run/i);
+    expect(status).toHaveTextContent(
+      /has not been confirmed whether automatic collection will start/i,
+    );
     expect(status).not.toHaveTextContent(/rate limit|temporary error|Scheduled retry/i);
-    expect(status).not.toHaveTextContent(/no automatic run has started/i);
+    expect(status).not.toHaveTextContent(/waiting for the next automatic run/i);
   });
 
   it("executor_not_ticking stays distinct from waiting_for_retry (#362)", async () => {
@@ -1659,7 +1670,8 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
     });
     renderPage("en");
     const status = await screen.findByTestId("tw-research-execution-status");
-    expect(status).toHaveTextContent(/no automatic run has started/i);
+    expect(status).toHaveTextContent(/has not been confirmed to continue/i);
+    expect(status).not.toHaveTextContent(/no automatic run has started/i);
     expect(status).not.toHaveTextContent(/Scheduled retry|rate limit|temporary error/i);
   });
 
@@ -1682,7 +1694,8 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
     });
     renderPage("en");
     const stalled = await screen.findByTestId("tw-research-execution-status");
-    expect(stalled).toHaveTextContent(/paused mid-way/i);
+    expect(stalled).toHaveTextContent(/still unfinished and progress is saved/i);
+    expect(stalled).not.toHaveTextContent(/paused mid-way|automatic run/i);
     expect(stalled).not.toHaveTextContent(/Scheduled retry|rate limit/i);
   });
 
@@ -1703,8 +1716,8 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
     });
     renderPage("zh-TW");
     const status = await screen.findByTestId("tw-research-execution-status");
-    expect(status).toHaveTextContent(/背景處理服務尚未啟用/);
-    expect(status).not.toHaveTextContent(/等待重試|速率限制/);
+    expect(status).toHaveTextContent(/自動收集目前暫停/);
+    expect(status).not.toHaveTextContent(/等待重試|速率限制|下一次自動執行/);
   });
 
   it("historical Job progress cannot contaminate current-run execution status (#362)", async () => {
@@ -2215,5 +2228,200 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
       await Promise.resolve();
     });
     expect(startTwResearchRun).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("truthful First-Pass execution messaging (#371)", () => {
+  // Page clock is real; keep the tick inside the 15-minute freshness window.
+  // The exact 2026-12-03 10:28 production instant is covered with an injected clock
+  // in the status-helper and investor-summary tests.
+  const TICK = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+  const SAVED_ZH =
+    "進度已保存，目前沒有批次正在執行；尚未確認自動收集是否會繼續。";
+  const SAVED_EN =
+    "Progress is saved and no batch is running; it has not been confirmed whether automatic collection will continue.";
+
+  function seedProduction() {
+    seed({
+      job: {
+        status: "running",
+        createdAt: "2026-11-16T08:00:35.000Z",
+        cursor: 13,
+        universeSize: 73,
+      },
+      progress: {
+        status: "running",
+        universeSize: 73,
+        cursor: 13,
+        processedCount: 13,
+        pendingCount: 60,
+        okCount: 12,
+        partialCount: 1,
+        failedCount: 0,
+        leaseActive: false,
+        updatedAt: TICK,
+      },
+      run: {
+        status: "running",
+        scheduleEnabled: true,
+        cronjobRemainsSuspended: null,
+        createdAt: "2026-11-16T08:00:35.000Z",
+        firstPassDrain: {
+          armed: true,
+          available: true,
+          lastTickAt: TICK,
+          lastOutcome: "max_batches_reached",
+        },
+        execution: {
+          state: "execution_authorized",
+          authorized: true,
+          scheduleEnabled: true,
+          drainAvailable: true,
+          schedulingReadiness: "unknown",
+          leaseActive: false,
+          processedCount: 13,
+          pendingCount: 60,
+          universeSize: 73,
+          lastDataProgressAt: TICK,
+        },
+      },
+    });
+  }
+
+  async function expectConsistent(language: "zh-TW" | "en") {
+    const saved = language === "en" ? SAVED_EN : SAVED_ZH;
+    renderPage(language);
+    const plain = await screen.findByTestId("tw-research-plain-status");
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-investor-counts")).toBeInTheDocument();
+      expect(plain).toHaveTextContent(saved);
+    });
+    expect(plain).toHaveAttribute("data-bucket", "scheduling_unverified");
+    expect(screen.getByTestId("tw-research-next-action")).toHaveTextContent(
+      language === "en"
+        ? "Automatic collection has not been confirmed to continue"
+        : "尚未確認自動收集是否會繼續",
+    );
+    expect(screen.getByTestId("tw-research-execution-status")).toHaveTextContent(saved);
+    expect(screen.getByTestId("tw-research-execution-status")).toHaveTextContent("13/73");
+    const progressStamp = new Intl.DateTimeFormat(language === "en" ? "en-US" : "zh-TW", {
+      timeZone: "Asia/Taipei",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    })
+      .format(new Date(TICK))
+      .replace(/[\u00a0\u2000-\u200a\u202f]/g, " ");
+    expect(screen.getByTestId("tw-research-execution-status")).toHaveTextContent(progressStamp);
+    expect(screen.getByTestId("tw-research-progress-updated")).toHaveTextContent(progressStamp);
+    expect(screen.getByTestId("tw-research-progress-updated").textContent ?? "").not.toMatch(
+      /2026\/11\/16|11\/16\/2026/,
+    );
+    const counts = screen.getByTestId("tw-research-investor-counts");
+    if (language === "zh-TW") {
+      expect(counts).toHaveTextContent(
+        "研究股票 73 · 已處理 13 · 已確認 12 · 部分完成 1 · 失敗 0 · 待處理 60",
+      );
+    } else {
+      expect(counts).toHaveTextContent(/Stocks 73/);
+      expect(counts).toHaveTextContent(/processed 13/);
+      expect(counts).toHaveTextContent(/verified 12/);
+      expect(counts).toHaveTextContent(/partial 1/);
+      expect(counts).toHaveTextContent(/failed 0/);
+      expect(counts).toHaveTextContent(/pending 60/);
+    }
+    const history = screen.getByTestId("tw-research-first-pass-job-history");
+    expect(history).toHaveTextContent(saved);
+    const visible = document.body.textContent ?? "";
+    expect(visible).not.toMatch(/等待下一次自動收集|不需要操作|下一次自動執行/);
+    expect(visible).not.toMatch(/waiting for the next automatic|nothing to do/i);
+    expect(visible).not.toMatch(/CronJob|\blease\b|維運/);
+  }
+
+  it("matches overview, next action, execution line, and job selector in zh-TW", async () => {
+    seedProduction();
+    await expectConsistent("zh-TW");
+  });
+
+  it("matches overview, next action, execution line, and job selector in English", async () => {
+    seedProduction();
+    await expectConsistent("en");
+  });
+
+  it("keeps historical selection from replacing the current run explanation", async () => {
+    const user = userEvent.setup();
+    const HISTORICAL = "fpj_historical_371";
+    seedProduction();
+    vi.mocked(listTwResearchFirstPassJobs).mockResolvedValue([
+      jobRecord({
+        jobId: JOB_ID,
+        createdAt: "2026-11-16T08:00:35.000Z",
+        status: "running",
+        cursor: 13,
+      }),
+      jobRecord({
+        jobId: HISTORICAL,
+        createdAt: "2026-11-01T02:00:00.000Z",
+        status: "completed",
+        activeSnapshotId: "fps_old",
+        cursor: 10,
+      }),
+    ]);
+    vi.mocked(fetchTwResearchFirstPassProgress).mockImplementation(async (jobId: string) => {
+      if (jobId === HISTORICAL) {
+        return progressRecord({
+          jobId: HISTORICAL,
+          status: "completed",
+          universeSize: 10,
+          processedCount: 10,
+          pendingCount: 0,
+          okCount: 10,
+          partialCount: 0,
+          failedCount: 0,
+          cursor: 10,
+          activeSnapshotId: "fps_old",
+          updatedAt: "2026-11-01T03:00:00.000Z",
+        });
+      }
+      return progressRecord({
+        status: "running",
+        universeSize: 73,
+        cursor: 13,
+        processedCount: 13,
+        pendingCount: 60,
+        okCount: 12,
+        partialCount: 1,
+        failedCount: 0,
+        leaseActive: false,
+        updatedAt: TICK,
+      });
+    });
+    renderPage("zh-TW");
+    const execution = await screen.findByTestId("tw-research-execution-status");
+    await waitFor(() => {
+      expect(execution).toHaveTextContent(SAVED_ZH);
+    });
+    await user.selectOptions(
+      screen.getByTestId("tw-research-first-pass-job-history"),
+      HISTORICAL,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-investor-counts")).toHaveTextContent(
+        "研究股票 10 · 已處理 10",
+      );
+    });
+    expect(screen.getByTestId("tw-research-execution-status")).toHaveTextContent(SAVED_ZH);
+    expect(screen.getByTestId("tw-research-execution-status")).toHaveTextContent(/13\/73/);
+    expect(screen.getByTestId("tw-research-plain-status")).toHaveAttribute(
+      "data-bucket",
+      "ready_for_candidates",
+    );
+    const options = screen.getByTestId("tw-research-first-pass-job-history").textContent ?? "";
+    expect(options).toContain(SAVED_ZH);
+    expect(options).toContain("第一輪已嘗試完成");
+    expect(options).not.toContain("等待下一次自動收集");
   });
 });

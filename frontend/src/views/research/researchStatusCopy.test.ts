@@ -7,6 +7,7 @@ import {
   drainTickIsFresh,
   firstPassNextActionKey,
   firstPassPlainStatusKey,
+  resolveSchedulingReadiness,
   formatTaipeiDate,
   formatTaipeiDateTime,
   jobHistoryOptionLabel,
@@ -43,13 +44,16 @@ describe("firstPassPlainStatusKey buckets", () => {
         processedCount: 0,
         cursor: 0,
       }),
-    ).toBe("not_started");
+    ).toBe("not_started_unverified");
     expect(
-      firstPassPlainStatusKey({
-        status: "pending",
-        universeSize: 73,
-        processedCount: 0,
-      }),
+      firstPassPlainStatusKey(
+        {
+          status: "pending",
+          universeSize: 73,
+          processedCount: 0,
+        },
+        { drain: drainOff },
+      ),
     ).toBe("not_started");
   });
 
@@ -81,7 +85,7 @@ describe("firstPassPlainStatusKey buckets", () => {
         { ...unfinished, leaseActive: true },
         { drain: armedFresh, now: NOW, stale: true },
       ),
-    ).toBe("paused_auto");
+    ).toBe("scheduling_unverified");
   });
 
   it("running + cursor>0 + no lease + drain off → paused_manual (never collecting)", () => {
@@ -91,33 +95,44 @@ describe("firstPassPlainStatusKey buckets", () => {
     );
     expect(bucket).toBe("paused_manual");
     expect(bucket).not.toMatch(/collecting/);
-    // Missing leaseActive (older API) is treated as no lease.
+    // Missing drain is not a confirmed pause and not automatic continuation.
     expect(
       firstPassPlainStatusKey(unfinished, { drain: null, now: NOW }),
-    ).toBe("paused_manual");
+    ).toBe("scheduling_unverified");
   });
 
-  it("paused_auto when armed+available and the last tick is within 15 minutes", () => {
+  it("verified scheduling keeps paused_auto only when the tick is fresh", () => {
+    const verified = { schedulingReadiness: "verified" as const, now: NOW };
     expect(
-      firstPassPlainStatusKey(unfinished, { drain: armedFresh, now: NOW }),
+      firstPassPlainStatusKey(unfinished, { drain: armedFresh, ...verified }),
     ).toBe("paused_auto");
     expect(DRAIN_TICK_FRESH_MS).toBe(15 * 60 * 1000);
     const edge = { armed: true, available: true, lastTickAt: new Date(NOW - DRAIN_TICK_FRESH_MS).toISOString() };
-    expect(firstPassPlainStatusKey(unfinished, { drain: edge, now: NOW })).toBe(
+    expect(firstPassPlainStatusKey(unfinished, { drain: edge, ...verified })).toBe(
       "paused_auto",
     );
+    expect(
+      firstPassPlainStatusKey(unfinished, { drain: armedFresh, now: NOW }),
+    ).toBe("scheduling_unverified");
   });
 
-  it("paused_auto_stale when armed but tick is old or missing", () => {
+  it("armed without verified scheduling is unverified, including a stale tick", () => {
     expect(
       firstPassPlainStatusKey(unfinished, { drain: armedStale, now: NOW }),
-    ).toBe("paused_auto_stale");
+    ).toBe("scheduling_unverified_stale");
     expect(
       firstPassPlainStatusKey(unfinished, { drain: armedNoTick, now: NOW }),
-    ).toBe("paused_auto_stale");
+    ).toBe("scheduling_unverified_stale");
     expect(
       firstPassPlainStatusKey(unfinished, {
         drain: { armed: true, available: true, lastTickAt: "not-a-date" },
+        now: NOW,
+      }),
+    ).toBe("scheduling_unverified_stale");
+    expect(
+      firstPassPlainStatusKey(unfinished, {
+        drain: armedStale,
+        schedulingReadiness: "verified",
         now: NOW,
       }),
     ).toBe("paused_auto_stale");
@@ -138,15 +153,21 @@ describe("firstPassPlainStatusKey buckets", () => {
     ).toBe("paused_manual");
   });
 
-  it("uses scheduleEnabled only when firstPassDrain is absent", () => {
+  it("does not treat scheduleEnabled as scheduler readiness when drain is absent", () => {
     expect(
       firstPassPlainStatusKey(unfinished, {
         drain: null,
         scheduleEnabled: true,
         now: NOW,
       }),
-    ).toBe("paused_auto_stale");
-    // Drain present and off wins over a legacy schedule flag.
+    ).toBe("scheduling_unverified");
+    expect(
+      firstPassNextActionKey("not_started", {
+        drain: null,
+        scheduleEnabled: true,
+      }),
+    ).toBe("not_started_unverified");
+    // Drain present and off is a known pause, even if a legacy flag says enabled.
     expect(
       firstPassPlainStatusKey(unfinished, {
         drain: drainOff,
@@ -155,8 +176,17 @@ describe("firstPassPlainStatusKey buckets", () => {
       }),
     ).toBe("paused_manual");
     expect(drainAllowsAutomaticCollection(drainOff, true)).toBe(false);
-    expect(drainAllowsAutomaticCollection(null, true)).toBe(true);
+    expect(drainAllowsAutomaticCollection(null, true)).toBe(false);
     expect(drainAllowsAutomaticCollection(undefined, false)).toBe(false);
+    expect(
+      drainAllowsAutomaticCollection(armedFresh, true, "verified"),
+    ).toBe(true);
+    expect(resolveSchedulingReadiness({ cronjobRemainsSuspended: false, drain: armedFresh })).toBe(
+      "unknown",
+    );
+    expect(resolveSchedulingReadiness({ cronjobRemainsSuspended: true, drain: armedFresh })).toBe(
+      "paused",
+    );
   });
 
   it("accepts a function clock", () => {
@@ -269,7 +299,7 @@ describe("firstPassPlainStatusKey buckets", () => {
     );
     expect(
       firstPassPlainStatusKey(onlyFailures, { drain: armedFresh, now: NOW }),
-    ).toBe("paused_auto");
+    ).toBe("scheduling_unverified");
     expect(
       firstPassPlainStatusKey(
         { ...onlyFailures, leaseActive: true },
@@ -310,7 +340,9 @@ describe("jobHistoryOptionLabel / jobQualityPlainKey", () => {
   const t = (key: string) => {
     const map: Record<string, string> = {
       "research.tw.dateUnknown": "date unknown",
-      "research.tw.plainStatus.paused_manual": "Paused: no collection is running",
+      "research.tw.plainStatus.paused_manual": "Progress is saved. Automatic collection is paused.",
+      "research.tw.plainStatus.scheduling_unverified":
+        "Progress is saved and no batch is running; it has not been confirmed whether automatic collection will continue.",
       "research.tw.plainStatus.not_started": "Not started yet",
       "research.tw.plainStatus.ready_for_candidates": "Ready for candidates",
       "research.tw.jobQuality.complete": "Complete",
@@ -343,7 +375,9 @@ describe("jobHistoryOptionLabel / jobQualityPlainKey", () => {
       "en",
     );
     expect(label).toMatch(/2026/);
-    expect(label).toMatch(/Paused: no collection is running/);
+    expect(label).toMatch(/has not been confirmed whether automatic collection will continue/);
+    expect(label).not.toMatch(/Paused: no collection is running/);
+    expect(label).not.toMatch(/next automatic/);
     expect(label).toMatch(/All attempted \(may have gaps\)/);
     expect(label).not.toMatch(/Complete/);
     expect(label).not.toMatch(/complete_attempted|_/);
@@ -381,12 +415,18 @@ describe("technicalScanPlainStatusKey / technicalScanQualityPlainKey", () => {
 });
 
 describe("firstPassNextActionKey", () => {
-  it("promises automatic collection only when drain is armed/available", () => {
+  it("promises automatic collection only when scheduling is explicitly verified", () => {
+    expect(
+      firstPassNextActionKey("not_started", {
+        drain: { armed: true, available: true },
+        schedulingReadiness: "verified",
+      }),
+    ).toBe("not_started_auto");
     expect(
       firstPassNextActionKey("not_started", {
         drain: { armed: true, available: true },
       }),
-    ).toBe("not_started_auto");
+    ).toBe("not_started_unverified");
     expect(
       firstPassNextActionKey("not_started", {
         drain: { armed: false, available: false },
@@ -406,6 +446,9 @@ describe("firstPassNextActionKey", () => {
       "paused_auto",
       "paused_auto_stale",
       "paused_manual",
+      "scheduling_unverified",
+      "scheduling_unverified_stale",
+      "stalled_unverified",
     ]) {
       expect(firstPassNextActionKey(bucket)).toBe(bucket);
     }
@@ -472,5 +515,157 @@ describe("normalizeFailureClass", () => {
     expect(normalizeFailureClass("transient", { retryExhausted: false })).toBe(
       "transient",
     );
+  });
+});
+
+const PRODUCTION_TICK = "2026-12-03T02:28:00.000Z"; // 10:28 Asia/Taipei
+const productionProgress = {
+  status: "running" as const,
+  universeSize: 73,
+  processedCount: 13,
+  pendingCount: 60,
+  okCount: 12,
+  partialCount: 1,
+  failedCount: 0,
+  cursor: 13,
+  leaseActive: false,
+  updatedAt: PRODUCTION_TICK,
+};
+const productionDrain = {
+  armed: true,
+  available: true,
+  lastTickAt: PRODUCTION_TICK,
+};
+
+describe("truthful execution status (#371)", () => {
+  const now = Date.parse("2026-12-03T02:31:00.000Z");
+
+  it("keeps the production manual-tick fixture unverified and preserves counts", () => {
+    const options = {
+      drain: productionDrain,
+      scheduleEnabled: true,
+      schedulingReadiness: "unknown" as const,
+      cronjobRemainsSuspended: null,
+      executionState: "execution_authorized",
+      now,
+    };
+    const counts = normalizeFirstPassCounts(productionProgress);
+    expect(counts).toMatchObject({
+      universe: 73,
+      processed: 13,
+      ok: 12,
+      partial: 1,
+      failed: 0,
+      pending: 60,
+    });
+    expect(firstPassPlainStatusKey(productionProgress, options)).toBe(
+      "scheduling_unverified",
+    );
+    expect(firstPassNextActionKey("scheduling_unverified", options)).toBe(
+      "scheduling_unverified",
+    );
+    expect(firstPassPlainStatusKey(productionProgress, options)).not.toBe("paused_auto");
+    expect(firstPassPlainStatusKey(productionProgress, options)).not.toBe("paused_manual");
+    expect(formatTaipeiDateTime(PRODUCTION_TICK, "zh-TW")).toMatch(/10:28/);
+  });
+
+  it("does not promise continuation from scheduleEnabled without a drain block", () => {
+    expect(
+      firstPassPlainStatusKey(productionProgress, {
+        drain: null,
+        scheduleEnabled: true,
+        now,
+      }),
+    ).toBe("scheduling_unverified");
+    expect(drainAllowsAutomaticCollection(null, true)).toBe(false);
+  });
+
+  it("keeps an active lease, retry, terminal, and analyst gate distinct", () => {
+    expect(
+      firstPassPlainStatusKey(
+        { ...productionProgress, leaseActive: true },
+        { drain: productionDrain, scheduleEnabled: true, now },
+      ),
+    ).toBe("collecting_now");
+    expect(
+      firstPassPlainStatusKey(
+        { ...productionProgress, leaseActive: true },
+        { drain: productionDrain, now, stale: true },
+      ),
+    ).not.toBe("collecting_now");
+    expect(
+      firstPassPlainStatusKey(
+        { ...productionProgress, status: "deferred", nextRetryAt: PRODUCTION_TICK },
+        { drain: productionDrain, executionState: "waiting_for_retry", now },
+      ),
+    ).toBe("waiting_retry");
+    expect(
+      firstPassPlainStatusKey(
+        {
+          ...productionProgress,
+          status: "completed",
+          processedCount: 73,
+          pendingCount: 0,
+          activeSnapshotId: "fps_done",
+        },
+        { drain: productionDrain, executionState: "awaiting_analyst_candidate_selection", now },
+      ),
+    ).toBe("ready_for_candidates");
+    expect(
+      firstPassPlainStatusKey(productionProgress, {
+        drain: { armed: false, available: false },
+        executionState: "executor_unavailable",
+        now,
+      }),
+    ).toBe("paused_manual");
+    expect(
+      firstPassPlainStatusKey(productionProgress, {
+        drain: productionDrain,
+        executionState: "stalled",
+        now,
+      }),
+    ).toBe("stalled_unverified");
+  });
+
+  it("labels the current job with run scheduling and leaves history isolated", () => {
+    const t = ((key: string) => key) as never;
+    const current = jobHistoryOptionLabel(
+      { ...productionProgress, jobId: "fpj_current", createdAt: PRODUCTION_TICK },
+      t,
+      "zh-TW",
+      {
+        drain: productionDrain,
+        scheduleEnabled: true,
+        executionState: "execution_authorized",
+        applyToJobId: "fpj_current",
+        now,
+      },
+    );
+    const historical = jobHistoryOptionLabel(
+      {
+        jobId: "fpj_old",
+        status: "running",
+        createdAt: "2026-11-16T08:00:35.000Z",
+        cursor: 0,
+        processedCount: 0,
+        universeSize: 73,
+        qualityStatus: "incomplete",
+      },
+      t,
+      "en",
+      {
+        drain: productionDrain,
+        scheduleEnabled: true,
+        schedulingReadiness: "verified",
+        executionState: "execution_authorized",
+        applyToJobId: "fpj_current",
+        now,
+      },
+    );
+    expect(current).toContain("research.tw.plainStatus.scheduling_unverified");
+    expect(current).not.toContain("paused_auto");
+    expect(historical).toContain("research.tw.plainStatus.not_started_unverified");
+    expect(historical).not.toContain("paused_auto");
+    expect(historical).not.toContain("scheduling_unverified.");
   });
 });

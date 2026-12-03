@@ -247,8 +247,13 @@ def classify_first_pass_execution(
             "HTTP 200 / job insert is not proof that collection is running.",
             "schedule_enabled alone is not proof an active worker holds a lease.",
             "A fresh drain tick without a live lease is not active collecting.",
-            "Backend cannot observe CronJob suspend; verify operator preflight.",
+            "execution_authorized is authorization, not scheduler readiness.",
+            "A manual tick does not prove unattended continuation.",
+            "Backend cannot observe CronJob suspend; schedulingReadiness stays unknown.",
         ],
+        # Ordinary handlers cannot see CronJob suspend. Do not infer readiness
+        # from schedule_enabled, drain availability, or a recent manual tick (#371).
+        "schedulingReadiness": "unknown",
     }
 
 

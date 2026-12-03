@@ -227,6 +227,42 @@ def test_running_status_without_lease_is_not_actively_collecting(monkeypatch) ->
     assert result["pendingCount"] == 73
 
 
+def test_fresh_manual_tick_authorizes_without_scheduler_readiness(monkeypatch) -> None:
+    """Production #371: a recent manual batch is authorization, not a scheduler."""
+    monkeypatch.setattr(
+        "app.services.tw_research.execution_status.first_pass_drain_availability",
+        lambda user_id: (True, None),
+    )
+    from datetime import UTC, datetime
+
+    result = classify_first_pass_execution(
+        _run(
+            schedule_enabled=True,
+            dimensions={
+                "firstPassDrain": {
+                    "lastTickAt": datetime.now(UTC).isoformat(),
+                    "lastOutcome": "max_batches_reached",
+                }
+            },
+        ),
+        job={
+            "status": "running",
+            "universe_size": 73,
+            "ok_count": 12,
+            "partial_count": 1,
+            "failed_count": 0,
+        },
+    )
+    assert result["state"] == "execution_authorized"
+    assert result["authorized"] is True
+    assert result["leaseActive"] is False
+    assert result["nextAction"] == "waiting_for_drain_tick"
+    assert result["processedCount"] == 13
+    assert result["pendingCount"] == 60
+    assert result["schedulingReadiness"] == "unknown"
+    assert result["drainFresh"] is True
+
+
 def test_awaiting_analyst_after_gate(monkeypatch) -> None:
     monkeypatch.setattr(
         "app.services.tw_research.execution_status.first_pass_drain_availability",
