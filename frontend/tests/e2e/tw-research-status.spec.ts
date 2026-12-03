@@ -127,7 +127,7 @@ test("0/73 not started", async ({ page }) => {
   await expect(page.getByTestId("tw-research-investor-counts")).toContainText("已處理 0");
 });
 
-test("paused_manual when running without a live lease", async ({ page }) => {
+test("automatic collection is disabled when running without a live lease", async ({ page }) => {
   setE2eTwResearchFirstPass(
     page,
     fixture({
@@ -140,7 +140,7 @@ test("paused_manual when running without a live lease", async ({ page }) => {
     "paused_manual",
   );
   await expect(page.getByTestId("tw-research-plain-status")).toContainText(
-    "目前暫停：沒有正在執行的收集",
+    "進度已保存。自動收集目前暫停，尚有 53 檔待處理。",
   );
   await expect(page.getByTestId("tw-research-plain-status")).not.toContainText("正在收集");
 });
@@ -258,7 +258,7 @@ test("English copy for paused_manual", async ({ page }) => {
     "paused_manual",
   );
   await expect(page.getByTestId("tw-research-plain-status")).toContainText(
-    "Paused: no collection is running",
+    "Progress is saved. Automatic collection is paused, with 53 stocks still pending.",
   );
 });
 

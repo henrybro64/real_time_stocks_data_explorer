@@ -84,8 +84,8 @@ const TW_RESEARCH_ROWS = [
   ["research.tw.startFirstPass", "Start first-round data collection", "開始第一輪資料收集"],
   [
     "research.tw.execution.executorUnavailable",
-    "Research has not started: the background processing service is not enabled yet. Saved progress is kept. Press Start again after it is enabled — do not expect new data until then.",
-    "研究尚未開始：背景處理服務尚未啟用。已儲存的進度會保留。啟用後請再按「開始研究」；在此之前不會有新資料。",
+    "Progress is saved. Automatic collection is paused because background processing is not enabled. No new data is expected until it is enabled.",
+    "進度已保存。自動收集目前暫停：背景處理服務尚未啟用。在此之前不會有新資料。",
   ],
   [
     "research.tw.execution.awaitingStartToArm",
@@ -114,8 +114,8 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.startOutcome.drainRearmed",
-    "Re-authorized automatic collection for the existing research.",
-    "已重新授權現有研究的自動收集。",
+    "Re-authorized collection for the existing research. This confirms authorization only; automatic continuation has not been confirmed.",
+    "已重新授權現有研究的收集。這只確認授權，尚未確認自動收集是否會繼續。",
   ],
   [
     "research.tw.startOutcome.creationInProgress",
@@ -159,8 +159,8 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.execution.authorizedWaiting",
-    "Collection is authorized and waiting for the next automatic run. This is normal — not a failure.",
-    "已授權收集，正在等待下一次自動執行。這是正常狀態，不是失敗。",
+    "Progress is saved and no batch is running; it has not been confirmed whether automatic collection will continue. This is not a failure.",
+    "進度已保存，目前沒有批次正在執行；尚未確認自動收集是否會繼續。這不是失敗。",
   ],
   [
     "research.tw.execution.activelyCollecting",
@@ -169,8 +169,8 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.execution.executorNotTicking",
-    "Collection is authorized, but no automatic run has started yet. Wait a few minutes, then refresh — this is not active collecting. If it stays unchanged, an operator must verify the background service.",
-    "已授權收集，但自動執行尚未開始。請稍候數分鐘後重新整理（這不是正在收集）。若持續不變，需由維運確認背景服務。",
+    "Progress is saved, no batch is running, and there is no recent run record; automatic collection has not been confirmed to continue.",
+    "進度已保存，目前沒有批次正在執行，也沒有近期執行紀錄；尚未確認自動收集是否會繼續。",
   ],
   [
     "research.tw.execution.waitingForRetry",
@@ -184,8 +184,8 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.execution.stalled",
-    "Collection paused mid-way: no recent automatic run and no active batch. Saved progress is kept. Refresh later, or ask an operator to verify the background service.",
-    "收集中途暫停：沒有近期自動執行，也沒有進行中的批次。已儲存的進度會保留。請稍後重新整理，或請維運確認背景服務。",
+    "This job is still unfinished and progress is saved. No batch is running; automatic collection has not been confirmed to continue.",
+    "這份工作仍在中途，進度已保存。目前沒有批次正在執行；尚未確認自動收集是否會繼續。",
   ],
   [
     "research.tw.exampleHelpTitle",
@@ -1151,8 +1151,8 @@ const TW_RESEARCH_ROWS = [
   ["research.tw.phaseBannerTitle", "What is happening now", "目前進度"],
   [
     "research.tw.phase1",
-    "Step 1: collecting fundamentals across your selected stocks",
-    "步驟 1：正在收集您選定股票的基本面資料",
+    "Step 1: collect fundamentals for your selected stocks",
+    "步驟 1：收集您選定股票的基本面資料",
   ],
   [
     "research.tw.phaseAwaitingCandidates",
@@ -1232,9 +1232,19 @@ const TW_RESEARCH_ROWS = [
     "尚未開始處理 — 工作已建立，但還沒有任何股票被處理。",
   ],
   [
+    "research.tw.plainStatus.not_started_unverified",
+    "Not started yet — the job exists, but no symbols have been processed. It has not been confirmed whether automatic collection will start.",
+    "尚未開始處理 — 工作已建立，但還沒有任何股票被處理。尚未確認自動收集是否會開始。",
+  ],
+  [
     "research.tw.plainStatus.collecting_now",
     "Collecting data (this batch in progress)",
     "正在收集資料（本批進行中）",
+  ],
+  [
+    "research.tw.plainStatus.execution_unknown",
+    "Execution status could not be refreshed. Showing the last saved progress.",
+    "目前無法更新執行狀態，以下顯示上次已保存的進度。",
   ],
   [
     "research.tw.plainStatus.paused_auto",
@@ -1248,8 +1258,28 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.plainStatus.paused_manual",
-    "Paused: no collection is running",
-    "目前暫停：沒有正在執行的收集",
+    "Progress is saved. Automatic collection is paused.",
+    "進度已保存。自動收集目前暫停。",
+  ],
+  [
+    "research.tw.plainStatus.paused_manual_pending",
+    "Progress is saved. Automatic collection is paused, with {pending} stocks still pending.",
+    "進度已保存。自動收集目前暫停，尚有 {pending} 檔待處理。",
+  ],
+  [
+    "research.tw.plainStatus.scheduling_unverified",
+    "Progress is saved and no batch is running; it has not been confirmed whether automatic collection will continue.",
+    "進度已保存，目前沒有批次正在執行；尚未確認自動收集是否會繼續。",
+  ],
+  [
+    "research.tw.plainStatus.scheduling_unverified_stale",
+    "Progress is saved, no batch is running, and there is no recent run record; automatic collection has not been confirmed to continue.",
+    "進度已保存，目前沒有批次正在執行，也沒有近期執行紀錄；尚未確認自動收集是否會繼續。",
+  ],
+  [
+    "research.tw.plainStatus.stalled_unverified",
+    "This job is still unfinished and progress is saved. No batch is running; automatic collection has not been confirmed to continue.",
+    "這份工作仍在中途，進度已保存。目前沒有批次正在執行；尚未確認自動收集是否會繼續。",
   ],
   [
     "research.tw.plainStatus.waiting_retry",
@@ -1288,13 +1318,23 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.nextAction.not_started_manual",
-    "Next: automatic collection is not active. Press Start again after it is enabled, or wait.",
-    "下一步：目前沒有自動收集。啟用後請再按「開始研究」，或稍候。",
+    "Next: the first-round job exists, but background automatic collection is not enabled. Progress is saved and can continue on the same job once it is enabled.",
+    "下一步：第一輪工作已建立，但背景自動收集尚未啟用。進度已保存；啟用背景收集後可以繼續同一筆工作。",
+  ],
+  [
+    "research.tw.nextAction.not_started_unverified",
+    "Next: the job exists, but it has not been confirmed whether automatic collection will start.",
+    "下一步：工作已建立，但尚未確認自動收集是否會開始。",
   ],
   [
     "research.tw.nextAction.collecting_now",
     "Next: wait for this batch to finish. Reloading this page is safe while collection continues.",
     "下一步：等待這一批完成。收集進行中，重新整理頁面不會中斷進度。",
+  ],
+  [
+    "research.tw.nextAction.execution_unknown",
+    "Next: execution status could not be refreshed. Use the last saved progress below until a refresh succeeds.",
+    "下一步：目前無法更新執行狀態。請先參考下方上次已保存的進度，成功重新整理後再確認。",
   ],
   [
     "research.tw.nextAction.paused_auto",
@@ -1303,13 +1343,28 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.nextAction.paused_auto_stale",
-    "Next: automatic collection may not be working. Wait a few minutes and refresh, or press Start again.",
-    "下一步：自動收集可能沒有運作。請稍候數分鐘後重新整理，或再按「開始研究」。",
+    "Next: automatic collection was confirmed, but there is no recent run record. Refresh later, and do not assume collection is running.",
+    "下一步：自動收集已確認，但最近沒有執行紀錄。請稍後重新整理，不要假設正在收集。",
   ],
   [
     "research.tw.nextAction.paused_manual",
-    "Next: nothing is collecting right now. Press Start again when automatic collection is available.",
-    "下一步：目前沒有任何收集在執行。自動收集可用時請再按「開始研究」。",
+    "Next: automatic collection is paused. Progress is saved and can continue on the same job once it is enabled.",
+    "下一步：自動收集目前暫停。進度已保存，啟用後可以繼續同一筆工作。",
+  ],
+  [
+    "research.tw.nextAction.scheduling_unverified",
+    "Next: progress is saved. Automatic collection has not been confirmed to continue.",
+    "下一步：進度已保存。尚未確認自動收集是否會繼續。",
+  ],
+  [
+    "research.tw.nextAction.scheduling_unverified_stale",
+    "Next: there is no recent run record, and automatic collection has not been confirmed to continue.",
+    "下一步：沒有近期執行紀錄，也尚未確認自動收集是否會繼續。",
+  ],
+  [
+    "research.tw.nextAction.stalled_unverified",
+    "Next: progress is saved on this unfinished job. Automatic collection has not been confirmed to continue.",
+    "下一步：進度已保存在這份未完成的工作裡。尚未確認自動收集是否會繼續。",
   ],
   [
     "research.tw.nextAction.waiting_retry",

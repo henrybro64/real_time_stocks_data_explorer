@@ -46,6 +46,8 @@ import {
   researchErrorRawDetail,
 } from "./researchErrorCopy";
 import {
+  firstPassExecutionCopyKey,
+  firstPassJobLabelProgress,
   formatTaipeiDateTime,
   jobHistoryOptionLabel,
   normalizeFailureClass,
@@ -1505,6 +1507,26 @@ export function TwResearchPage({
     });
   };
 
+  // A failed refetch with cached data means we only know the last state.
+  // Declared above the execution banner, which must not claim a live batch.
+  const progressRefreshFailed =
+    firstPassProgressQuery.isError && Boolean(firstPassProgressQuery.data);
+  const runRefreshFailed = researchRunQuery.isError && Boolean(researchRunQuery.data);
+  const investorStale = progressRefreshFailed || runRefreshFailed;
+  const runOwnedJobIdForStale =
+    typeof researchRunQuery.data?.firstPassJobId === "string"
+      ? researchRunQuery.data.firstPassJobId
+      : null;
+  const progressQueryIsRunOwned = Boolean(
+    runOwnedJobIdForStale &&
+      firstPassJobId &&
+      String(runOwnedJobIdForStale) === String(firstPassJobId),
+  );
+  // Current-run execution surfaces only go stale from the run query or the
+  // run-owned progress query — a historical job refetch must not override them.
+  const runOwnedStale =
+    runRefreshFailed || (progressRefreshFailed && progressQueryIsRunOwned);
+
   const executionMessageFromState = (
     state: string,
     progress?: {
@@ -1524,26 +1546,43 @@ export function TwResearchPage({
       }
       return `${base} ${executionProgressAppendix(progress)}`;
     };
-    if (state === "executor_unavailable") {
-      return withProgress(t("research.tw.execution.executorUnavailable"));
-    }
-    if (state === "job_created") {
-      return withProgress(t("research.tw.execution.awaitingStartToArm"));
-    }
-    if (state === "executor_not_ticking") {
-      return withProgress(t("research.tw.execution.executorNotTicking"));
-    }
-    if (state === "stalled") {
-      return withProgress(t("research.tw.execution.stalled"));
-    }
-    if (state === "execution_authorized") {
-      // Waiting for the next authorized batch — distinct from retry / stall.
-      return t("research.tw.execution.authorizedWaiting");
-    }
-    if (state === "actively_collecting") {
-      return t("research.tw.execution.activelyCollecting");
+    const pending =
+      typeof progress?.processed === "number" && typeof progress?.total === "number"
+        ? Math.max(0, progress.total - progress.processed)
+        : null;
+    const sharedKey = firstPassExecutionCopyKey(state, {
+      processed: progress?.processed,
+      pending,
+    });
+    if (sharedKey) {
+      const activelyCollecting = state.trim().toLowerCase() === "actively_collecting";
+      // A failed refresh cannot confirm live, idle, or paused execution —
+      // keep last-known progress without those claims (#371 / #383).
+      if (runOwnedStale) {
+        return withProgress(
+          t("research.tw.plainStatus.execution_unknown", {
+            pending: pending ?? 0,
+            time: "",
+          }),
+        );
+      }
+      const base = t(sharedKey as TranslationKey, {
+        pending: pending ?? 0,
+        time: "",
+      });
+      // A live batch is not "saved and idle"; skip the progress appendix.
+      if (activelyCollecting) return base;
+      return withProgress(base);
     }
     if (state === "waiting_for_retry") {
+      if (runOwnedStale) {
+        return withProgress(
+          t("research.tw.plainStatus.execution_unknown", {
+            pending: pending ?? 0,
+            time: "",
+          }),
+        );
+      }
       const retryLabel = formatTaipeiDateTime(
         progress?.nextRetryAt,
         language === "en" ? "en-US" : "zh-TW",
@@ -1604,6 +1643,7 @@ export function TwResearchPage({
     researchRunQuery.data?.firstPassJobId,
     firstPassJobId,
     firstPassProgressQuery.data,
+    runOwnedStale,
     language,
     t,
   ]);
@@ -2702,11 +2742,6 @@ export function TwResearchPage({
   const firstPassDrain = researchRunQuery.data?.firstPassDrain ?? null;
   const scheduleEnabled = researchRunQuery.data?.scheduleEnabled ?? null;
 
-  // A failed refetch with cached data means we only know the last state.
-  const progressRefreshFailed =
-    firstPassProgressQuery.isError && Boolean(firstPassProgressQuery.data);
-  const runRefreshFailed = researchRunQuery.isError && Boolean(researchRunQuery.data);
-  const investorStale = progressRefreshFailed || runRefreshFailed;
   const staleDataUpdatedAt = progressRefreshFailed
     ? firstPassProgressQuery.dataUpdatedAt
     : researchRunQuery.dataUpdatedAt;
@@ -2872,6 +2907,21 @@ export function TwResearchPage({
                 drain={browsingHistoricalFirstPassJob ? null : firstPassDrain}
                 scheduleEnabled={
                   browsingHistoricalFirstPassJob ? null : scheduleEnabled
+                }
+                schedulingReadiness={
+                  browsingHistoricalFirstPassJob
+                    ? null
+                    : researchRunQuery.data?.execution?.schedulingReadiness ?? null
+                }
+                cronjobRemainsSuspended={
+                  browsingHistoricalFirstPassJob
+                    ? null
+                    : researchRunQuery.data?.cronjobRemainsSuspended ?? null
+                }
+                executionState={
+                  browsingHistoricalFirstPassJob
+                    ? null
+                    : researchRunQuery.data?.execution?.state ?? null
                 }
                 displayedJobCreatedAt={displayedJobCreatedAt}
                 runOwnedJobCreatedAt={runOwnedJobCreatedAt}
@@ -3405,20 +3455,55 @@ export function TwResearchPage({
                       text={t("research.tw.firstPassJobHistoryPendingOption")}
                     />
                   ) : null}
-                  {firstPassJobs.map((job) => (
-                    <SelectItem
-                      key={String(job.jobId)}
-                      value={String(job.jobId)}
-                      text={jobHistoryOptionLabel(
-                        job as FirstPassProgressLike & {
-                          createdAt?: string | null;
-                          qualityStatus?: string | null;
-                        },
-                        t,
-                        language,
-                      )}
-                    />
-                  ))}
+                  {firstPassJobs.map((job) => {
+                    const listedId = String(job.jobId ?? "");
+                    const isRunOwned = Boolean(
+                      runOwnedFirstPassJobId &&
+                        listedId === String(runOwnedFirstPassJobId),
+                    );
+                    const isSelected = Boolean(
+                      firstPassJobId && listedId === String(firstPassJobId),
+                    );
+                    const countSource = isSelected
+                      ? investorProgress
+                      : isRunOwned
+                        ? (researchRunQuery.data?.firstPassProgress as
+                            | FirstPassProgressLike
+                            | null
+                            | undefined)
+                        : null;
+                    return (
+                      <SelectItem
+                        key={listedId}
+                        value={listedId}
+                        text={jobHistoryOptionLabel(
+                          firstPassJobLabelProgress(
+                            job as FirstPassProgressLike & {
+                              jobId?: string | null;
+                              createdAt?: string | null;
+                              qualityStatus?: string | null;
+                            },
+                            countSource,
+                          ),
+                          t,
+                          language,
+                          {
+                            drain: firstPassDrain,
+                            scheduleEnabled,
+                            schedulingReadiness:
+                              researchRunQuery.data?.execution?.schedulingReadiness ??
+                              null,
+                            cronjobRemainsSuspended:
+                              researchRunQuery.data?.cronjobRemainsSuspended ?? null,
+                            executionState:
+                              researchRunQuery.data?.execution?.state ?? null,
+                            stale: runOwnedStale,
+                            applyToJobId: runOwnedFirstPassJobId,
+                          },
+                        )}
+                      />
+                    );
+                  })}
                 </Select>
               ) : null}
               {firstPassJobDetailError ? (

@@ -84,15 +84,58 @@ export function batchLooksAllFailed(counts: InvestorSummaryCounts | null): boole
 }
 
 /**
- * Automatic collection is promised only by `firstPassDrain` (armed + available).
- * `scheduleEnabled` is a legacy fallback used solely when the drain block is absent.
+ * Whether unattended scheduling is actually known (#371).
+ *
+ * `verified` is the only value that may promise the next automatic run.
+ * Nothing in the ordinary API sets it: armed/available, `scheduleEnabled`,
+ * a fresh tick (including a manual batch), and “no lease” are not evidence.
+ * `paused` is used only for an explicit pause or a known-unavailable executor.
+ */
+export type SchedulingReadiness = "verified" | "paused" | "unknown";
+
+export type SchedulingReadinessInput = {
+  drain?: FirstPassDrainLike | null;
+  /** Legacy flag. `true` does not prove a scheduler will run. */
+  scheduleEnabled?: boolean | null;
+  /**
+   * Explicit observation only. Callers must not derive `verified` from
+   * authorization, tick time, or `cronjobRemainsSuspended === false`.
+   */
+  schedulingReadiness?: SchedulingReadiness | null;
+  /**
+   * `true` is a confirmed suspend observation. `false` / null are not
+   * proof the scheduler is healthy (#361/#362).
+   */
+  cronjobRemainsSuspended?: boolean | null;
+};
+
+export function resolveSchedulingReadiness(
+  options: SchedulingReadinessInput = {},
+): SchedulingReadiness {
+  if (options.cronjobRemainsSuspended === true) return "paused";
+  if (options.schedulingReadiness === "paused") return "paused";
+  const drain = options.drain;
+  if (drain) {
+    if (drain.armed === false || drain.available === false) return "paused";
+    return options.schedulingReadiness === "verified" ? "verified" : "unknown";
+  }
+  if (options.scheduleEnabled === false) return "paused";
+  return options.schedulingReadiness === "verified" ? "verified" : "unknown";
+}
+
+/**
+ * True only when scheduling continuation is explicitly verified.
+ * Armed/available and `scheduleEnabled` never count (#371).
  */
 export function drainAllowsAutomaticCollection(
   drain: FirstPassDrainLike | null | undefined,
   scheduleEnabled?: boolean | null,
+  schedulingReadiness?: SchedulingReadiness | null,
 ): boolean {
-  if (drain) return Boolean(drain.armed && drain.available);
-  return scheduleEnabled === true;
+  return (
+    resolveSchedulingReadiness({ drain, scheduleEnabled, schedulingReadiness }) ===
+    "verified"
+  );
 }
 
 export type NowLike = number | Date | (() => number | Date);
@@ -116,13 +159,15 @@ export function drainTickIsFresh(
   return nowMs(now) - tick <= DRAIN_TICK_FRESH_MS;
 }
 
-export type PlainStatusOptions = {
-  drain?: FirstPassDrainLike | null;
-  /** Legacy fallback; consulted only when `drain` is absent. */
-  scheduleEnabled?: boolean | null;
+export type PlainStatusOptions = SchedulingReadinessInput & {
   now?: NowLike;
   /** Last known state could not be refreshed: never claim collection is live. */
   stale?: boolean;
+  /**
+   * Backend `execution.state`. `execution_authorized` is authorization,
+   * not proof the scheduler will continue.
+   */
+  executionState?: string | null;
 };
 
 function isTerminalProgress(
@@ -153,11 +198,31 @@ export function jobHasOnlyFailures(counts: InvestorSummaryCounts | null): boolea
   );
 }
 
+function executionStateOf(options: PlainStatusOptions): string {
+  return String(options.executionState ?? "").trim().toLowerCase();
+}
+
+/**
+ * No fresh tick is not the same as "there is no tick record".
+ * A missing drain block must not invent that claim.
+ */
+function unverifiedSchedulingBucket(options: PlainStatusOptions): string {
+  if (options.drain && !drainTickIsFresh(options.drain, options.now)) {
+    return "scheduling_unverified_stale";
+  }
+  return "scheduling_unverified";
+}
+
 /**
  * Map durable job status into investor-facing buckets.
  *
  * - `collecting_now` only when a live batch lease is held (and the data is fresh).
- * - Unfinished work with no lease is `paused_*`, never "collecting".
+ * - `execution_unknown` when unfinished last-known progress could not be refreshed —
+ *   never claim collecting-now, idle-now, or paused-now from a failed refresh.
+ *   Durable terminal outcomes (failed / ready / all_failed / budget) stay intact.
+ * - `paused_auto*` only when scheduling continuation is explicitly verified.
+ * - Known executor pause is `paused_manual`. Anything else unfinished is
+ *   `scheduling_unverified*` — saved, idle, and not a promise to continue.
  * - Cumulative `all_failed` is reserved for terminal jobs with ok+partial == 0.
  */
 export function firstPassPlainStatusKey(
@@ -169,64 +234,114 @@ export function firstPassPlainStatusKey(
   const processed = counts?.processed ?? 0;
   const cursor = Number(progress?.cursor ?? 0);
   const hasSnapshot = Boolean(progress?.activeSnapshotId);
+  const executionState = executionStateOf(options);
 
-  if (!status) return "idle";
+  if (!status && !executionState) return "idle";
 
-  if (status === "failed" || status === "cancelled") {
-    return jobHasOnlyFailures(counts) ? "all_failed" : "failed";
+  // Job budget exhaustion must beat execution.state "failed" — the classifier
+  // emits that state for budget_exhausted jobs.
+  if (status === "budget_exhausted") {
+    return "budget_exhausted";
   }
-  if (status === "budget_exhausted") return "budget_exhausted";
 
   const terminal = isTerminalProgress(status, counts, hasSnapshot);
+  // A finished First-Pass job stays authoritative if a later phase fails the run.
+  const firstPassFinishedOk =
+    terminal && status !== "failed" && status !== "cancelled";
+
+  if (
+    status === "failed" ||
+    status === "cancelled" ||
+    ((executionState === "failed" || executionState === "cancelled") &&
+      !firstPassFinishedOk)
+  ) {
+    return jobHasOnlyFailures(counts) ? "all_failed" : "failed";
+  }
+  if (executionState === "waiting_for_budget_window") {
+    return "budget_exhausted";
+  }
+
+  // Zero usable rows beats the analyst gate (a snapshot can still be finalized).
+  if (
+    jobHasOnlyFailures(counts) &&
+    (terminal || executionState === "awaiting_analyst_candidate_selection")
+  ) {
+    return "all_failed";
+  }
+  if (executionState === "awaiting_analyst_candidate_selection") {
+    return "ready_for_candidates";
+  }
+
   if (terminal) {
     // Honesty: HTTP-success jobs with 0 usable rows must not look ready.
     if (jobHasOnlyFailures(counts)) return "all_failed";
     if (hasSnapshot) return "ready_for_candidates";
-    // Completed but no snapshot yet: fall through to lease/drain based copy.
+    // Completed but no snapshot yet: fall through — when stale, do not invent
+    // lease/drain claims from cached unfinished evidence.
   }
 
-  const leaseActive = Boolean(progress?.leaseActive) && !options.stale;
-  if (leaseActive) return "collecting_now";
+  // Failed refresh: keep saved counts/timestamps visible, but do not claim
+  // collecting-now, idle-now, paused-now, or unverified-idle (#371 / #383).
+  if (options.stale) return "execution_unknown";
 
-  if (status === "deferred") return "waiting_retry";
+  const lastKnownActive =
+    Boolean(progress?.leaseActive) || executionState === "actively_collecting";
+  if (lastKnownActive) return "collecting_now";
+
+  if (status === "deferred" || executionState === "waiting_for_retry") {
+    return "waiting_retry";
+  }
   if (
     status === "pending" ||
     status === "queued" ||
+    (executionState === "job_created" && processed === 0 && cursor === 0) ||
     ((status === "running" || status === "partial") &&
       processed === 0 &&
       cursor === 0)
   ) {
-    return "not_started";
+    return resolveSchedulingReadiness(options) === "unknown"
+      ? "not_started_unverified"
+      : "not_started";
   }
 
-  if (drainAllowsAutomaticCollection(options.drain, options.scheduleEnabled)) {
+  if (executionState === "stalled") return "stalled_unverified";
+  if (executionState === "executor_not_ticking") return "scheduling_unverified_stale";
+  if (executionState === "executor_unavailable") return "paused_manual";
+
+  const readiness = resolveSchedulingReadiness(options);
+  if (readiness === "verified") {
     return drainTickIsFresh(options.drain, options.now)
       ? "paused_auto"
       : "paused_auto_stale";
   }
-  return "paused_manual";
+  if (readiness === "paused") return "paused_manual";
+  return unverifiedSchedulingBucket(options);
 }
 
 /** True while the job still has symbols to collect (retry-scheduled included). */
 export function firstPassBucketIsUnfinished(bucket: string): boolean {
   return (
     bucket === "collecting_now" ||
+    bucket === "execution_unknown" ||
     bucket === "paused_auto" ||
     bucket === "paused_auto_stale" ||
     bucket === "paused_manual" ||
+    bucket === "scheduling_unverified" ||
+    bucket === "scheduling_unverified_stale" ||
+    bucket === "stalled_unverified" ||
     bucket === "waiting_retry" ||
-    bucket === "not_started"
+    bucket === "not_started" ||
+    bucket === "not_started_unverified"
   );
 }
 
-export type NextActionOptions = {
-  drain?: FirstPassDrainLike | null;
-  scheduleEnabled?: boolean | null;
+export type NextActionOptions = PlainStatusOptions & {
   browsingHistorical?: boolean;
 };
 
 /**
- * Investor next-action key. Must not promise automatic collection unless drain says so.
+ * Investor next-action key.
+ * Automatic continuation is promised only for an explicitly verified scheduler.
  */
 export function firstPassNextActionKey(
   bucket: string,
@@ -241,16 +356,113 @@ export function firstPassNextActionKey(
     case "ready_for_candidates":
     case "waiting_retry":
     case "collecting_now":
+    case "execution_unknown":
     case "paused_auto":
     case "paused_auto_stale":
     case "paused_manual":
+    case "scheduling_unverified":
+    case "scheduling_unverified_stale":
+    case "stalled_unverified":
+    case "not_started_unverified":
       return bucket;
-    case "not_started":
-      return drainAllowsAutomaticCollection(options.drain, options.scheduleEnabled)
-        ? "not_started_auto"
-        : "not_started_manual";
+    case "not_started": {
+      const readiness = resolveSchedulingReadiness(options);
+      if (readiness === "verified") return "not_started_auto";
+      if (readiness === "paused") return "not_started_manual";
+      return "not_started_unverified";
+    }
     default:
       return "default";
+  }
+}
+
+const PLAIN_STATUS_BUCKETS = new Set([
+  "not_started",
+  "not_started_unverified",
+  "collecting_now",
+  "execution_unknown",
+  "paused_auto",
+  "paused_auto_stale",
+  "paused_manual",
+  "scheduling_unverified",
+  "scheduling_unverified_stale",
+  "stalled_unverified",
+  "waiting_retry",
+  "failed",
+  "all_failed",
+  "budget_exhausted",
+  "ready_for_candidates",
+  "idle",
+]);
+
+/** Shared investor sentence for overview, job selector, and execution copy. */
+export function firstPassPlainStatusMessageKey(
+  bucket: string,
+  pending?: number | null,
+): string {
+  if (bucket === "paused_manual" && typeof pending === "number" && pending > 0) {
+    return "research.tw.plainStatus.paused_manual_pending";
+  }
+  if (PLAIN_STATUS_BUCKETS.has(bucket)) return `research.tw.plainStatus.${bucket}`;
+  return "research.tw.plainStatus.idle";
+}
+
+const NEXT_ACTION_KEYS = new Set([
+  "not_started_auto",
+  "not_started_manual",
+  "not_started_unverified",
+  "collecting_now",
+  "execution_unknown",
+  "paused_auto",
+  "paused_auto_stale",
+  "paused_manual",
+  "scheduling_unverified",
+  "scheduling_unverified_stale",
+  "stalled_unverified",
+  "waiting_retry",
+  "failed",
+  "all_failed",
+  "budget_exhausted",
+  "ready_for_candidates",
+  "browsing_historical",
+  "idle",
+]);
+
+export function firstPassNextActionMessageKey(action: string): string {
+  if (action === "not_started") return "research.tw.nextAction.not_started_manual";
+  if (NEXT_ACTION_KEYS.has(action)) return `research.tw.nextAction.${action}`;
+  return "research.tw.nextAction.default";
+}
+
+/**
+ * Execution-line key for the current run. Same sentences as the overview
+ * wherever the claim is about scheduling rather than an in-flight batch.
+ */
+export function firstPassExecutionCopyKey(
+  state: string,
+  options: { processed?: number | null; pending?: number | null } = {},
+): string | null {
+  switch (state.trim().toLowerCase()) {
+    case "executor_unavailable":
+      return typeof options.pending === "number" && options.pending > 0
+        ? "research.tw.plainStatus.paused_manual_pending"
+        : "research.tw.plainStatus.paused_manual";
+    case "job_created":
+      return "research.tw.execution.awaitingStartToArm";
+    case "executor_not_ticking":
+      return "research.tw.plainStatus.scheduling_unverified_stale";
+    case "stalled":
+      return "research.tw.plainStatus.stalled_unverified";
+    case "execution_authorized":
+      return typeof options.processed === "number" && options.processed <= 0
+        ? "research.tw.plainStatus.not_started_unverified"
+        : "research.tw.plainStatus.scheduling_unverified";
+    case "actively_collecting":
+      return "research.tw.execution.activelyCollecting";
+    case "waiting_for_retry":
+      return null;
+    default:
+      return null;
   }
 }
 
@@ -411,15 +623,54 @@ export type JobHistoryLabelJob = FirstPassProgressLike & {
   deletionState?: string | null;
 };
 
+export type JobHistoryLabelOptions = PlainStatusOptions & {
+  /**
+   * Drain / scheduling options apply only when this is set and equals the row.
+   * A missing id applies them to no row, so a run without a job cannot paint
+   * historical rows with the current execution state.
+   */
+  applyToJobId?: string | null;
+};
+
+/**
+ * Overlay authoritative progress onto a list row without replacing its identity.
+ * List payloads often omit symbol counts; missing counts must not become 0/N.
+ */
+export function firstPassJobLabelProgress(
+  job: JobHistoryLabelJob,
+  progress: FirstPassProgressLike | null | undefined,
+): JobHistoryLabelJob {
+  if (!progress) return job;
+  return {
+    ...job,
+    status: progress.status ?? job.status,
+    qualityStatus: job.qualityStatus ?? progress.qualityStatus,
+    universeSize: progress.universeSize ?? progress.total ?? job.universeSize,
+    processedCount: progress.processedCount ?? progress.processed ?? job.processedCount,
+    pendingCount: progress.pendingCount ?? job.pendingCount,
+    okCount: progress.okCount ?? job.okCount,
+    partialCount: progress.partialCount ?? job.partialCount,
+    failedCount: progress.failedCount ?? job.failedCount,
+    deferredCount: progress.deferredCount ?? job.deferredCount,
+    cursor: progress.cursor ?? job.cursor,
+    leaseActive: progress.leaseActive ?? job.leaseActive,
+    activeSnapshotId: progress.activeSnapshotId ?? job.activeSnapshotId,
+    nextRetryAt: progress.nextRetryAt ?? job.nextRetryAt,
+    updatedAt: progress.updatedAt ?? job.updatedAt,
+  };
+}
+
 /**
  * Plain-language job history Select option: date · status · quality.
  * Raw snake_case status/quality stay out of the visible dropdown.
+ * Scheduling options apply only when `applyToJobId` is set and matches the row.
  */
 export function jobHistoryOptionLabel(
   job: JobHistoryLabelJob,
   // Callers pass the app `t`; keys are built from known plain-status / quality maps.
   t: (key: never, params?: Record<string, string | number>) => string,
   language: "en" | "zh-TW",
+  options: JobHistoryLabelOptions = {},
 ): string {
   const locale = language === "en" ? "en-US" : "zh-TW";
   const translate = t as (key: string, params?: Record<string, string | number>) => string;
@@ -433,9 +684,17 @@ export function jobHistoryOptionLabel(
   if (deletionState === "failed") {
     return `${date} · ${translate("research.tw.deletionState.failed")}`;
   }
-  // List jobs often omit lease; unfinished running without lease → paused_manual.
-  const bucket = firstPassPlainStatusKey(job);
-  const statusText = translate(`research.tw.plainStatus.${bucket}`, { time: "" });
+  const applyScheduling =
+    Boolean(options.applyToJobId) &&
+    String(job.jobId ?? "") === String(options.applyToJobId);
+  const statusOptions = applyScheduling ? options : {};
+  const bucket = firstPassPlainStatusKey(job, statusOptions);
+  const counts = normalizeFirstPassCounts(job);
+  const tick = formatTaipeiDateTime(statusOptions.drain?.lastTickAt, locale);
+  const statusText = translate(firstPassPlainStatusMessageKey(bucket, counts?.pending), {
+    time: tick,
+    pending: counts?.pending ?? 0,
+  });
   const qualityKey = jobQualityPlainKey(job.qualityStatus);
   const qualityText = translate(`research.tw.jobQuality.${qualityKey}`);
   return `${date} · ${statusText} · ${qualityText}`;

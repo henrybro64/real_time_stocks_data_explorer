@@ -7,7 +7,9 @@ import { useLanguage, type TranslationKey } from "../../app/i18n";
 import {
   firstPassBucketIsUnfinished,
   firstPassNextActionKey,
+  firstPassNextActionMessageKey,
   firstPassPlainStatusKey,
+  firstPassPlainStatusMessageKey,
   formatTaipeiDate,
   formatTaipeiDateTime,
   normalizeFirstPassCounts,
@@ -15,6 +17,7 @@ import {
   type FirstPassDrainLike,
   type FirstPassProgressLike,
   type NowLike,
+  type SchedulingReadiness,
 } from "./researchStatusCopy";
 
 /** Result of the most recent manual batch only (never cumulative job counts). */
@@ -41,6 +44,12 @@ type Props = {
   browsingHistorical?: boolean;
   drain?: FirstPassDrainLike | null;
   scheduleEnabled?: boolean | null;
+  /** Explicit scheduler observation. Ordinary API responses leave this unknown. */
+  schedulingReadiness?: SchedulingReadiness | null;
+  /** `true` is a confirmed pause. `false` does not prove the scheduler will run. */
+  cronjobRemainsSuspended?: boolean | null;
+  /** Current-run execution.state. Ignored while browsing a historical job. */
+  executionState?: string | null;
   /** ISO creation times used for date labels instead of internal job ids. */
   displayedJobCreatedAt?: string | null;
   runOwnedJobCreatedAt?: string | null;
@@ -52,68 +61,6 @@ type Props = {
   /** Injectable clock for deterministic tests. */
   now?: NowLike;
 };
-
-function plainStatusTranslationKey(bucket: string): TranslationKey {
-  switch (bucket) {
-    case "not_started":
-      return "research.tw.plainStatus.not_started";
-    case "collecting_now":
-      return "research.tw.plainStatus.collecting_now";
-    case "paused_auto":
-      return "research.tw.plainStatus.paused_auto";
-    case "paused_auto_stale":
-      return "research.tw.plainStatus.paused_auto_stale";
-    case "paused_manual":
-      return "research.tw.plainStatus.paused_manual";
-    case "waiting_retry":
-      return "research.tw.plainStatus.waiting_retry";
-    case "failed":
-      return "research.tw.plainStatus.failed";
-    case "all_failed":
-      return "research.tw.plainStatus.all_failed";
-    case "budget_exhausted":
-      return "research.tw.plainStatus.budget_exhausted";
-    case "ready_for_candidates":
-      return "research.tw.plainStatus.ready_for_candidates";
-    default:
-      return "research.tw.plainStatus.idle";
-  }
-}
-
-function nextActionTranslationKey(action: string): TranslationKey {
-  switch (action) {
-    case "not_started_auto":
-      return "research.tw.nextAction.not_started_auto";
-    case "not_started_manual":
-      return "research.tw.nextAction.not_started_manual";
-    case "not_started":
-      return "research.tw.nextAction.not_started_manual";
-    case "collecting_now":
-      return "research.tw.nextAction.collecting_now";
-    case "paused_auto":
-      return "research.tw.nextAction.paused_auto";
-    case "paused_auto_stale":
-      return "research.tw.nextAction.paused_auto_stale";
-    case "paused_manual":
-      return "research.tw.nextAction.paused_manual";
-    case "waiting_retry":
-      return "research.tw.nextAction.waiting_retry";
-    case "failed":
-      return "research.tw.nextAction.failed";
-    case "all_failed":
-      return "research.tw.nextAction.all_failed";
-    case "budget_exhausted":
-      return "research.tw.nextAction.budget_exhausted";
-    case "ready_for_candidates":
-      return "research.tw.nextAction.ready_for_candidates";
-    case "browsing_historical":
-      return "research.tw.nextAction.browsing_historical";
-    case "idle":
-      return "research.tw.nextAction.idle";
-    default:
-      return "research.tw.nextAction.default";
-  }
-}
 
 function failureReasonKey(reason: FailureReasonClass): TranslationKey {
   switch (reason) {
@@ -139,6 +86,9 @@ export function ResearchInvestorSummary({
   browsingHistorical = false,
   drain = null,
   scheduleEnabled = null,
+  schedulingReadiness = null,
+  cronjobRemainsSuspended = null,
+  executionState = null,
   batchResult = null,
   stale = false,
   staleAsOf = null,
@@ -151,16 +101,22 @@ export function ResearchInvestorSummary({
   // promise automatic collection that drain_first_pass will refuse.
   const effectiveDrain = browsingHistorical ? null : drain;
   const effectiveSchedule = browsingHistorical ? null : scheduleEnabled;
-  const bucket = firstPassPlainStatusKey(progress, {
+  const effectiveReadiness = browsingHistorical ? null : schedulingReadiness;
+  const effectiveSuspend = browsingHistorical ? null : cronjobRemainsSuspended;
+  const effectiveExecution = browsingHistorical ? null : executionState;
+  const statusOptions = {
     drain: effectiveDrain,
     scheduleEnabled: effectiveSchedule,
+    schedulingReadiness: effectiveReadiness,
+    cronjobRemainsSuspended: effectiveSuspend,
+    executionState: effectiveExecution,
     now,
     stale,
-  });
+  };
+  const bucket = firstPassPlainStatusKey(progress, statusOptions);
   const allFailed = bucket === "all_failed";
   const nextAction = firstPassNextActionKey(bucket, {
-    drain: effectiveDrain,
-    scheduleEnabled: effectiveSchedule,
+    ...statusOptions,
     browsingHistorical,
   });
   const universe = counts?.universe ?? 0;
@@ -186,9 +142,10 @@ export function ResearchInvestorSummary({
     batchKind === "processed" &&
     batchResult.processed > 0 &&
     batchResult.failed === batchResult.processed;
-  const plainStatusText = t(plainStatusTranslationKey(bucket), {
-    time: lastTickAt,
-  });
+  const plainStatusText = t(
+    firstPassPlainStatusMessageKey(bucket, counts?.pending) as TranslationKey,
+    { time: lastTickAt, pending: counts?.pending ?? 0 },
+  );
 
   return (
     <Tile data-testid="tw-research-investor-summary">
@@ -312,7 +269,7 @@ export function ResearchInvestorSummary({
         className="cds--body-compact-01"
         data-testid="tw-research-next-action"
       >
-        {t(nextActionTranslationKey(nextAction))}
+        {t(firstPassNextActionMessageKey(nextAction) as TranslationKey)}
       </p>
       {batchResult ? (
         <div data-testid="tw-research-batch-result">

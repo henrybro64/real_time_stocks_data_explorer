@@ -1307,7 +1307,7 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
     // Advanced standalone create is behind disclosure, not a second primary Start.
     expect(
       await screen.findByTestId("tw-research-execution-status"),
-    ).toHaveTextContent(/研究尚未開始：背景處理服務尚未啟用|background processing service is not enabled/i);
+    ).toHaveTextContent(/自動收集目前暫停|Automatic collection is paused/i);
   });
 
   it("shows phase banner and keeps demo example out of the primary Start row (#339/#361)", async () => {

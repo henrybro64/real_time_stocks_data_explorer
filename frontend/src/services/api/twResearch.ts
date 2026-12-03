@@ -659,6 +659,11 @@ export type TwResearchExecutionStatus = {
   universeSize?: number | null;
   processedCount?: number | null;
   pendingCount?: number | null;
+  /**
+   * Scheduler observation. Ordinary responses are `unknown`: authorization
+   * and a recent tick do not prove unattended continuation (#371).
+   */
+  schedulingReadiness?: "verified" | "paused" | "unknown" | null;
   notes?: string[];
 };
 
