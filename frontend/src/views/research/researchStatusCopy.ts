@@ -217,8 +217,9 @@ function unverifiedSchedulingBucket(options: PlainStatusOptions): string {
  * Map durable job status into investor-facing buckets.
  *
  * - `collecting_now` only when a live batch lease is held (and the data is fresh).
- * - `execution_unknown` when last-known active processing could not be refreshed —
- *   never claim collecting-now or idle-now from a failed refresh.
+ * - `execution_unknown` when unfinished last-known progress could not be refreshed —
+ *   never claim collecting-now, idle-now, or paused-now from a failed refresh.
+ *   Durable terminal outcomes (failed / ready / all_failed / budget) stay intact.
  * - `paused_auto*` only when scheduling continuation is explicitly verified.
  * - Known executor pause is `paused_manual`. Anything else unfinished is
  *   `scheduling_unverified*` — saved, idle, and not a promise to continue.
@@ -275,14 +276,16 @@ export function firstPassPlainStatusKey(
     // Honesty: HTTP-success jobs with 0 usable rows must not look ready.
     if (jobHasOnlyFailures(counts)) return "all_failed";
     if (hasSnapshot) return "ready_for_candidates";
-    // Completed but no snapshot yet: fall through to lease/drain based copy.
+    // Completed but no snapshot yet: fall through — when stale, do not invent
+    // lease/drain claims from cached unfinished evidence.
   }
+
+  // Failed refresh: keep saved counts/timestamps visible, but do not claim
+  // collecting-now, idle-now, paused-now, or unverified-idle (#371 / #383).
+  if (options.stale) return "execution_unknown";
 
   const lastKnownActive =
     Boolean(progress?.leaseActive) || executionState === "actively_collecting";
-  // A failed refresh does not prove the batch stopped — keep last-known counts
-  // visible without claiming collecting-now or idle-now (#371 / #383).
-  if (lastKnownActive && options.stale) return "execution_unknown";
   if (lastKnownActive) return "collecting_now";
 
   if (status === "deferred" || executionState === "waiting_for_retry") {

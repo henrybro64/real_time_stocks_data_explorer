@@ -487,6 +487,35 @@ describe("ResearchInvestorSummary", () => {
     expect(text("tw-research-investor-counts")).toMatch(/processed 20/);
   });
 
+  it("stale previously-idle unfinished progress shows unknown execution status", async () => {
+    await renderSummary({
+      progress: {
+        ...unfinished,
+        leaseActive: false,
+        updatedAt: "2026-11-13T03:50:00Z",
+      },
+      drain: { armed: true, available: true, lastTickAt: freshTick },
+      scheduleEnabled: true,
+      schedulingReadiness: "unknown",
+      executionState: "execution_authorized",
+      stale: true,
+      staleAsOf: "2026-11-13T03:58:00Z",
+    });
+    expect(screen.getByTestId("tw-research-plain-status")).toHaveAttribute(
+      "data-bucket",
+      "execution_unknown",
+    );
+    expect(text("tw-research-plain-status")).toBe(
+      "目前無法更新執行狀態，以下顯示上次已保存的進度。",
+    );
+    expect(text("tw-research-plain-status")).not.toMatch(
+      /正在收集|目前沒有批次正在執行|等待下一次自動收集/,
+    );
+    expect(text("tw-research-next-action")).toMatch(/目前無法更新執行狀態/);
+    expect(text("tw-research-investor-counts")).toMatch(/已處理 20/);
+    expect(text("tw-research-progress-updated")).toMatch(/11:50/);
+  });
+
   it("separates browsed job from run-owned job using dates, not ids", async () => {
     await renderSummary({
       progress: {

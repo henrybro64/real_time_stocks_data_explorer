@@ -108,6 +108,60 @@ describe("firstPassPlainStatusKey buckets", () => {
     );
   });
 
+  it("stale previously-idle unfinished progress is unknown, not idle-now", () => {
+    const bucket = firstPassPlainStatusKey(unfinished, {
+      drain: armedFresh,
+      scheduleEnabled: true,
+      schedulingReadiness: "unknown",
+      executionState: "execution_authorized",
+      now: NOW,
+      stale: true,
+    });
+    expect(bucket).toBe("execution_unknown");
+    expect(bucket).not.toBe("scheduling_unverified");
+    expect(bucket).not.toBe("paused_auto");
+    expect(bucket).not.toBe("collecting_now");
+    expect(firstPassNextActionKey(bucket)).toBe("execution_unknown");
+  });
+
+  it("stale refresh preserves durable terminal outcomes", () => {
+    expect(
+      firstPassPlainStatusKey(
+        {
+          status: "completed",
+          universeSize: 73,
+          processedCount: 73,
+          pendingCount: 0,
+          okCount: 70,
+          partialCount: 3,
+          failedCount: 0,
+          activeSnapshotId: "fps_done",
+        },
+        { stale: true, now: NOW },
+      ),
+    ).toBe("ready_for_candidates");
+    expect(
+      firstPassPlainStatusKey(
+        {
+          status: "failed",
+          universeSize: 10,
+          processedCount: 10,
+          okCount: 0,
+          partialCount: 0,
+          failedCount: 10,
+          pendingCount: 0,
+        },
+        { stale: true, now: NOW },
+      ),
+    ).toBe("all_failed");
+    expect(
+      firstPassPlainStatusKey(
+        { status: "budget_exhausted", universeSize: 73, processedCount: 20 },
+        { stale: true, executionState: "failed", now: NOW },
+      ),
+    ).toBe("budget_exhausted");
+  });
+
   it("running + cursor>0 + no lease + drain off → paused_manual (never collecting)", () => {
     const bucket = firstPassPlainStatusKey(
       { ...unfinished, leaseActive: false },
@@ -624,6 +678,17 @@ describe("truthful execution status (#371)", () => {
           stale: true,
         },
       ),
+    ).toBe("execution_unknown");
+    // Previously idle / unverified unfinished progress also becomes unknown.
+    expect(
+      firstPassPlainStatusKey(productionProgress, {
+        drain: productionDrain,
+        scheduleEnabled: true,
+        schedulingReadiness: "unknown",
+        executionState: "execution_authorized",
+        now,
+        stale: true,
+      }),
     ).toBe("execution_unknown");
     expect(
       firstPassPlainStatusKey(

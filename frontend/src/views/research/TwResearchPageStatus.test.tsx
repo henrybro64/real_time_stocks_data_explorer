@@ -2451,6 +2451,82 @@ describe("truthful First-Pass execution messaging (#371)", () => {
     await expectStaleCollectingBecomesUnknown("en");
   });
 
+  async function expectStaleIdleBecomesUnknown(language: "zh-TW" | "en") {
+    const unknown = language === "en" ? UNKNOWN_EN : UNKNOWN_ZH;
+    seedProduction();
+    const { client } = renderPage(language);
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-plain-status")).toHaveAttribute(
+        "data-bucket",
+        "scheduling_unverified",
+      );
+      expect(screen.getByTestId("tw-research-investor-counts")).toBeInTheDocument();
+    });
+
+    vi.mocked(fetchTwResearchFirstPassProgress).mockRejectedValue(
+      new ApiError("Request failed: 503", {
+        status: 503,
+        detail: "progress refresh failed",
+        kind: "unavailable",
+      }),
+    );
+    vi.mocked(fetchTwResearchRunCurrent).mockRejectedValue(
+      new ApiError("Request failed: 503", {
+        status: 503,
+        detail: "run refresh failed",
+        kind: "unavailable",
+      }),
+    );
+    await act(async () => {
+      await client.refetchQueries({
+        queryKey: ["tw-research-first-pass-progress", JOB_ID],
+      });
+      await client.refetchQueries({ queryKey: ["tw-research-run-current"] });
+    });
+
+    const plain = await screen.findByTestId("tw-research-plain-status");
+    const execution = screen.getByTestId("tw-research-execution-status");
+    const history = screen.getByTestId("tw-research-first-pass-job-history");
+    const nextAction = screen.getByTestId("tw-research-next-action");
+    await waitFor(() => {
+      expect(plain).toHaveTextContent(unknown);
+      expect(execution).toHaveTextContent(unknown);
+      expect(history).toHaveTextContent(unknown);
+    });
+    expect(plain).toHaveAttribute("data-bucket", "execution_unknown");
+    expect(execution).toHaveTextContent("13/73");
+    expect(screen.getByTestId("tw-research-investor-counts")).toHaveTextContent(
+      language === "en" ? /processed 13/ : "已處理 13",
+    );
+    const progressStamp = new Intl.DateTimeFormat(language === "en" ? "en-US" : "zh-TW", {
+      timeZone: "Asia/Taipei",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    })
+      .format(new Date(TICK))
+      .replace(/[\u00a0\u2000-\u200a\u202f]/g, " ");
+    expect(execution).toHaveTextContent(progressStamp);
+    expect(nextAction).toHaveTextContent(
+      language === "en" ? /could not be refreshed/i : /目前無法更新執行狀態/,
+    );
+    for (const surface of [plain, execution, history, nextAction]) {
+      expect(surface.textContent ?? "").not.toMatch(ACTIVE_CLAIM);
+      expect(surface.textContent ?? "").not.toMatch(IDLE_CLAIM);
+    }
+  }
+
+  it("stale previously-idle unfinished data shows unknown execution status in zh-TW", async () => {
+    await expectStaleIdleBecomesUnknown("zh-TW");
+  });
+
+  it("stale previously-idle unfinished data shows unknown execution status in English", async () => {
+    await expectStaleIdleBecomesUnknown("en");
+  });
+
   it("historical progress refresh failure does not rewrite the current-run collecting banner", async () => {
     const user = userEvent.setup();
     const HISTORICAL = "fpj_hist_stale_banner";
