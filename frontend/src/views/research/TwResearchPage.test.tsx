@@ -7,8 +7,18 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn() }),
 }));
 
+vi.mock("../../services/api/client", async () => {
+  const actual = await vi.importActual<typeof import("../../services/api/client")>(
+    "../../services/api/client",
+  );
+  return {
+    ...actual,
+    fetchCatalogStocks: vi.fn(async () => ({ stocks: [], missingIds: [] })),
+  };
+});
+
 import { LanguageProvider } from "../../app/i18n";
-import { ApiError } from "../../services/api/client";
+import { ApiError, fetchCatalogStocks } from "../../services/api/client";
 import {
   createTwResearchFirstPassJob,
   createTwResearchTechnicalScanFromCandidateSet,
@@ -2217,5 +2227,243 @@ describe("TwResearchPage stage-4 flow (#361)", () => {
     expect(status).toHaveTextContent(/lease is still active|may be finishing/i);
     expect(status).not.toHaveTextContent(/not available yet/i);
     expect(status).not.toHaveTextContent(/nothing is running/i);
+  });
+});
+
+describe("TwResearchPage membership display names (#384)", () => {
+  function membershipFixture(overrides: Record<string, unknown> = {}) {
+    return {
+      version: 3,
+      updatedAt: "2026-12-03T12:00:00Z",
+      resolvedStockIds: ["TW:3711", "TW:6239"],
+      themeKeys: ["tw-packaging-testing"],
+      disabledThemeKeys: [],
+      sectorMembership: {
+        "tw-packaging-testing": ["TW:3711", "TW:6239"],
+        "custom-widgets": ["TW:2330"],
+      },
+      sectorAdditions: {},
+      sectorRemovals: {},
+      extraStockIds: [],
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    window.localStorage.setItem("stock-ticker-language", "zh-TW");
+    vi.mocked(fetchThemeOptions).mockResolvedValue([
+      { key: "tw-packaging-testing", label: "封測" },
+      { key: "tw-thermal", label: "散熱" },
+    ]);
+    vi.mocked(fetchTwResearchMembership).mockResolvedValue(membershipFixture());
+    vi.mocked(fetchCatalogStocks).mockResolvedValue({
+      stocks: [
+        {
+          id: "TW:3711",
+          market: "TW",
+          symbol: "3711",
+          name: "日月光投控",
+          exchange: "TWSE",
+          currency: "TWD",
+          timezone: "Asia/Taipei",
+          nameEn: "ASEH",
+          nameZhTw: "日月光投控",
+        },
+        {
+          id: "TW:6239",
+          market: "TW",
+          symbol: "6239",
+          name: "力成",
+          exchange: "TWSE",
+          currency: "TWD",
+          timezone: "Asia/Taipei",
+          nameEn: "PTI",
+          nameZhTw: "力成",
+        },
+      ],
+      missingIds: [],
+    });
+    vi.mocked(fetchTwResearchScans).mockResolvedValue({ scans: [] });
+    vi.mocked(fetchTwResearchScan).mockRejectedValue(
+      new ApiError("missing", { status: 404, detail: "x", kind: "not_found" }),
+    );
+    vi.mocked(fetchTwResearchRunCurrent).mockRejectedValue(
+      new ApiError("missing", { status: 404, detail: "x", kind: "not_found" }),
+    );
+  });
+
+  async function waitForSectorOption(label: RegExp | string) {
+    const select = await screen.findByLabelText(/^(產業|Sector)$/);
+    await waitFor(() => {
+      expect(
+        Array.from(select.querySelectorAll("option")).some((option) =>
+          typeof label === "string"
+            ? option.textContent === label
+            : label.test(option.textContent ?? ""),
+        ),
+      ).toBe(true);
+    });
+    return select;
+  }
+
+  it("shows theme labels and catalog names with no technical scan", async () => {
+    renderPage();
+    const select = await waitForSectorOption("封測");
+    expect(
+      Array.from(select.querySelectorAll("option")).map((option) => option.textContent),
+    ).not.toContain("tw-packaging-testing");
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-sector-member-TW:3711")).toHaveTextContent(
+        "日月光投控 (3711)",
+      );
+    });
+    expect(screen.getByTestId("tw-research-sector-member-TW:6239")).toHaveTextContent(
+      "力成 (6239)",
+    );
+    expect(fetchCatalogStocks).toHaveBeenCalled();
+  });
+
+  it("ignores unrelated/partial scan ledger names for membership rows", async () => {
+    vi.mocked(fetchTwResearchScan).mockResolvedValue({
+      scanId: "scan_unrelated",
+      tradingDay: "2026-12-03",
+      universeVersion: "v1",
+      status: "completed_processing",
+      notes: [],
+      ledger: [
+        {
+          stockId: "TW:3711",
+          stockName: "LEDGER_WRONG_NAME",
+          nameStatus: "ok",
+        },
+      ],
+      checkpointsEphemeral: true,
+      universeSize: 1,
+      processedCount: 1,
+      remainingCount: 0,
+      targetCount: 10,
+      dayPassCount: 0,
+      cursor: 1,
+    } as never);
+    renderPage({ initialScanId: "scan_unrelated" });
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-sector-member-TW:3711")).toHaveTextContent(
+        "日月光投控 (3711)",
+      );
+    });
+    expect(screen.getByTestId("tw-research-sector-member-TW:3711")).not.toHaveTextContent(
+      "LEDGER_WRONG_NAME",
+    );
+  });
+
+  it("keeps explicit unavailable for catalog misses and surfaces catalog errors", async () => {
+    vi.mocked(fetchCatalogStocks).mockResolvedValue({
+      stocks: [
+        {
+          id: "TW:3711",
+          market: "TW",
+          symbol: "3711",
+          name: "日月光投控",
+          exchange: "TWSE",
+          currency: "TWD",
+          timezone: "Asia/Taipei",
+          nameZhTw: "日月光投控",
+        },
+      ],
+      missingIds: ["TW:6239"],
+    });
+    const { unmount } = renderPage();
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-sector-member-TW:6239")).toHaveTextContent(
+        "名稱不可用 (6239)",
+      );
+    });
+    expect(screen.getByTestId("tw-research-sector-member-TW:3711")).toHaveTextContent(
+      "日月光投控 (3711)",
+    );
+    unmount();
+
+    vi.mocked(fetchCatalogStocks).mockRejectedValue(
+      new ApiError("down", { status: 503, detail: "catalog_unavailable", kind: "unavailable" }),
+    );
+    renderPage();
+    expect(await screen.findByTestId("tw-research-sector-names-error")).toHaveTextContent(
+      /無法從股票目錄載入名稱/,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-sector-member-TW:3711")).toHaveTextContent(
+        "名稱不可用 (3711)",
+      );
+    });
+  });
+
+  it("switches catalog name language and localizes disabled industry labels", async () => {
+    window.localStorage.setItem("stock-ticker-language", "en");
+    vi.mocked(fetchTwResearchMembership).mockResolvedValue(
+      membershipFixture({ disabledThemeKeys: ["tw-packaging-testing"] }),
+    );
+    renderPage();
+    await waitForSectorOption("封測 (disabled)");
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-sector-member-TW:3711")).toHaveTextContent(
+        "ASEH (3711)",
+      );
+    });
+  });
+
+  it("falls back explicitly for unknown custom industries", async () => {
+    vi.mocked(fetchTwResearchMembership).mockResolvedValue(
+      membershipFixture({
+        sectorMembership: { "custom-widgets": ["TW:2330"] },
+      }),
+    );
+    vi.mocked(fetchCatalogStocks).mockResolvedValue({
+      stocks: [
+        {
+          id: "TW:2330",
+          market: "TW",
+          symbol: "2330",
+          name: "台積電",
+          exchange: "TWSE",
+          currency: "TWD",
+          timezone: "Asia/Taipei",
+          nameZhTw: "台積電",
+        },
+      ],
+      missingIds: [],
+    });
+    renderPage();
+    const select = await waitForSectorOption("未知產業（custom-widgets）");
+    fireEvent.change(select, { target: { value: "custom-widgets" } });
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-sector-member-TW:2330")).toHaveTextContent(
+        "台積電 (2330)",
+      );
+    });
+  });
+
+  it("preserves membership edit actions while showing catalog names", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-sector-member-TW:3711")).toHaveTextContent(
+        "日月光投控",
+      );
+    });
+    await user.click(screen.getByRole("button", { name: "停用產業" }));
+    const select = await waitForSectorOption("封測（已停用）");
+    await user.click(screen.getByRole("button", { name: "啟用產業" }));
+    await waitFor(() => {
+      expect(
+        Array.from(select.querySelectorAll("option")).some(
+          (option) => option.textContent === "封測",
+        ),
+      ).toBe(true);
+      expect(
+        Array.from(select.querySelectorAll("option")).some((option) =>
+          (option.textContent ?? "").includes("已停用"),
+        ),
+      ).toBe(false);
+    });
   });
 });

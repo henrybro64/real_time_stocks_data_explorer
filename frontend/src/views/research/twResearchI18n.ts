@@ -687,6 +687,22 @@ const TW_RESEARCH_ROWS = [
   ["research.tw.membershipMeta", "Version {version} · updated {updatedAt} · {count} unique stocks", "版本 {version} · 更新於 {updatedAt} · {count} 檔不重複股票"],
   ["research.tw.sectorEditor", "Sector membership editor", "產業成員編輯"],
   ["research.tw.sectorSelect", "Sector", "產業"],
+  ["research.tw.sectorDisabledSuffix", " (disabled)", "（已停用）"],
+  [
+    "research.tw.sectorUnknown",
+    "Unknown industry ({key})",
+    "未知產業（{key}）",
+  ],
+  [
+    "research.tw.sectorNamesLoading",
+    "Loading stock names…",
+    "正在載入股票名稱…",
+  ],
+  [
+    "research.tw.sectorNamesError",
+    "Could not load stock names from the catalog. Stock codes are still shown.",
+    "無法從股票目錄載入名稱。股票代號仍會顯示。",
+  ],
   ["research.tw.sectorAddStock", "Add stock ID to sector", "新增股票代號到產業"],
   ["research.tw.sectorRemoveStock", "Remove from sector", "從產業移除"],
   ["research.tw.disableSector", "Disable sector", "停用產業"],

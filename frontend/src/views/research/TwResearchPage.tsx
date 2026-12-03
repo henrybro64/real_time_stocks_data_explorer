@@ -30,7 +30,16 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import { useLanguage, type TranslationKey } from "../../app/i18n";
 import { RequestStateNotice, errorToNoticeKind } from "../../components/state/RequestStateNotice";
-import { apiErrorDetailReason, toApiError } from "../../services/api/client";
+import {
+  apiErrorDetailReason,
+  fetchCatalogStocks,
+  toApiError,
+} from "../../services/api/client";
+import {
+  catalogDisplayName,
+  formatThemeSelectLabel,
+  themeLabelMap,
+} from "./membershipDisplay";
 import {
   ChipEvidenceCard,
   type ChipEvidenceRow,
@@ -62,6 +71,7 @@ import {
   createTwResearchTechnicalScanFromCandidateSet,
   deleteTwResearchFirstPassJob,
   deleteTwResearchRunCurrent,
+  fetchThemeOptions,
   fetchTwResearchBrowserText,
   fetchTwResearchCandidateSet,
   fetchTwResearchExportChunk,
@@ -514,6 +524,13 @@ export function TwResearchPage({
     queryKey: ["tw-research-membership"],
     queryFn: fetchTwResearchMembership,
     staleTime: 15_000,
+    retry: false,
+  });
+
+  const themeOptionsQuery = useQuery({
+    queryKey: ["tw-research-theme-options"],
+    queryFn: fetchThemeOptions,
+    staleTime: 60_000,
     retry: false,
   });
 
@@ -1155,6 +1172,30 @@ export function TwResearchPage({
   }, [membershipQuery.data]);
 
   const selectedSectorMembers = sectorMembership[selectedSectorKey] ?? [];
+
+  const themeLabelsByKey = useMemo(
+    () => themeLabelMap(themeOptionsQuery.data),
+    [themeOptionsQuery.data],
+  );
+
+  const membershipCatalogQuery = useQuery({
+    queryKey: ["tw-research-membership-catalog", selectedSectorMembers.join(",")],
+    queryFn: () => fetchCatalogStocks(selectedSectorMembers),
+    enabled: selectedSectorMembers.length > 0,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const membershipCatalogById = useMemo(() => {
+    const map = new Map<
+      string,
+      { id: string; name?: string | null; nameEn?: string | null; nameZhTw?: string | null }
+    >();
+    for (const stock of membershipCatalogQuery.data?.stocks ?? []) {
+      map.set(String(stock.id), stock);
+    }
+    return map;
+  }, [membershipCatalogQuery.data?.stocks]);
 
   const firstPassProgressQuery = useQuery({
     queryKey: ["tw-research-first-pass-progress", firstPassJobId],
@@ -3159,7 +3200,11 @@ export function TwResearchPage({
                       <SelectItem
                         key={key}
                         value={key}
-                        text={`${key}${disabledThemeKeys.includes(key) ? " (disabled)" : ""}`}
+                        text={formatThemeSelectLabel(key, themeLabelsByKey, {
+                          disabled: disabledThemeKeys.includes(key),
+                          disabledSuffix: t("research.tw.sectorDisabledSuffix"),
+                          unknownLabel: t("research.tw.sectorUnknown", { key }),
+                        })}
                       />
                     ))}
                   </Select>
@@ -3216,30 +3261,43 @@ export function TwResearchPage({
                       {t("research.tw.sectorAddStock")}
                     </Button>
                   </Stack>
+                  {membershipCatalogQuery.isFetching ? (
+                    <p
+                      className="cds--helper-text-01"
+                      data-testid="tw-research-sector-names-loading"
+                    >
+                      {t("research.tw.sectorNamesLoading")}
+                    </p>
+                  ) : null}
+                  {membershipCatalogQuery.isError ? (
+                    <p
+                      className="cds--helper-text-01"
+                      role="alert"
+                      data-testid="tw-research-sector-names-error"
+                    >
+                      {t("research.tw.sectorNamesError")}
+                    </p>
+                  ) : null}
                   <ul data-testid="tw-research-sector-members">
                     {selectedSectorMembers.map((stockId) => {
-                      const ledgerRow = ledger.find(
-                        (item) =>
-                          String(item.stockId ?? item.stock_id ?? "") === stockId,
-                      );
-                      const name =
-                        String(
-                          ledgerRow?.stockName ??
-                            ledgerRow?.stock_name ??
-                            "",
-                        ) || "";
-                      const nameStatus = String(
-                        ledgerRow?.nameStatus ?? ledgerRow?.name_status ?? "",
+                      const catalogStock = membershipCatalogById.get(stockId);
+                      const name = catalogDisplayName(catalogStock, language);
+                      const resolved = Boolean(name);
+                      // isPending: first load only — do not flash loading over known misses on refetch.
+                      const missingFallback = t(
+                        membershipCatalogQuery.isPending
+                          ? "research.tw.sectorNamesLoading"
+                          : "research.tw.nameUnavailable",
                       );
                       return (
                       <li key={stockId}>
                         <Stack gap={2} orientation="horizontal">
-                          <span>
+                          <span data-testid={`tw-research-sector-member-${stockId}`}>
                             {formatTwStockLabel(
                               stockId,
                               name || null,
-                              nameStatus || (name ? "ok" : "unavailable"),
-                              t("research.tw.nameUnavailable"),
+                              resolved ? "ok" : "unavailable",
+                              missingFallback,
                             )}
                           </span>
                           <Button

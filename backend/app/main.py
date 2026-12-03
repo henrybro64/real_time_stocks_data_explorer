@@ -10,6 +10,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.api.routes.alerts import router as alerts_router
 from app.api.routes.ai import router as ai_router
 from app.api.routes.auth import router as auth_router
+from app.api.routes.catalog import router as catalog_router
 from app.api.routes.history import router as history_router
 from app.api.routes.markets import router as markets_router
 from app.api.routes.portfolio import router as portfolio_router
@@ -60,6 +61,7 @@ app.include_router(alerts_router, prefix=settings.api_prefix)
 app.include_router(markets_router, prefix=settings.api_prefix)
 app.include_router(rankings_router, prefix=settings.api_prefix)
 app.include_router(themes_router, prefix=settings.api_prefix)
+app.include_router(catalog_router, prefix=settings.api_prefix)
 app.include_router(search_router, prefix=settings.api_prefix)
 app.include_router(quotes_router, prefix=settings.api_prefix)
 app.include_router(history_router, prefix=settings.api_prefix)
