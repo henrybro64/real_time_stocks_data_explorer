@@ -1556,10 +1556,11 @@ export function TwResearchPage({
     });
     if (sharedKey) {
       const activelyCollecting = state.trim().toLowerCase() === "actively_collecting";
-      // Cached actively_collecting is not a live batch once refresh has failed.
+      // A failed refresh does not prove the batch stopped — keep last-known
+      // progress without claiming collecting-now or idle-now (#371 / #383).
       if (runOwnedStale && activelyCollecting) {
         return withProgress(
-          t("research.tw.plainStatus.scheduling_unverified", {
+          t("research.tw.plainStatus.execution_unknown", {
             pending: pending ?? 0,
             time: "",
           }),

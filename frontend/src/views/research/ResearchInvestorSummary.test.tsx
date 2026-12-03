@@ -437,7 +437,11 @@ describe("ResearchInvestorSummary", () => {
 
   it("stale banner replaces collecting_now with last-known-state copy", async () => {
     await renderSummary({
-      progress: { ...unfinished, leaseActive: true },
+      progress: {
+        ...unfinished,
+        leaseActive: true,
+        updatedAt: "2026-11-13T03:50:00Z",
+      },
       drain: { armed: false, available: false },
       stale: true,
       staleAsOf: "2026-11-13T03:58:00Z", // 11:58 Taipei
@@ -445,17 +449,24 @@ describe("ResearchInvestorSummary", () => {
     expect(text("tw-research-stale-banner")).toMatch(
       /以下為最後已知狀態（.*11:58.*），可能已過時/,
     );
-    expect(text("tw-research-plain-status")).not.toMatch(/正在收集資料/);
-    expect(screen.getByTestId("tw-research-plain-status")).not.toHaveAttribute(
+    expect(screen.getByTestId("tw-research-plain-status")).toHaveAttribute(
       "data-bucket",
-      "collecting_now",
+      "execution_unknown",
     );
+    expect(text("tw-research-plain-status")).toBe(
+      "目前無法更新執行狀態，以下顯示上次已保存的進度。",
+    );
+    expect(text("tw-research-plain-status")).not.toMatch(/正在收集資料|目前沒有批次正在執行/);
+    expect(text("tw-research-next-action")).toMatch(/目前無法更新執行狀態/);
+    expect(text("tw-research-investor-counts")).toMatch(/已處理 20/);
+    expect(text("tw-research-progress-updated")).toMatch(/11:50/);
   });
 
   it("stale banner English copy", async () => {
     await renderSummary(
       {
         progress: { ...unfinished, leaseActive: true },
+        executionState: "actively_collecting",
         stale: true,
         staleAsOf: "2026-11-13T03:58:00Z",
       },
@@ -464,6 +475,16 @@ describe("ResearchInvestorSummary", () => {
     expect(text("tw-research-stale-banner")).toMatch(
       /^Last known state \(.*11:58.*\); may be out of date$/,
     );
+    expect(text("tw-research-plain-status")).toBe(
+      "Execution status could not be refreshed. Showing the last saved progress.",
+    );
+    expect(text("tw-research-plain-status")).not.toMatch(
+      /Collecting|no batch is running/i,
+    );
+    expect(text("tw-research-next-action")).toMatch(
+      /could not be refreshed/i,
+    );
+    expect(text("tw-research-investor-counts")).toMatch(/processed 20/);
   });
 
   it("separates browsed job from run-owned job using dates, not ids", async () => {

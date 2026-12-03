@@ -2351,9 +2351,16 @@ describe("truthful First-Pass execution messaging (#371)", () => {
     await expectConsistent("en");
   });
 
-  async function expectStaleCollectingBecomesUnverified(language: "zh-TW" | "en") {
-    const saved = language === "en" ? SAVED_EN : SAVED_ZH;
-    const collecting = language === "en" ? /Collecting|Collection is running/ : /正在收集|正在背景收集/;
+  const UNKNOWN_ZH = "目前無法更新執行狀態，以下顯示上次已保存的進度。";
+  const UNKNOWN_EN =
+    "Execution status could not be refreshed. Showing the last saved progress.";
+  const IDLE_CLAIM =
+    /目前沒有批次正在執行|no batch is running|Progress is saved and no batch/i;
+  const ACTIVE_CLAIM =
+    /正在收集|正在背景收集|Collecting|Collection is running/i;
+
+  async function expectStaleCollectingBecomesUnknown(language: "zh-TW" | "en") {
+    const unknown = language === "en" ? UNKNOWN_EN : UNKNOWN_ZH;
     const tick = new Date().toISOString();
     seed({
       job: { status: "running", cursor: 20, universeSize: 73 },
@@ -2404,24 +2411,44 @@ describe("truthful First-Pass execution messaging (#371)", () => {
     const plain = await screen.findByTestId("tw-research-plain-status");
     const execution = screen.getByTestId("tw-research-execution-status");
     const history = screen.getByTestId("tw-research-first-pass-job-history");
+    const nextAction = screen.getByTestId("tw-research-next-action");
     await waitFor(() => {
-      expect(plain).toHaveTextContent(saved);
-      expect(execution).toHaveTextContent(saved);
-      expect(history).toHaveTextContent(saved);
+      expect(plain).toHaveTextContent(unknown);
+      expect(execution).toHaveTextContent(unknown);
+      expect(history).toHaveTextContent(unknown);
     });
-    expect(plain).toHaveAttribute("data-bucket", "scheduling_unverified");
+    expect(plain).toHaveAttribute("data-bucket", "execution_unknown");
     expect(execution).toHaveTextContent("20/73");
-    for (const surface of [plain, execution, history]) {
-      expect(surface.textContent ?? "").not.toMatch(collecting);
+    expect(screen.getByTestId("tw-research-investor-counts")).toHaveTextContent(
+      language === "en" ? /processed 20/ : "已處理 20",
+    );
+    const progressStamp = new Intl.DateTimeFormat(language === "en" ? "en-US" : "zh-TW", {
+      timeZone: "Asia/Taipei",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    })
+      .format(new Date(tick))
+      .replace(/[\u00a0\u2000-\u200a\u202f]/g, " ");
+    expect(execution).toHaveTextContent(progressStamp);
+    expect(nextAction).toHaveTextContent(
+      language === "en" ? /could not be refreshed/i : /目前無法更新執行狀態/,
+    );
+    for (const surface of [plain, execution, history, nextAction]) {
+      expect(surface.textContent ?? "").not.toMatch(ACTIVE_CLAIM);
+      expect(surface.textContent ?? "").not.toMatch(IDLE_CLAIM);
     }
   }
 
-  it("stale actively_collecting data stays unverified in zh-TW", async () => {
-    await expectStaleCollectingBecomesUnverified("zh-TW");
+  it("stale actively_collecting data shows unknown execution status in zh-TW", async () => {
+    await expectStaleCollectingBecomesUnknown("zh-TW");
   });
 
-  it("stale actively_collecting data stays unverified in English", async () => {
-    await expectStaleCollectingBecomesUnverified("en");
+  it("stale actively_collecting data shows unknown execution status in English", async () => {
+    await expectStaleCollectingBecomesUnknown("en");
   });
 
   it("historical progress refresh failure does not rewrite the current-run collecting banner", async () => {
@@ -2501,6 +2528,9 @@ describe("truthful First-Pass execution messaging (#371)", () => {
     );
     expect(screen.getByTestId("tw-research-execution-status")).not.toHaveTextContent(
       SAVED_ZH,
+    );
+    expect(screen.getByTestId("tw-research-execution-status")).not.toHaveTextContent(
+      UNKNOWN_ZH,
     );
     expect(screen.getByTestId("tw-research-first-pass-job-history")).toHaveTextContent(
       /正在收集/,

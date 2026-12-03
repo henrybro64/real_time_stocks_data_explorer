@@ -217,6 +217,8 @@ function unverifiedSchedulingBucket(options: PlainStatusOptions): string {
  * Map durable job status into investor-facing buckets.
  *
  * - `collecting_now` only when a live batch lease is held (and the data is fresh).
+ * - `execution_unknown` when last-known active processing could not be refreshed —
+ *   never claim collecting-now or idle-now from a failed refresh.
  * - `paused_auto*` only when scheduling continuation is explicitly verified.
  * - Known executor pause is `paused_manual`. Anything else unfinished is
  *   `scheduling_unverified*` — saved, idle, and not a promise to continue.
@@ -276,10 +278,12 @@ export function firstPassPlainStatusKey(
     // Completed but no snapshot yet: fall through to lease/drain based copy.
   }
 
-  const leaseActive =
-    (Boolean(progress?.leaseActive) || executionState === "actively_collecting") &&
-    !options.stale;
-  if (leaseActive) return "collecting_now";
+  const lastKnownActive =
+    Boolean(progress?.leaseActive) || executionState === "actively_collecting";
+  // A failed refresh does not prove the batch stopped — keep last-known counts
+  // visible without claiming collecting-now or idle-now (#371 / #383).
+  if (lastKnownActive && options.stale) return "execution_unknown";
+  if (lastKnownActive) return "collecting_now";
 
   if (status === "deferred" || executionState === "waiting_for_retry") {
     return "waiting_retry";
@@ -315,6 +319,7 @@ export function firstPassPlainStatusKey(
 export function firstPassBucketIsUnfinished(bucket: string): boolean {
   return (
     bucket === "collecting_now" ||
+    bucket === "execution_unknown" ||
     bucket === "paused_auto" ||
     bucket === "paused_auto_stale" ||
     bucket === "paused_manual" ||
@@ -348,6 +353,7 @@ export function firstPassNextActionKey(
     case "ready_for_candidates":
     case "waiting_retry":
     case "collecting_now":
+    case "execution_unknown":
     case "paused_auto":
     case "paused_auto_stale":
     case "paused_manual":
@@ -371,6 +377,7 @@ const PLAIN_STATUS_BUCKETS = new Set([
   "not_started",
   "not_started_unverified",
   "collecting_now",
+  "execution_unknown",
   "paused_auto",
   "paused_auto_stale",
   "paused_manual",
@@ -402,6 +409,7 @@ const NEXT_ACTION_KEYS = new Set([
   "not_started_manual",
   "not_started_unverified",
   "collecting_now",
+  "execution_unknown",
   "paused_auto",
   "paused_auto_stale",
   "paused_manual",

@@ -1242,6 +1242,11 @@ const TW_RESEARCH_ROWS = [
     "正在收集資料（本批進行中）",
   ],
   [
+    "research.tw.plainStatus.execution_unknown",
+    "Execution status could not be refreshed. Showing the last saved progress.",
+    "目前無法更新執行狀態，以下顯示上次已保存的進度。",
+  ],
+  [
     "research.tw.plainStatus.paused_auto",
     "Waiting for the next automatic collection (last run {time})",
     "等待下一次自動收集（上次執行 {time}）",
@@ -1325,6 +1330,11 @@ const TW_RESEARCH_ROWS = [
     "research.tw.nextAction.collecting_now",
     "Next: wait for this batch to finish. Reloading this page is safe while collection continues.",
     "下一步：等待這一批完成。收集進行中，重新整理頁面不會中斷進度。",
+  ],
+  [
+    "research.tw.nextAction.execution_unknown",
+    "Next: execution status could not be refreshed. Use the last saved progress below until a refresh succeeds.",
+    "下一步：目前無法更新執行狀態。請先參考下方上次已保存的進度，成功重新整理後再確認。",
   ],
   [
     "research.tw.nextAction.paused_auto",

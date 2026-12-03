@@ -7,6 +7,7 @@ import {
   drainTickIsFresh,
   firstPassNextActionKey,
   firstPassPlainStatusKey,
+  firstPassPlainStatusMessageKey,
   resolveSchedulingReadiness,
   formatTaipeiDate,
   formatTaipeiDateTime,
@@ -85,7 +86,26 @@ describe("firstPassPlainStatusKey buckets", () => {
         { ...unfinished, leaseActive: true },
         { drain: armedFresh, now: NOW, stale: true },
       ),
-    ).toBe("scheduling_unverified");
+    ).toBe("execution_unknown");
+  });
+
+  it("stale last-known active processing is unknown, not idle", () => {
+    const bucket = firstPassPlainStatusKey(
+      { ...unfinished, leaseActive: true },
+      {
+        drain: armedFresh,
+        executionState: "actively_collecting",
+        now: NOW,
+        stale: true,
+      },
+    );
+    expect(bucket).toBe("execution_unknown");
+    expect(bucket).not.toBe("collecting_now");
+    expect(bucket).not.toBe("scheduling_unverified");
+    expect(firstPassNextActionKey(bucket)).toBe("execution_unknown");
+    expect(firstPassPlainStatusMessageKey(bucket)).toBe(
+      "research.tw.plainStatus.execution_unknown",
+    );
   });
 
   it("running + cursor>0 + no lease + drain off → paused_manual (never collecting)", () => {
@@ -443,6 +463,7 @@ describe("firstPassNextActionKey", () => {
   it("passes new buckets through and never maps pauses to collecting", () => {
     for (const bucket of [
       "collecting_now",
+      "execution_unknown",
       "paused_auto",
       "paused_auto_stale",
       "paused_manual",
@@ -592,7 +613,18 @@ describe("truthful execution status (#371)", () => {
         { ...productionProgress, leaseActive: true },
         { drain: productionDrain, now, stale: true },
       ),
-    ).not.toBe("collecting_now");
+    ).toBe("execution_unknown");
+    expect(
+      firstPassPlainStatusKey(
+        { ...productionProgress, leaseActive: true },
+        {
+          drain: productionDrain,
+          executionState: "actively_collecting",
+          now,
+          stale: true,
+        },
+      ),
+    ).toBe("execution_unknown");
     expect(
       firstPassPlainStatusKey(
         { ...productionProgress, status: "deferred", nextRetryAt: PRODUCTION_TICK },
