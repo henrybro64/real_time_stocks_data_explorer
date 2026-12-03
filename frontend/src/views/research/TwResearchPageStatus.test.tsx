@@ -2359,9 +2359,7 @@ describe("truthful First-Pass execution messaging (#371)", () => {
   const ACTIVE_CLAIM =
     /正在收集|正在背景收集|Collecting|Collection is running/i;
 
-  async function expectStaleCollectingBecomesUnknown(language: "zh-TW" | "en") {
-    const unknown = language === "en" ? UNKNOWN_EN : UNKNOWN_ZH;
-    const tick = new Date().toISOString();
+  function seedActivelyCollecting(tick: string, extras: Parameters<typeof seed>[0] = {}) {
     seed({
       job: { status: "running", cursor: 20, universeSize: 73 },
       progress: { leaseActive: true, updatedAt: tick },
@@ -2378,15 +2376,25 @@ describe("truthful First-Pass execution messaging (#371)", () => {
           lastDataProgressAt: tick,
         },
       },
+      ...extras,
     });
-    const { client } = renderPage(language);
-    await waitForBucket("collecting_now");
-    await waitFor(() => {
-      expect(screen.getByTestId("tw-research-investor-counts")).toHaveTextContent(
-        language === "en" ? /processed 20/ : "已處理 20",
-      );
-    });
+  }
 
+  function taipeiStamp(iso: string, language: "zh-TW" | "en"): string {
+    return new Intl.DateTimeFormat(language === "en" ? "en-US" : "zh-TW", {
+      timeZone: "Asia/Taipei",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    })
+      .format(new Date(iso))
+      .replace(/[\u00a0\u2000-\u200a\u202f]/g, " ");
+  }
+
+  async function failRunOwnedRefresh(client: QueryClient) {
     vi.mocked(fetchTwResearchFirstPassProgress).mockRejectedValue(
       new ApiError("Request failed: 503", {
         status: 503,
@@ -2407,6 +2415,38 @@ describe("truthful First-Pass execution messaging (#371)", () => {
       });
       await client.refetchQueries({ queryKey: ["tw-research-run-current"] });
     });
+  }
+
+  async function expectStaleRefreshShowsUnknown(
+    language: "zh-TW" | "en",
+    scenario: "collecting" | "idle",
+  ) {
+    const unknown = language === "en" ? UNKNOWN_EN : UNKNOWN_ZH;
+    const processed = scenario === "collecting" ? 20 : 13;
+    const progressIso = scenario === "collecting" ? new Date().toISOString() : TICK;
+    if (scenario === "collecting") {
+      seedActivelyCollecting(progressIso);
+    } else {
+      seedProduction();
+    }
+    const { client } = renderPage(language);
+    if (scenario === "collecting") {
+      await waitForBucket("collecting_now");
+    } else {
+      await waitFor(() => {
+        expect(screen.getByTestId("tw-research-plain-status")).toHaveAttribute(
+          "data-bucket",
+          "scheduling_unverified",
+        );
+      });
+    }
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-investor-counts")).toHaveTextContent(
+        language === "en" ? new RegExp(`processed ${processed}`) : `已處理 ${processed}`,
+      );
+    });
+
+    await failRunOwnedRefresh(client);
 
     const plain = await screen.findByTestId("tw-research-plain-status");
     const execution = screen.getByTestId("tw-research-execution-status");
@@ -2418,22 +2458,11 @@ describe("truthful First-Pass execution messaging (#371)", () => {
       expect(history).toHaveTextContent(unknown);
     });
     expect(plain).toHaveAttribute("data-bucket", "execution_unknown");
-    expect(execution).toHaveTextContent("20/73");
+    expect(execution).toHaveTextContent(`${processed}/73`);
     expect(screen.getByTestId("tw-research-investor-counts")).toHaveTextContent(
-      language === "en" ? /processed 20/ : "已處理 20",
+      language === "en" ? new RegExp(`processed ${processed}`) : `已處理 ${processed}`,
     );
-    const progressStamp = new Intl.DateTimeFormat(language === "en" ? "en-US" : "zh-TW", {
-      timeZone: "Asia/Taipei",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    })
-      .format(new Date(tick))
-      .replace(/[\u00a0\u2000-\u200a\u202f]/g, " ");
-    expect(execution).toHaveTextContent(progressStamp);
+    expect(execution).toHaveTextContent(taipeiStamp(progressIso, language));
     expect(nextAction).toHaveTextContent(
       language === "en" ? /could not be refreshed/i : /目前無法更新執行狀態/,
     );
@@ -2444,94 +2473,26 @@ describe("truthful First-Pass execution messaging (#371)", () => {
   }
 
   it("stale actively_collecting data shows unknown execution status in zh-TW", async () => {
-    await expectStaleCollectingBecomesUnknown("zh-TW");
+    await expectStaleRefreshShowsUnknown("zh-TW", "collecting");
   });
 
   it("stale actively_collecting data shows unknown execution status in English", async () => {
-    await expectStaleCollectingBecomesUnknown("en");
+    await expectStaleRefreshShowsUnknown("en", "collecting");
   });
 
-  async function expectStaleIdleBecomesUnknown(language: "zh-TW" | "en") {
-    const unknown = language === "en" ? UNKNOWN_EN : UNKNOWN_ZH;
-    seedProduction();
-    const { client } = renderPage(language);
-    await waitFor(() => {
-      expect(screen.getByTestId("tw-research-plain-status")).toHaveAttribute(
-        "data-bucket",
-        "scheduling_unverified",
-      );
-      expect(screen.getByTestId("tw-research-investor-counts")).toBeInTheDocument();
-    });
-
-    vi.mocked(fetchTwResearchFirstPassProgress).mockRejectedValue(
-      new ApiError("Request failed: 503", {
-        status: 503,
-        detail: "progress refresh failed",
-        kind: "unavailable",
-      }),
-    );
-    vi.mocked(fetchTwResearchRunCurrent).mockRejectedValue(
-      new ApiError("Request failed: 503", {
-        status: 503,
-        detail: "run refresh failed",
-        kind: "unavailable",
-      }),
-    );
-    await act(async () => {
-      await client.refetchQueries({
-        queryKey: ["tw-research-first-pass-progress", JOB_ID],
-      });
-      await client.refetchQueries({ queryKey: ["tw-research-run-current"] });
-    });
-
-    const plain = await screen.findByTestId("tw-research-plain-status");
-    const execution = screen.getByTestId("tw-research-execution-status");
-    const history = screen.getByTestId("tw-research-first-pass-job-history");
-    const nextAction = screen.getByTestId("tw-research-next-action");
-    await waitFor(() => {
-      expect(plain).toHaveTextContent(unknown);
-      expect(execution).toHaveTextContent(unknown);
-      expect(history).toHaveTextContent(unknown);
-    });
-    expect(plain).toHaveAttribute("data-bucket", "execution_unknown");
-    expect(execution).toHaveTextContent("13/73");
-    expect(screen.getByTestId("tw-research-investor-counts")).toHaveTextContent(
-      language === "en" ? /processed 13/ : "已處理 13",
-    );
-    const progressStamp = new Intl.DateTimeFormat(language === "en" ? "en-US" : "zh-TW", {
-      timeZone: "Asia/Taipei",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    })
-      .format(new Date(TICK))
-      .replace(/[\u00a0\u2000-\u200a\u202f]/g, " ");
-    expect(execution).toHaveTextContent(progressStamp);
-    expect(nextAction).toHaveTextContent(
-      language === "en" ? /could not be refreshed/i : /目前無法更新執行狀態/,
-    );
-    for (const surface of [plain, execution, history, nextAction]) {
-      expect(surface.textContent ?? "").not.toMatch(ACTIVE_CLAIM);
-      expect(surface.textContent ?? "").not.toMatch(IDLE_CLAIM);
-    }
-  }
-
   it("stale previously-idle unfinished data shows unknown execution status in zh-TW", async () => {
-    await expectStaleIdleBecomesUnknown("zh-TW");
+    await expectStaleRefreshShowsUnknown("zh-TW", "idle");
   });
 
   it("stale previously-idle unfinished data shows unknown execution status in English", async () => {
-    await expectStaleIdleBecomesUnknown("en");
+    await expectStaleRefreshShowsUnknown("en", "idle");
   });
 
   it("historical progress refresh failure does not rewrite the current-run collecting banner", async () => {
     const user = userEvent.setup();
     const HISTORICAL = "fpj_hist_stale_banner";
     const tick = new Date().toISOString();
-    seed({
+    seedActivelyCollecting(tick, {
       jobs: [
         jobRecord({ jobId: JOB_ID, status: "running", cursor: 20, universeSize: 73 }),
         jobRecord({
@@ -2541,20 +2502,6 @@ describe("truthful First-Pass execution messaging (#371)", () => {
           createdAt: "2026-11-01T02:00:00.000Z",
         }),
       ],
-      progress: { leaseActive: true, updatedAt: tick },
-      run: {
-        scheduleEnabled: true,
-        firstPassDrain: { armed: true, available: true, lastTickAt: tick },
-        execution: {
-          state: "actively_collecting",
-          leaseActive: true,
-          schedulingReadiness: "unknown",
-          processedCount: 20,
-          pendingCount: 53,
-          universeSize: 73,
-          lastDataProgressAt: tick,
-        },
-      },
     });
     vi.mocked(fetchTwResearchFirstPassProgress).mockImplementation(async (jobId: string) => {
       if (jobId === HISTORICAL) {
