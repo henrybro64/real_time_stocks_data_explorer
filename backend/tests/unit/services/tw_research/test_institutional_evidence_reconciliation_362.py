@@ -934,3 +934,254 @@ def test_mixed_plan_skips_already_correct_target_from_writes_and_audit() -> None
     ]
     assert "institutionalEvidenceRepairs" not in state["symbols"]["TW:2379"]["payload"]
     assert "institutionalEvidenceRepairs" in state["symbols"]["TW:1303"]["payload"]
+
+
+def _two_date_stock_state(
+    *,
+    date_a: str = "2026-12-03",
+    date_b: str = "2026-11-17",
+    trust_a: int = 733900,
+    total_a: int = 8649117,
+    trust_b: int = 107402,
+    total_b: int = -91338,
+    correct_b: bool = False,
+) -> dict[str, Any]:
+    """Single-stock fixture with two institutional sessions (wrong lots by default)."""
+    stock_id = "TW:1303"
+    symbol = "1303"
+    board = "TWSE"
+    sessions = [
+        _point(date_a, 1.0, 2.0),
+        _point(
+            date_b,
+            float(net_shares_to_lots(trust_b, symbol=symbol)) if correct_b else 3.0,
+            float(net_shares_to_lots(total_b, symbol=symbol)) if correct_b else 4.0,
+        ),
+        _point("2026-11-16", 0.0, 0.0),
+        _point("2026-11-15", 0.0, 0.0),
+        _point("2026-11-14", 0.0, 0.0),
+    ]
+    record = _record(stock_id, market=board, sessions=sessions)
+    digest = __import__("hashlib").sha256(
+        json.dumps([record], sort_keys=True, separators=(",", ":"), default=str).encode()
+    ).hexdigest()
+    return {
+        "job": {
+            "job_id": "fpj_two_date",
+            "user_id": "u1",
+            "status": "completed",
+            "universe_version": "uv1",
+            "universe_digest": "d" * 64,
+            "stock_ids": [stock_id],
+            "active_snapshot_id": "fps_two_date",
+            "quality_status": "complete_attempted",
+            "first_pass_version": "first-pass-v1",
+            "reserve_expires_at": None,
+            "notes_json": [],
+        },
+        "snapshot": {
+            "snapshot_id": "fps_two_date",
+            "content_digest": digest,
+            "payload": {
+                "records": [record],
+                "notes": [
+                    "Immutable first-pass dataset for analyst review.",
+                    "Not a Notion report list.",
+                ],
+                "budgetStopped": False,
+                "releasedUnstarted": [],
+                "durationMs": 0,
+                "leaseLost": False,
+            },
+        },
+        "symbols": {
+            stock_id: {
+                "stock_id": stock_id,
+                "status": "ok",
+                "payload": dict(record),
+                "updated_at": "2026-12-04T00:00:00+00:00",
+            }
+        },
+        "store": {
+            (board, symbol, date_a): StoreInstitutionalShares(
+                date=date_a,
+                symbol=symbol,
+                foreign_net_shares=1000,
+                investment_trust_net_shares=trust_a,
+                dealer_net_shares=2000,
+                total_net_shares=total_a,
+            ),
+            (board, symbol, date_b): StoreInstitutionalShares(
+                date=date_b,
+                symbol=symbol,
+                foreign_net_shares=1000,
+                investment_trust_net_shares=trust_b,
+                dealer_net_shares=2000,
+                total_net_shares=total_b,
+            ),
+        },
+        "date_a": date_a,
+        "date_b": date_b,
+        "stock_id": stock_id,
+    }
+
+
+def test_two_changed_dates_same_stock_one_symbol_update() -> None:
+    state = _two_date_stock_state()
+    date_a = state["date_a"]
+    date_b = state["date_b"]
+    stock_id = state["stock_id"]
+    targets = [
+        InstitutionalRepairTarget(stock_id=stock_id, date=date_a, market="TWSE"),
+        InstitutionalRepairTarget(stock_id=stock_id, date=date_b, market="TWSE"),
+    ]
+    dry = execute_institutional_repair(
+        job_id="fpj_two_date",
+        targets=targets,
+        get_job=lambda job_id: dict(state["job"]),
+        get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+        get_symbol_row=lambda job_id, sid: dict(state["symbols"][sid]),
+        load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+        list_downstream=lambda *_args: _empty_downstream(),
+        apply=False,
+    )
+    plan = RepairPlanDocument.from_dict(dry["plan"])
+    assert len(plan.targets) == 2
+
+    symbol_update_count = {"n": 0}
+    captured_updates: list[dict[str, Any]] = []
+
+    def apply_atomic(**kwargs):
+        symbol_update_count["n"] = len(kwargs["symbol_updates"])
+        captured_updates.extend(kwargs["symbol_updates"])
+        assert len(kwargs["symbol_updates"]) == 1
+        update = kwargs["symbol_updates"][0]
+        assert update["stock_id"] == stock_id
+        payload = update["payload"]
+        audits = payload["institutionalEvidenceRepairs"]
+        assert len(audits) == 2
+        assert {item["date"] for item in audits} == {date_a, date_b}
+        sessions = payload["fields"]["institutional_5d"]["value"]
+        by_date = {item["date"]: item for item in sessions}
+        assert by_date[date_a]["trustNetLots"] == pytest.approx(733.9)
+        assert by_date[date_a]["totalNetLots"] == pytest.approx(8649.117)
+        assert by_date[date_b]["trustNetLots"] == pytest.approx(107.402)
+        assert by_date[date_b]["totalNetLots"] == pytest.approx(-91.338)
+        snap_records = kwargs["new_snapshot_payload"]["records"]
+        assert len(snap_records) == 1
+        assert snap_records[0]["institutionalEvidenceRepairs"] == audits
+        snap_sessions = {
+            item["date"]: item
+            for item in snap_records[0]["fields"]["institutional_5d"]["value"]
+        }
+        assert snap_sessions[date_a]["totalNetLots"] == by_date[date_a]["totalNetLots"]
+        assert snap_sessions[date_b]["totalNetLots"] == by_date[date_b]["totalNetLots"]
+        state["symbols"][stock_id]["payload"] = payload
+        state["job"]["active_snapshot_id"] = kwargs["new_snapshot_id"]
+        state["snapshot"] = {
+            "snapshot_id": kwargs["new_snapshot_id"],
+            "content_digest": kwargs["new_content_digest"],
+            "payload": kwargs["new_snapshot_payload"],
+        }
+        return {
+            "idempotent": False,
+            "snapshot_id": kwargs["new_snapshot_id"],
+            "content_digest": kwargs["new_content_digest"],
+            "job": dict(state["job"]),
+        }
+
+    applied = execute_institutional_repair(
+        job_id="fpj_two_date",
+        plan=plan,
+        expected_snapshot_id="fps_two_date",
+        get_job=lambda job_id: dict(state["job"]),
+        get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+        get_symbol_row=lambda job_id, sid: dict(state["symbols"][sid]),
+        load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+        list_downstream=lambda *_args: _empty_downstream(),
+        apply_atomic=apply_atomic,
+        apply=True,
+        repaired_at="2026-12-04T01:00:00+00:00",
+    )
+    assert applied["applied"] is True
+    assert symbol_update_count["n"] == 1
+    assert len(captured_updates) == 1
+
+
+def test_same_stock_one_changed_one_unchanged_date_audits_only_changed() -> None:
+    state = _two_date_stock_state(correct_b=True)
+    date_a = state["date_a"]
+    date_b = state["date_b"]
+    stock_id = state["stock_id"]
+    # Refresh digest after correct_b mutated sessions via helper.
+    state["snapshot"]["content_digest"] = __import__("hashlib").sha256(
+        json.dumps(
+            state["snapshot"]["payload"]["records"],
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode()
+    ).hexdigest()
+    state["symbols"][stock_id]["payload"] = dict(state["snapshot"]["payload"]["records"][0])
+
+    targets = [
+        InstitutionalRepairTarget(stock_id=stock_id, date=date_a, market="TWSE"),
+        InstitutionalRepairTarget(stock_id=stock_id, date=date_b, market="TWSE"),
+    ]
+    dry = execute_institutional_repair(
+        job_id="fpj_two_date",
+        targets=targets,
+        get_job=lambda job_id: dict(state["job"]),
+        get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+        get_symbol_row=lambda job_id, sid: dict(state["symbols"][sid]),
+        load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+        list_downstream=lambda *_args: _empty_downstream(),
+        apply=False,
+    )
+    plan = RepairPlanDocument.from_dict(dry["plan"])
+    by_date = {item.date: item for item in plan.targets}
+    assert by_date[date_a].before_lots != by_date[date_a].after_lots
+    assert by_date[date_b].before_lots == by_date[date_b].after_lots
+
+    def apply_atomic(**kwargs):
+        assert len(kwargs["symbol_updates"]) == 1
+        payload = kwargs["symbol_updates"][0]["payload"]
+        audits = payload["institutionalEvidenceRepairs"]
+        assert len(audits) == 1
+        assert audits[0]["date"] == date_a
+        supersede = kwargs["new_snapshot_payload"]["supersedes"]["targets"]
+        assert supersede == [
+            {"stockId": stock_id, "date": date_a, "lotKeys": ["trustNetLots", "totalNetLots"]}
+        ]
+        sessions = {item["date"]: item for item in payload["fields"]["institutional_5d"]["value"]}
+        # Unchanged date kept its already-correct lots; not re-audited.
+        assert sessions[date_b]["trustNetLots"] == pytest.approx(107.402)
+        assert sessions[date_a]["trustNetLots"] == pytest.approx(733.9)
+        state["symbols"][stock_id]["payload"] = payload
+        return {
+            "idempotent": False,
+            "snapshot_id": kwargs["new_snapshot_id"],
+            "content_digest": kwargs["new_content_digest"],
+            "job": dict(state["job"]),
+        }
+
+    applied = execute_institutional_repair(
+        job_id="fpj_two_date",
+        plan=plan,
+        expected_snapshot_id="fps_two_date",
+        get_job=lambda job_id: dict(state["job"]),
+        get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+        get_symbol_row=lambda job_id, sid: dict(state["symbols"][sid]),
+        load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+        list_downstream=lambda *_args: _empty_downstream(),
+        apply_atomic=apply_atomic,
+        apply=True,
+        repaired_at="2026-12-04T01:00:00+00:00",
+    )
+    assert applied["unchanged"] == [
+        {
+            "stockId": stock_id,
+            "date": date_b,
+            "lotKeys": ["trustNetLots", "totalNetLots"],
+        }
+    ]
