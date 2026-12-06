@@ -22,8 +22,8 @@ from app.repositories.tw_research_first_pass_dependents import (
     normalize_downstream_dependents,
 )
 from app.services.key_stats_service import _parse_tpex_pe_payload
-from app.services.tw_research.first_pass import field_reason_is_retryable
 from app.services.tw_research.first_pass_durable import first_pass_snapshot_id
+from app.services.tw_research.institutional_evidence import normalize_taiwan_board
 from app.services.tw_research.institutional_evidence_repair import (
     InstitutionalRepairError,
     assert_job_safe_for_repair,
@@ -36,7 +36,19 @@ PE_FIELD = "official_pe"
 REPAIR_FIELDS = (PB_FIELD, YIELD_FIELD)
 PB_SOURCE = "TPEx official daily P/B"
 YIELD_SOURCE = "TPEx official daily yield"
+PE_SOURCE_TPEX = "TPEx official daily P/E"
 AUDIT_KEY = "valuationEvidenceRepairs"
+
+# Authoritative blank official P/E on a published TPEx row (historical + current).
+# Do not treat other non-retryable gaps (missing snapshot, not-in-snapshot,
+# malformed/provider failures, bare official_pe_unavailable) as blank cells.
+_AUTHORITATIVE_TPEX_BLANK_PE_REASONS = frozenset(
+    {
+        "TPEx official daily P/E did not report a usable P/E value (peStatus=missing).",
+        # Short historical marker preserved on some frozen audits/fixtures.
+        "peStatus=missing",
+    }
+)
 
 LoadEvidence = Callable[[str], Mapping[str, Any]]
 
@@ -292,6 +304,21 @@ def _field_dict(record: Mapping[str, Any], name: str) -> dict[str, Any] | None:
     return dict(raw)
 
 
+def _is_authoritative_tpex_blank_pe_reason(reason: object) -> bool:
+    text = str(reason or "").strip()
+    if not text:
+        return False
+    if text in _AUTHORITATIVE_TPEX_BLANK_PE_REASONS:
+        return True
+    # Current key_stats wording variants that still cite TPEx + peStatus=missing.
+    lower = text.lower()
+    return (
+        "tpex official daily p/e" in lower
+        and "did not report a usable p/e value" in lower
+        and "pestatus=missing" in lower
+    )
+
+
 def _pe_values_match(
     *,
     frozen_pe: Mapping[str, Any] | None,
@@ -304,8 +331,10 @@ def _pe_values_match(
     if evidence_pe_blank:
         if status != "unavailable":
             return False
-        reason = frozen_pe.get("reason")
-        if field_reason_is_retryable(str(reason) if reason is not None else None):
+        source = str(frozen_pe.get("source") or "").strip()
+        if source != PE_SOURCE_TPEX:
+            return False
+        if not _is_authoritative_tpex_blank_pe_reason(frozen_pe.get("reason")):
             return False
         value = frozen_pe.get("value")
         if value not in (None, {}):
@@ -321,6 +350,25 @@ def _pe_values_match(
     if not isinstance(pe_ratio, (int, float)) or evidence_pe is None:
         return False
     return float(pe_ratio) == float(evidence_pe)
+
+
+def require_tpex_record_identity(record: Mapping[str, Any]) -> str | None:
+    """Return a skip reason when the frozen payload is not explicitly TPEx.
+
+    Uses only the record's ``exchange`` / board-valued ``market`` fields. Does
+    not infer TPEx from the evidence file. Catalog ``market=TW`` alone is not
+    board identity.
+    """
+    exchange_norm = normalize_taiwan_board(record.get("exchange"))
+    market_norm = normalize_taiwan_board(record.get("market"))
+    if exchange_norm is not None and market_norm is not None and exchange_norm != market_norm:
+        return "exchange_identity_conflict"
+    board = exchange_norm or market_norm
+    if board is None:
+        return "exchange_identity_missing"
+    if board != "TPEx":
+        return "exchange_not_tpex"
+    return None
 
 
 def _pb_yield_field_ok(field: Mapping[str, Any] | None, *, kind: str) -> bool:
@@ -571,6 +619,10 @@ def bind_valuation_target(
     )
     if stock_id not in universe:
         base.skipped_reason = "stock_not_in_universe"
+        return base
+    identity_reason = require_tpex_record_identity(record)
+    if identity_reason is not None:
+        base.skipped_reason = identity_reason
         return base
     evidence = evidence_by_sha.get(str(target.evidence_sha256).lower())
     if evidence is None:

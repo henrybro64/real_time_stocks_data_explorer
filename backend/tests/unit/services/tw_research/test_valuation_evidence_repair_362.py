@@ -860,25 +860,304 @@ def test_downstream_changed_inside_transaction_refused(tmp_path: Path) -> None:
     assert state["job"]["active_snapshot_id"] == "fps_txn"
 
 
-def test_pe_values_match_blank_requires_non_retryable_reason() -> None:
+def test_pe_values_match_blank_requires_authoritative_tpex_reason() -> None:
     from app.services.tw_research.valuation_evidence_repair import _pe_values_match
 
     blank_ok = {
         "status": "unavailable",
+        "source": "TPEx official daily P/E",
         "reason": "TPEx official daily P/E did not report a usable P/E value (peStatus=missing).",
         "value": None,
     }
     assert (
         _pe_values_match(frozen_pe=blank_ok, evidence_pe=None, evidence_pe_blank=True) is True
     )
-    retryable = {
-        "status": "unavailable",
-        "reason": "transient_timeout:TimeoutError",
-        "value": None,
-    }
+    # Historical short marker still accepted when source is TPEx official.
     assert (
-        _pe_values_match(frozen_pe=retryable, evidence_pe=None, evidence_pe_blank=True) is False
+        _pe_values_match(
+            frozen_pe={
+                "status": "unavailable",
+                "source": "TPEx official daily P/E",
+                "reason": "peStatus=missing",
+                "value": None,
+            },
+            evidence_pe=None,
+            evidence_pe_blank=True,
+        )
+        is True
     )
+    rejected_reasons = (
+        "official_pe_symbol_not_in_snapshot",
+        "official_pe_no_recent_snapshot",
+        "TPEx official daily P/E returned a malformed P/E value.",
+        "official_pe_unavailable",
+        "transient_timeout:TimeoutError",
+        None,
+        "",
+    )
+    for reason in rejected_reasons:
+        frozen = {
+            "status": "unavailable",
+            "source": "TPEx official daily P/E",
+            "reason": reason,
+            "value": None,
+        }
+        assert (
+            _pe_values_match(frozen_pe=frozen, evidence_pe=None, evidence_pe_blank=True) is False
+        ), reason
+    # Wrong board source even with blank wording.
+    assert (
+        _pe_values_match(
+            frozen_pe={
+                "status": "unavailable",
+                "source": "TWSE official daily P/E",
+                "reason": (
+                    "TWSE official daily P/E did not report a usable P/E value "
+                    "(peStatus=missing)."
+                ),
+                "value": None,
+            },
+            evidence_pe=None,
+            evidence_pe_blank=True,
+        )
+        is False
+    )
+
+
+def test_refuse_twse_and_missing_exchange_identity(tmp_path: Path) -> None:
+    path, sha = _write_evidence(
+        tmp_path, cases=[ACCEPTANCE[0]], date="2026-11-18", yyyymmdd="20261118"
+    )
+    evidence = {
+        sha: load_and_verify_tpex_evidence(
+            path=path, expected_sha256=sha, evidence_date="2026-11-18"
+        )
+    }
+    twse = _gap_record("TW:3081", as_of="2026-11-18", pe=45.12, blank=False)
+    twse["exchange"] = "TWSE"
+    twse["market"] = "TWSE"
+    bound = bind_valuation_target(
+        target=ValuationRepairTarget(
+            stock_id="TW:3081", evidence_date="2026-11-18", evidence_sha256=sha
+        ),
+        record=twse,
+        symbol_updated_at="t",
+        universe={"TW:3081"},
+        evidence_by_sha=evidence,
+    )
+    assert bound.skipped_reason == "exchange_not_tpex"
+
+    missing = _gap_record("TW:3081", as_of="2026-11-18", pe=45.12, blank=False)
+    missing["exchange"] = None
+    missing["market"] = "TW"
+    bound2 = bind_valuation_target(
+        target=ValuationRepairTarget(
+            stock_id="TW:3081", evidence_date="2026-11-18", evidence_sha256=sha
+        ),
+        record=missing,
+        symbol_updated_at="t",
+        universe={"TW:3081"},
+        evidence_by_sha=evidence,
+    )
+    assert bound2.skipped_reason == "exchange_identity_missing"
+
+    conflict = _gap_record("TW:3081", as_of="2026-11-18", pe=45.12, blank=False)
+    conflict["exchange"] = "TPEx"
+    conflict["market"] = "TWSE"
+    bound3 = bind_valuation_target(
+        target=ValuationRepairTarget(
+            stock_id="TW:3081", evidence_date="2026-11-18", evidence_sha256=sha
+        ),
+        record=conflict,
+        symbol_updated_at="t",
+        universe={"TW:3081"},
+        evidence_by_sha=evidence,
+    )
+    assert bound3.skipped_reason == "exchange_identity_conflict"
+
+
+def test_snapshot_symbol_exchange_disagreement_refused_before_apply(
+    tmp_path: Path,
+) -> None:
+    path, sha = _write_evidence(
+        tmp_path, cases=[ACCEPTANCE[0]], date="2026-11-18", yyyymmdd="20261118"
+    )
+    snap = _gap_record("TW:3081", as_of="2026-11-18", pe=45.12, blank=False)
+    symbol = copy.deepcopy(snap)
+    symbol["exchange"] = "TWSE"
+    symbol["market"] = "TWSE"
+    digest = hashlib.sha256(
+        json.dumps([snap], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    state, get_job, get_snap, get_sym, list_down, apply_atomic = _memory_job(
+        job_id="fpj_ex",
+        snap_id="fps_ex",
+        records=[snap],
+        digest=digest,
+        updated_at="t-ex",
+    )
+    state["symbols"]["TW:3081"]["payload"] = symbol
+
+    dry = execute_valuation_repair(
+        job_id="fpj_ex",
+        targets=[
+            ValuationRepairTarget(
+                stock_id="TW:3081", evidence_date="2026-11-18", evidence_sha256=sha
+            )
+        ],
+        evidence_refs=[
+            ValuationEvidenceRef(path=str(path), sha256=sha, evidence_date="2026-11-18")
+        ],
+        get_job=get_job,
+        get_snapshot=get_snap,
+        get_symbol_row=get_sym,
+        list_downstream=list_down,
+        resolve_evidence_path=lambda p: Path(p),
+        apply=False,
+    )
+    assert dry["actionable"] == 0
+    assert dry["skipped"]
+    assert dry["skipped"][0]["reason"] == "symbol:exchange_not_tpex"
+
+    # Forced plan that only validated the TPEx snapshot must still refuse apply
+    # when the live symbol row is TWSE — before any atomic write.
+    plan = ValuationRepairPlanDocument.from_dict(
+        {
+            "jobId": "fpj_ex",
+            "activeSnapshotId": "fps_ex",
+            "activeSnapshotDigest": digest,
+            "repairId": "val_repair_ex",
+            "createdAt": "2026-12-01T00:00:00+00:00",
+            "evidence": [
+                {
+                    "path": str(path),
+                    "sha256": sha,
+                    "evidenceDate": "2026-11-18",
+                    "board": "TPEx",
+                    "symbolCount": 1,
+                }
+            ],
+            "targets": [
+                {
+                    "stockId": "TW:3081",
+                    "symbol": "3081",
+                    "evidenceDate": "2026-11-18",
+                    "evidenceSha256": sha,
+                    "symbolUpdatedAt": "t-ex",
+                    "peSourceAsOf": "2026-11-18",
+                    "peBefore": snap["fields"]["official_pe"],
+                    "beforePb": snap["fields"][PB_FIELD],
+                    "beforeYield": snap["fields"][YIELD_FIELD],
+                    "afterPb": {
+                        "field": PB_FIELD,
+                        "status": "ok",
+                        "source": "TPEx official daily P/B",
+                        "source_as_of": "2026-11-18",
+                        "captured_at": "2026-11-19T01:00:00+00:00",
+                        "freshness_class": "quote_or_eod_day",
+                        "reason": None,
+                        "value": {"pbRatio": 29.01, "pbRatioType": "official_daily"},
+                    },
+                    "afterYield": {
+                        "field": YIELD_FIELD,
+                        "status": "ok",
+                        "source": "TPEx official daily yield",
+                        "source_as_of": "2026-11-18",
+                        "captured_at": "2026-11-19T01:00:00+00:00",
+                        "freshness_class": "quote_or_eod_day",
+                        "reason": None,
+                        "value": {
+                            "dividendYieldPercent": 0.24,
+                            "dividendYieldType": "official_daily",
+                        },
+                    },
+                    "evidencePe": 45.12,
+                    "evidencePeBlank": False,
+                    "evidencePb": 29.01,
+                    "evidenceYield": 0.24,
+                    "disposition": "needs_repair",
+                }
+            ],
+            "skipped": [],
+            "drift": [],
+            "downstream": state["downstream"],
+        }
+    )
+    plan.plan_sha256 = plan_document_sha256(plan.to_dict(include_sha=False))
+    # Exchange is outside the valuation allowlist, so apply refuses as unrelated
+    # drift before any atomic write (dry-run already reported symbol:exchange_not_tpex).
+    with pytest.raises(ValuationRepairError, match="unrelated_drift"):
+        execute_valuation_repair(
+            job_id="fpj_ex",
+            plan=plan,
+            expected_snapshot_id="fps_ex",
+            get_job=get_job,
+            get_snapshot=get_snap,
+            get_symbol_row=get_sym,
+            list_downstream=list_down,
+            resolve_evidence_path=lambda p: Path(p),
+            apply_atomic=apply_atomic,
+            apply=True,
+        )
+    assert state["applies"] == []
+
+
+def test_non_authoritative_blank_pe_refused_before_apply(tmp_path: Path) -> None:
+    path, sha = _write_evidence(
+        tmp_path, cases=[ACCEPTANCE[1]], date="2026-11-18", yyyymmdd="20261118"
+    )
+    # Evidence blank PE (3363) but frozen reason is not-in-snapshot — refuse.
+    record = _gap_record("TW:3363", as_of="2026-11-18", pe=None, blank=True)
+    record["fields"]["official_pe"]["reason"] = "official_pe_symbol_not_in_snapshot"
+    digest = hashlib.sha256(
+        json.dumps([record], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    state, get_job, get_snap, get_sym, list_down, apply_atomic = _memory_job(
+        job_id="fpj_blank",
+        snap_id="fps_blank",
+        records=[record],
+        digest=digest,
+    )
+    dry = execute_valuation_repair(
+        job_id="fpj_blank",
+        targets=[
+            ValuationRepairTarget(
+                stock_id="TW:3363", evidence_date="2026-11-18", evidence_sha256=sha
+            )
+        ],
+        evidence_refs=[
+            ValuationEvidenceRef(path=str(path), sha256=sha, evidence_date="2026-11-18")
+        ],
+        get_job=get_job,
+        get_snapshot=get_snap,
+        get_symbol_row=get_sym,
+        list_downstream=list_down,
+        resolve_evidence_path=lambda p: Path(p),
+        apply=False,
+    )
+    assert dry["actionable"] == 0
+    assert dry["skipped"][0]["reason"] == "evidence_pe_mismatch"
+    assert state["applies"] == []
+    # Legitimate TW:3363 blank reason still binds (zero yield preserved in after).
+    good = _gap_record("TW:3363", as_of="2026-11-18", pe=None, blank=True)
+    evidence = {
+        sha: load_and_verify_tpex_evidence(
+            path=path, expected_sha256=sha, evidence_date="2026-11-18"
+        )
+    }
+    bound = bind_valuation_target(
+        target=ValuationRepairTarget(
+            stock_id="TW:3363", evidence_date="2026-11-18", evidence_sha256=sha
+        ),
+        record=good,
+        symbol_updated_at="t",
+        universe={"TW:3363"},
+        evidence_by_sha=evidence,
+    )
+    assert bound.skipped_reason is None
+    assert bound.disposition == "needs_repair"
+    assert bound.evidence_pe_blank is True
+    assert bound.after_yield["value"]["dividendYieldPercent"] == 0.0
 
 
 def test_cli_job_not_completed_prints_json_and_exits_1(monkeypatch, capsys) -> None:

@@ -38,9 +38,16 @@ they reveal a concrete defect or are explicitly required by #362 acceptance.
 1. **Evidence:** operator-supplied dated captured TPEx peQryDate JSON files.
    CLI verifies SHA-256 and parses with production `_parse_tpex_pe_payload`.
    No live fetch; no typed repair value constants in application code.
-2. **Binding:** evidence publication date must equal frozen `official_pe.source_as_of`.
-   Evidence P/E must match the frozen P/E, including authoritative blank
-   (`peStatus=missing`). Wrong board/date/hash, missing evidence P/B or yield, or
+2. **Binding:** both the active-snapshot record and the live symbol payload must
+   declare explicit **TPEx** board identity (`exchange` / board-valued `market`);
+   catalog `market=TW` alone is not enough, and TPEx is never inferred from the
+   evidence file. Evidence publication date must equal frozen
+   `official_pe.source_as_of`. Evidence P/E must match the frozen P/E, including
+   authoritative blank only for supported TPEx blank-cell reasons
+   (`TPEx official daily P/E … (peStatus=missing).` / historical `peStatus=missing`
+   with TPEx PE source) — not `official_pe_symbol_not_in_snapshot`,
+   `official_pe_no_recent_snapshot`, malformed/provider failures, or missing /
+   unknown reasons. Wrong board/date/hash, missing evidence P/B or yield, or
    targets already populated **outside** an exact prior valuation repair are refused.
 3. **Dry-run** writes a bound plan JSON (`planSha256`, snapshot id/digest, per-target
    before/after field objects, dispositions `needs_repair` |
