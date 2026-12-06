@@ -33,21 +33,35 @@ valuation-path topic. Preserve genuine blank PE (esp. TW:3363) and valid zero yi
 
 ## Repair model
 
-1. **Dry-run** builds a bound plan JSON: job id, active snapshot id + digest, and
-   per target `symbolUpdatedAt`, before lots, store shares, after lots. Lists
-   unrelated symbol↔snapshot drift and downstream dependents.
-2. **`--apply`** requires `--plan` and `--expected-snapshot-id`. Refuses on any
-   mismatch (old lots, store shares, `updated_at`, snapshot), any skipped target,
-   job status ≠ `completed`, or downstream refs without `--acknowledge-supersession`.
-3. **New snapshot** = active snapshot `records` + allowlisted session/lot patches only
-   (finalize-shaped wrapper including `budgetStopped` / `releasedUnstarted` /
-   `durationMs` / `leaseLost` and the “Not a Notion report list.” note).
-4. **Atomic repo apply** locks the job, CAS-updates symbols, inserts the new snapshot
-   with a `supersedes` block, retargets the job, appends a note — or rolls back.
-   Identical digest → no job touch.
+1. **Dry-run** builds a bound plan JSON: job id, active snapshot id + digest,
+   `planSha256` (SHA-256 of canonical plan JSON excluding itself), and per target
+   `symbolUpdatedAt`, before lots, store shares, after lots. Lists unrelated
+   symbol↔snapshot drift and downstream dependents. Targets whose before lots
+   already equal after lots are reported as `unchanged` at apply and are not
+   rewritten or audited.
+2. **`--apply`** requires `--plan`, `--expected-snapshot-id`, and
+   `--i-understand` (plus `--acknowledge-supersession` when dependents exist).
+   Refuses on `planSha256` mismatch, any live unrelated drift (recomputed across
+   the whole job universe — plan.drift is not trusted), any skipped target, job
+   status ≠ `completed`, or a fresh `list_downstream` that differs from
+   `plan.downstream` (`downstream_changed`). Downstream is always re-listed at
+   apply time (including inside the repo transaction after the job lock).
+3. **New snapshot** = active snapshot `records` + allowlisted session/lot patches
+   only for targets that actually change lots (finalize-shaped wrapper including
+   `budgetStopped` / `releasedUnstarted` / `durationMs` / `leaseLost` and the
+   “Not a Notion report list.” note).
+4. **Atomic repo apply** locks the job, CAS-updates symbols, inserts the new
+   snapshot with a `supersedes` block, retargets the job, appends a note — or
+   rolls back. Identical digest → no job touch.
 5. **Audit** on `fields.institutional_5d`: `repairedFrom` / `repairedAt`, plus an
    audit entry with before/after, store source/date, `repairId`, and original
-   `captured_at`.
+   `captured_at`. Report key `newContentDigest` equals the first-pass snapshot
+   `contentDigest` (and the first-pass manifest content digest).
+6. **After apply:** candidate sets still pinned to the old snapshot are rejected
+   with `candidate_set_first_pass_snapshot_mismatch` and must be **re-selected**.
+   The research run is **not** reopened. Merging this PR does **not** authorize a
+   production repair; CronJobs stay paused; the research run stays gated at
+   analyst candidate selection.
 
 ## Dry-run / apply (operator)
 
@@ -76,6 +90,10 @@ python -m scripts.reconcile_first_pass_institutional_evidence \
 ## Out of scope
 
 - Replaying all 73 stocks, approving candidates, or starting Phase 2.
-- Hardcoding valuation repairs for the four P/B/yield omissions.
+- Hardcoding valuation repairs for the four P/B/yield omissions
+  (TW:3081, 3363, 4979, 6274) — separate valuation repair from dated official
+  evidence.
 - Disabling successful-field reuse / adding `forceRefetchFields`.
 - Enabling CronJobs or unpausing collection.
+
+Refs #362

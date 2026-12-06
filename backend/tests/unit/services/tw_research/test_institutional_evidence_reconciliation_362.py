@@ -26,6 +26,7 @@ from app.services.tw_research.institutional_evidence_repair import (
     detect_symbol_snapshot_drift,
     execute_institutional_repair,
     patch_record_institutional_sessions,
+    plan_document_sha256,
 )
 from scripts.reconcile_first_pass_institutional_evidence import main as repair_cli_main
 
@@ -336,7 +337,10 @@ def test_seven_cases_end_to_end_plan_and_apply() -> None:
     assert point["foreignNetLots"] == 1.0
     assert payload_5274["fields"]["margin"]["value"]["keep"] is True
     assert payload_5274["fields"]["institutional_5d"]["repairedFrom"] == "taiwan_institutional_daily"
-    assert applied["exportChecksum"] == applied["contentDigest"]
+    assert applied["newContentDigest"] == applied["contentDigest"]
+    assert "exportChecksum" not in applied
+    assert dry["plan"]["planSha256"]
+    assert plan.plan_sha256 == dry["plan"]["planSha256"]
 
     # Idempotent: rebuild plan after repair → digest unchanged → no writes.
     dry2 = execute_institutional_repair(
@@ -564,3 +568,202 @@ def test_reconcile_notes_first_pass_snapshot_supersession() -> None:
     service._reconcile_from_job_locked(run)
     assert run.first_pass_snapshot_id == "fps_new"
     assert any(n.startswith("first_pass_snapshot_superseded:fps_old->fps_new") for n in notes)
+
+
+def _empty_downstream() -> dict[str, Any]:
+    return {"candidateSets": [], "researchRuns": [], "exportManifests": []}
+
+
+def test_apply_refuses_downstream_changed_when_candidate_added_after_dry_run() -> None:
+    state = _seven_case_state()
+    live_downstream = _empty_downstream()
+
+    def list_downstream(*_args):
+        return dict(live_downstream)
+
+    dry = execute_institutional_repair(
+        job_id="fpj_test",
+        targets=[InstitutionalRepairTarget(stock_id="TW:1303", date="2026-12-03", market="TWSE")],
+        get_job=lambda job_id: dict(state["job"]),
+        get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+        get_symbol_row=lambda job_id, stock_id: dict(state["symbols"][stock_id]),
+        load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+        list_downstream=list_downstream,
+        apply=False,
+    )
+    plan = RepairPlanDocument.from_dict(dry["plan"])
+    live_downstream["candidateSets"] = [
+        {
+            "candidateSetId": "cs_after_dry",
+            "version": 1,
+            "firstPassSnapshotId": "fps_old",
+            "firstPassDigest": plan.active_snapshot_digest,
+        }
+    ]
+    with pytest.raises(InstitutionalRepairError) as exc:
+        execute_institutional_repair(
+            job_id="fpj_test",
+            plan=plan,
+            expected_snapshot_id="fps_old",
+            get_job=lambda job_id: dict(state["job"]),
+            get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+            get_symbol_row=lambda job_id, stock_id: dict(state["symbols"][stock_id]),
+            load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+            list_downstream=list_downstream,
+            apply_atomic=lambda **kwargs: (_ for _ in ()).throw(AssertionError("no write")),
+            apply=True,
+        )
+    assert exc.value.code == "downstream_changed"
+    assert exc.value.report is not None
+    assert exc.value.report["downstream"]["candidateSets"][0]["candidateSetId"] == "cs_after_dry"
+
+
+def test_apply_refuses_hand_cleared_plan_drift() -> None:
+    state = _seven_case_state()
+    # Unrelated field drift vs snapshot (not allowlisted institutional lots).
+    drifted = __import__("copy").deepcopy(state["symbols"]["TW:2379"]["payload"])
+    drifted["fields"]["margin"] = {"status": "ok", "value": {"keep": False}}
+    state["symbols"]["TW:2379"]["payload"] = drifted
+
+    dry = execute_institutional_repair(
+        job_id="fpj_test",
+        targets=[InstitutionalRepairTarget(stock_id="TW:1303", date="2026-12-03", market="TWSE")],
+        get_job=lambda job_id: dict(state["job"]),
+        get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+        get_symbol_row=lambda job_id, stock_id: dict(state["symbols"][stock_id]),
+        load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+        list_downstream=lambda *_args: _empty_downstream(),
+        apply=False,
+    )
+    plan = RepairPlanDocument.from_dict(dry["plan"])
+    assert plan.drift
+    plan.drift = []
+    plan.plan_sha256 = plan_document_sha256(plan.to_dict(include_sha=False))
+    with pytest.raises(InstitutionalRepairError) as exc:
+        execute_institutional_repair(
+            job_id="fpj_test",
+            plan=plan,
+            expected_snapshot_id="fps_old",
+            get_job=lambda job_id: dict(state["job"]),
+            get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+            get_symbol_row=lambda job_id, stock_id: dict(state["symbols"][stock_id]),
+            load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+            list_downstream=lambda *_args: _empty_downstream(),
+            apply_atomic=lambda **kwargs: (_ for _ in ()).throw(AssertionError("no write")),
+            apply=True,
+        )
+    assert exc.value.code == "unrelated_drift"
+
+
+def test_apply_refuses_tampered_plan_sha256() -> None:
+    state = _seven_case_state()
+    dry = execute_institutional_repair(
+        job_id="fpj_test",
+        targets=[InstitutionalRepairTarget(stock_id="TW:1303", date="2026-12-03", market="TWSE")],
+        get_job=lambda job_id: dict(state["job"]),
+        get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+        get_symbol_row=lambda job_id, stock_id: dict(state["symbols"][stock_id]),
+        load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+        list_downstream=lambda *_args: _empty_downstream(),
+        apply=False,
+    )
+    plan = RepairPlanDocument.from_dict(dry["plan"])
+    plan.targets[0].after_lots["trustNetLots"] = 999.0
+    with pytest.raises(InstitutionalRepairError) as exc:
+        execute_institutional_repair(
+            job_id="fpj_test",
+            plan=plan,
+            expected_snapshot_id="fps_old",
+            get_job=lambda job_id: dict(state["job"]),
+            get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+            get_symbol_row=lambda job_id, stock_id: dict(state["symbols"][stock_id]),
+            load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+            list_downstream=lambda *_args: _empty_downstream(),
+            apply_atomic=lambda **kwargs: (_ for _ in ()).throw(AssertionError("no write")),
+            apply=True,
+        )
+    assert exc.value.code == "plan_sha256_mismatch"
+
+
+def test_mixed_plan_skips_already_correct_target_from_writes_and_audit() -> None:
+    state = _seven_case_state()
+    # Make TW:2379 already match store lots so before == after.
+    store_row = state["store"][("TWSE", "2379", "2026-12-03")]
+    correct = {
+        "date": "2026-12-03",
+        "foreignNetLots": 1.0,
+        "trustNetLots": net_shares_to_lots(
+            store_row.investment_trust_net_shares, symbol="2379"
+        ),
+        "dealerNetLots": 2.0,
+        "totalNetLots": net_shares_to_lots(store_row.total_net_shares, symbol="2379"),
+    }
+    for record in state["snapshot"]["payload"]["records"]:
+        if record["stockId"] == "TW:2379":
+            record["fields"]["institutional_5d"]["value"][0] = dict(correct)
+    state["symbols"]["TW:2379"]["payload"] = dict(
+        next(r for r in state["snapshot"]["payload"]["records"] if r["stockId"] == "TW:2379")
+    )
+    # Digest must match the mutated snapshot records.
+    state["snapshot"]["content_digest"] = __import__("hashlib").sha256(
+        json.dumps(
+            state["snapshot"]["payload"]["records"],
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode()
+    ).hexdigest()
+
+    targets = [
+        InstitutionalRepairTarget(stock_id="TW:1303", date="2026-12-03", market="TWSE"),
+        InstitutionalRepairTarget(stock_id="TW:2379", date="2026-12-03", market="TWSE"),
+    ]
+    dry = execute_institutional_repair(
+        job_id="fpj_test",
+        targets=targets,
+        get_job=lambda job_id: dict(state["job"]),
+        get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+        get_symbol_row=lambda job_id, stock_id: dict(state["symbols"][stock_id]),
+        load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+        list_downstream=lambda *_args: _empty_downstream(),
+        apply=False,
+    )
+    plan = RepairPlanDocument.from_dict(dry["plan"])
+    by_stock = {item.stock_id: item for item in plan.targets}
+    assert by_stock["TW:2379"].before_lots == by_stock["TW:2379"].after_lots
+
+    written: list[str] = []
+
+    def apply_atomic(**kwargs):
+        written.extend(update["stock_id"] for update in kwargs["symbol_updates"])
+        supersede_targets = kwargs["new_snapshot_payload"]["supersedes"]["targets"]
+        assert all(item["stockId"] != "TW:2379" for item in supersede_targets)
+        for update in kwargs["symbol_updates"]:
+            state["symbols"][update["stock_id"]]["payload"] = update["payload"]
+        state["job"]["active_snapshot_id"] = kwargs["new_snapshot_id"]
+        return {
+            "idempotent": False,
+            "snapshot_id": kwargs["new_snapshot_id"],
+            "content_digest": kwargs["new_content_digest"],
+            "job": dict(state["job"]),
+        }
+
+    applied = execute_institutional_repair(
+        job_id="fpj_test",
+        plan=plan,
+        expected_snapshot_id="fps_old",
+        get_job=lambda job_id: dict(state["job"]),
+        get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+        get_symbol_row=lambda job_id, stock_id: dict(state["symbols"][stock_id]),
+        load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+        list_downstream=lambda *_args: _empty_downstream(),
+        apply_atomic=apply_atomic,
+        apply=True,
+        repaired_at="2026-12-04T01:00:00+00:00",
+    )
+    assert written == ["TW:1303"]
+    assert applied["unchanged"] == [
+        {"stockId": "TW:2379", "date": "2026-12-03", "lotKeys": ["trustNetLots", "totalNetLots"]}
+    ]
+    assert "institutionalEvidenceRepairs" not in state["symbols"]["TW:2379"]["payload"]
+    assert "institutionalEvidenceRepairs" in state["symbols"]["TW:1303"]["payload"]

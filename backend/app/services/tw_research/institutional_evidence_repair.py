@@ -82,9 +82,10 @@ class RepairPlanDocument:
     drift: list[dict[str, Any]] = field(default_factory=list)
     downstream: dict[str, Any] = field(default_factory=dict)
     created_at: str = ""
+    plan_sha256: str = ""
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    def to_dict(self, *, include_sha: bool = True) -> dict[str, Any]:
+        payload = {
             "jobId": self.job_id,
             "activeSnapshotId": self.active_snapshot_id,
             "activeSnapshotDigest": self.active_snapshot_digest,
@@ -110,6 +111,9 @@ class RepairPlanDocument:
             "drift": list(self.drift),
             "downstream": dict(self.downstream),
         }
+        if include_sha:
+            payload["planSha256"] = plan_document_sha256(payload)
+        return payload
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> RepairPlanDocument:
@@ -143,7 +147,18 @@ class RepairPlanDocument:
             drift=list(raw.get("drift") or []),
             downstream=dict(raw.get("downstream") or {}),
             created_at=str(raw.get("createdAt") or ""),
+            plan_sha256=str(raw.get("planSha256") or ""),
         )
+
+
+def plan_document_sha256(plan_payload: Mapping[str, Any]) -> str:
+    """SHA-256 of canonical plan JSON, excluding ``planSha256`` itself."""
+    payload = {key: value for key, value in dict(plan_payload).items() if key != "planSha256"}
+    return hashlib.sha256(_stable_json(payload).encode("utf-8")).hexdigest()
+
+
+def _downstream_equal(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    return _stable_json(dict(left or {})) == _stable_json(dict(right or {}))
 
 
 def _symbol_from_stock_id(stock_id: str) -> str:
@@ -629,7 +644,7 @@ def build_repair_plan(
         snapshot_id,
         digest,
     )
-    return RepairPlanDocument(
+    plan = RepairPlanDocument(
         job_id=job_id,
         active_snapshot_id=snapshot_id,
         active_snapshot_digest=digest,
@@ -640,6 +655,8 @@ def build_repair_plan(
         downstream=downstream,
         created_at=created_at or datetime.now(UTC).isoformat(),
     )
+    plan.plan_sha256 = plan_document_sha256(plan.to_dict(include_sha=False))
+    return plan
 
 
 def _lot_maps_equal(left: Mapping[str, float], right: Mapping[str, float]) -> bool:
@@ -662,7 +679,14 @@ def verify_plan_still_matches(
     get_snapshot: Callable[[str, str | None], dict[str, Any] | None],
     load_store_day: StoreDayLoader,
     expected_snapshot_id: str,
-) -> None:
+) -> list[dict[str, Any]]:
+    """Re-verify bound targets and recompute whole-universe drift at apply time.
+
+    Returns the freshly computed drift list (never trusts ``plan.drift``).
+    """
+    recomputed_sha = plan_document_sha256(plan.to_dict(include_sha=False))
+    if not plan.plan_sha256 or plan.plan_sha256 != recomputed_sha:
+        raise InstitutionalRepairError("plan_sha256_mismatch")
     if str(job.get("active_snapshot_id")) != plan.active_snapshot_id:
         raise InstitutionalRepairError("snapshot_mismatch", detail="active_changed")
     if expected_snapshot_id != plan.active_snapshot_id:
@@ -674,14 +698,30 @@ def verify_plan_still_matches(
         raise InstitutionalRepairError("snapshot_digest_mismatch")
     if plan.skipped:
         raise InstitutionalRepairError("plan_has_skipped_targets")
-    if plan.drift:
-        raise InstitutionalRepairError("unrelated_drift")
 
     snap_records = [
         dict(item)
         for item in ((snap.get("payload") or {}).get("records") or [])
         if isinstance(item, Mapping)
     ]
+    universe = {str(item).upper() for item in (job.get("stock_ids") or [])}
+    symbol_payloads: dict[str, dict[str, Any]] = {}
+    for stock_id in universe:
+        row = get_symbol_row(plan.job_id, stock_id)
+        if row is None:
+            continue
+        symbol_payloads[stock_id] = dict(row.get("payload") or {})
+    live_drift = detect_symbol_snapshot_drift(
+        snapshot_records=snap_records,
+        symbol_payloads_by_id=symbol_payloads,
+        allowlisted=_allowlisted_paths(plan.targets),
+    )
+    if live_drift:
+        raise InstitutionalRepairError(
+            "unrelated_drift",
+            detail=f"{len(live_drift)} drifted symbols",
+        )
+
     snap_by_id = {_stock_id_of_record(item): item for item in snap_records}
     for bound in plan.targets:
         row = get_symbol_row(plan.job_id, bound.stock_id)
@@ -713,6 +753,7 @@ def verify_plan_still_matches(
             raise InstitutionalRepairError("store_shares_mismatch", detail=bound.stock_id)
         if not _lot_maps_equal(rebound.after_lots, bound.after_lots):
             raise InstitutionalRepairError("after_lots_mismatch", detail=bound.stock_id)
+    return live_drift
 
 
 def execute_institutional_repair(
@@ -747,7 +788,7 @@ def execute_institutional_repair(
             if plan.job_id != job_id:
                 raise InstitutionalRepairError("plan_job_mismatch")
             job = assert_job_safe_for_repair(get_job(job_id))
-            verify_plan_still_matches(
+            live_drift = verify_plan_still_matches(
                 plan=plan,
                 job=job,
                 get_symbol_row=get_symbol_row,
@@ -755,12 +796,19 @@ def execute_institutional_repair(
                 load_store_day=load_store_day,
                 expected_snapshot_id=expected_snapshot_id,
             )
-            downstream = plan.downstream or list_downstream(
+            report["drift"] = live_drift
+            # Always re-list dependents at apply time (never reuse the dry-run list alone).
+            downstream = list_downstream(
                 str(job.get("user_id") or ""),
                 plan.active_snapshot_id,
                 plan.active_snapshot_digest,
             )
             report["downstream"] = downstream
+            if not _downstream_equal(downstream, plan.downstream):
+                raise InstitutionalRepairError(
+                    "downstream_changed",
+                    detail="fresh dependents differ from plan.downstream",
+                )
             has_downstream = any(
                 downstream.get(key)
                 for key in ("candidateSets", "researchRuns", "exportManifests")
@@ -769,13 +817,25 @@ def execute_institutional_repair(
                 raise InstitutionalRepairError("acknowledge_supersession_required")
 
             stamp = repaired_at or datetime.now(UTC).isoformat()
-            if plan.targets and all(
-                _lot_maps_equal(bound.before_lots, bound.after_lots) for bound in plan.targets
-            ):
+            changed_targets = [
+                bound
+                for bound in plan.targets
+                if not _lot_maps_equal(bound.before_lots, bound.after_lots)
+            ]
+            unchanged_targets = [
+                bound
+                for bound in plan.targets
+                if _lot_maps_equal(bound.before_lots, bound.after_lots)
+            ]
+            report["unchanged"] = [
+                {"stockId": item.stock_id, "date": item.date, "lotKeys": list(item.lot_keys)}
+                for item in unchanged_targets
+            ]
+            if plan.targets and not changed_targets:
                 report["idempotent"] = True
                 report["snapshotId"] = plan.active_snapshot_id
                 report["contentDigest"] = plan.active_snapshot_digest
-                report["exportChecksum"] = plan.active_snapshot_digest
+                report["newContentDigest"] = plan.active_snapshot_digest
                 report["message"] = "lots_already_match_no_writes"
                 return report
 
@@ -788,13 +848,12 @@ def execute_institutional_repair(
             ]
             patched_records = build_repaired_snapshot_records(
                 snapshot_records=snap_records,
-                bound_targets=plan.targets,
+                bound_targets=changed_targets,
                 repair_id=plan.repair_id,
                 repaired_at=stamp,
             )
             new_digest = _records_digest(patched_records)
             report["newContentDigest"] = new_digest
-            report["exportChecksum"] = new_digest
             if new_digest == plan.active_snapshot_digest:
                 report["idempotent"] = True
                 report["snapshotId"] = plan.active_snapshot_id
@@ -803,7 +862,7 @@ def execute_institutional_repair(
                 return report
 
             symbol_updates = []
-            for bound in plan.targets:
+            for bound in changed_targets:
                 row = get_symbol_row(job_id, bound.stock_id)
                 if row is None:
                     raise InstitutionalRepairError("symbol_result_missing", detail=bound.stock_id)
@@ -838,29 +897,38 @@ def execute_institutional_repair(
                             "date": item.date,
                             "lotKeys": list(item.lot_keys),
                         }
-                        for item in plan.targets
+                        for item in changed_targets
                     ],
                 },
             )
             if apply_atomic is None:
                 raise InstitutionalRepairError("apply_atomic_required")
-            applied = apply_atomic(
-                job_id=job_id,
-                expected_active_snapshot_id=plan.active_snapshot_id,
-                repair_id=plan.repair_id,
-                symbol_updates=symbol_updates,
-                new_snapshot_id=new_snapshot_id,
-                new_content_digest=new_digest,
-                new_snapshot_payload=wrapper,
-                job_note=(
-                    f"institutional_evidence_repair:{plan.repair_id}:"
-                    f"{plan.active_snapshot_id}->{new_snapshot_id}"
-                ),
-            )
+            try:
+                applied = apply_atomic(
+                    job_id=job_id,
+                    expected_active_snapshot_id=plan.active_snapshot_id,
+                    repair_id=plan.repair_id,
+                    symbol_updates=symbol_updates,
+                    new_snapshot_id=new_snapshot_id,
+                    new_content_digest=new_digest,
+                    new_snapshot_payload=wrapper,
+                    job_note=(
+                        f"institutional_evidence_repair:{plan.repair_id}:"
+                        f"{plan.active_snapshot_id}->{new_snapshot_id}"
+                    ),
+                    expected_downstream=downstream,
+                )
+            except ValueError as exc:
+                if str(exc).startswith("downstream_changed"):
+                    raise InstitutionalRepairError(
+                        "downstream_changed",
+                        detail=str(exc),
+                    ) from exc
+                raise
             report["applied"] = True
             report["snapshotId"] = applied.get("snapshot_id") or new_snapshot_id
             report["contentDigest"] = new_digest
-            report["exportChecksum"] = new_digest
+            report["newContentDigest"] = new_digest
             report["previousSnapshotId"] = plan.active_snapshot_id
             report["repairId"] = plan.repair_id
             report["atomic"] = applied
