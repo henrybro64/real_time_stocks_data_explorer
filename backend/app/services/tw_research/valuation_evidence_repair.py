@@ -638,9 +638,6 @@ def bind_valuation_target(
     base.evidence_pb = float(evidence_pb_raw)
     base.evidence_yield = float(evidence_yield_raw)
 
-    already_ok = _pb_yield_field_ok(before_pb, kind="pb") and _pb_yield_field_ok(
-        before_yield, kind="yield"
-    )
     matches_after = _field_values_equal(before_pb, after_pb) and _field_values_equal(
         before_yield, after_yield
     )
@@ -650,14 +647,21 @@ def bind_valuation_target(
         after_pb=after_pb,
         after_yield=after_yield,
     )
-    if already_ok and matches_after and prior is not None:
-        base.disposition = "exact_prior_repair"
-        return base
-    if already_ok:
-        base.skipped_reason = "already_populated_without_prior_repair"
-        return base
+    # Exact completed repair is idempotent only when both fields already match
+    # the evidence-shaped after values and the audit entry is present.
     if matches_after and prior is not None:
         base.disposition = "exact_prior_repair"
+        return base
+    # Refuse any already-populated field outside that exact prior (including
+    # partial population of only P/B or only yield — patch always replaces both).
+    pb_populated = _pb_yield_field_ok(before_pb, kind="pb")
+    yield_populated = _pb_yield_field_ok(before_yield, kind="yield")
+    if pb_populated or yield_populated:
+        base.skipped_reason = (
+            "partially_populated_without_prior_repair"
+            if pb_populated != yield_populated
+            else "already_populated_without_prior_repair"
+        )
         return base
     base.disposition = "needs_repair"
     return base
@@ -883,6 +887,33 @@ def build_valuation_repair_plan(
                 )
                 continue
             bound = rebound
+        symbol_payload = symbol_payloads.get(stock_id)
+        if symbol_payload is not None:
+            symbol_bound = bind_valuation_target(
+                target=target,
+                record=symbol_payload,
+                symbol_updated_at=symbol_updated.get(stock_id, ""),
+                universe=universe,
+                evidence_by_sha=evidence_by_sha,
+            )
+            if symbol_bound.skipped_reason:
+                skipped.append(
+                    {
+                        "stockId": stock_id,
+                        "evidenceDate": target.evidence_date,
+                        "reason": f"symbol:{symbol_bound.skipped_reason}",
+                    }
+                )
+                continue
+            if symbol_bound.disposition != bound.disposition:
+                skipped.append(
+                    {
+                        "stockId": stock_id,
+                        "evidenceDate": target.evidence_date,
+                        "reason": "symbol_disposition_mismatch",
+                    }
+                )
+                continue
         bound_targets.append(bound)
 
     downstream = list_downstream(
@@ -964,12 +995,13 @@ def verify_valuation_plan_still_matches(
         record = snap_by_id.get(bound.stock_id)
         if record is None:
             raise ValuationRepairError("snapshot_record_missing", detail=bound.stock_id)
+        target = ValuationRepairTarget(
+            stock_id=bound.stock_id,
+            evidence_date=bound.evidence_date,
+            evidence_sha256=bound.evidence_sha256,
+        )
         rebound = bind_valuation_target(
-            target=ValuationRepairTarget(
-                stock_id=bound.stock_id,
-                evidence_date=bound.evidence_date,
-                evidence_sha256=bound.evidence_sha256,
-            ),
+            target=target,
             record=record,
             symbol_updated_at=bound.symbol_updated_at,
             universe={bound.stock_id},
@@ -987,6 +1019,46 @@ def verify_valuation_plan_still_matches(
             raise ValuationRepairError("before_pb_mismatch", detail=bound.stock_id)
         if _stable_json(rebound.before_yield) != _stable_json(bound.before_yield):
             raise ValuationRepairError("before_yield_mismatch", detail=bound.stock_id)
+
+        # Drift allowlist masks PB/yield on allowlisted stocks, so exact-prior /
+        # needs-repair must also rebind the live symbol payload before no-op or patch.
+        symbol_payload = dict(row.get("payload") or {})
+        symbol_bound = bind_valuation_target(
+            target=target,
+            record=symbol_payload,
+            symbol_updated_at=bound.symbol_updated_at,
+            universe={bound.stock_id},
+            evidence_by_sha=evidence_by_sha,
+        )
+        if symbol_bound.skipped_reason:
+            raise ValuationRepairError(
+                "symbol_target_no_longer_valid",
+                detail=f"{bound.stock_id}:{symbol_bound.skipped_reason}",
+            )
+        if symbol_bound.disposition != bound.disposition:
+            raise ValuationRepairError(
+                "exact_prior_symbol_mismatch"
+                if bound.disposition == "exact_prior_repair"
+                else "symbol_disposition_mismatch",
+                detail=bound.stock_id,
+            )
+        if bound.disposition == "exact_prior_repair":
+            if not (
+                _field_values_equal(symbol_bound.before_pb, bound.after_pb)
+                and _field_values_equal(symbol_bound.before_yield, bound.after_yield)
+            ):
+                raise ValuationRepairError(
+                    "exact_prior_symbol_mismatch",
+                    detail=bound.stock_id,
+                )
+        elif not (
+            _field_values_equal(symbol_bound.before_pb, bound.before_pb)
+            and _field_values_equal(symbol_bound.before_yield, bound.before_yield)
+        ):
+            raise ValuationRepairError(
+                "symbol_before_mismatch",
+                detail=bound.stock_id,
+            )
     return live_drift
 
 

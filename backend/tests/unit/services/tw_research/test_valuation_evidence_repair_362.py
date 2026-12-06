@@ -307,6 +307,161 @@ def test_bind_four_targets_including_blank_pe_zero_yield(tmp_path: Path) -> None
         assert bound.after_yield["value"]["dividendYieldPercent"] == pytest.approx(yld)
 
 
+def test_refuse_partially_populated_pb_only(tmp_path: Path) -> None:
+    path, sha = _write_evidence(
+        tmp_path, cases=[ACCEPTANCE[0]], date="2026-11-18", yyyymmdd="20261118"
+    )
+    evidence = {
+        sha: load_and_verify_tpex_evidence(
+            path=path, expected_sha256=sha, evidence_date="2026-11-18"
+        )
+    }
+    record = _gap_record("TW:3081", as_of="2026-11-18", pe=45.12, blank=False)
+    # Existing P/B only — must refuse rather than overwrite while filling yield.
+    record["fields"][PB_FIELD] = {
+        "field": PB_FIELD,
+        "status": "ok",
+        "source": "some_other_source",
+        "source_as_of": "2026-11-18",
+        "captured_at": "2026-11-19T01:00:00+00:00",
+        "value": {"pbRatio": 3.2, "pbRatioType": "official_daily"},
+    }
+    bound = bind_valuation_target(
+        target=ValuationRepairTarget(
+            stock_id="TW:3081", evidence_date="2026-11-18", evidence_sha256=sha
+        ),
+        record=record,
+        symbol_updated_at="t",
+        universe={"TW:3081"},
+        evidence_by_sha=evidence,
+    )
+    assert bound.skipped_reason == "partially_populated_without_prior_repair"
+
+
+def test_exact_prior_refuses_when_symbol_row_diverges(tmp_path: Path) -> None:
+    path, sha = _write_evidence(
+        tmp_path, cases=[ACCEPTANCE[1]], date="2026-11-18", yyyymmdd="20261118"
+    )
+    evidence_refs = [
+        ValuationEvidenceRef(path=str(path), sha256=sha, evidence_date="2026-11-18")
+    ]
+    targets = [
+        ValuationRepairTarget(
+            stock_id="TW:3363", evidence_date="2026-11-18", evidence_sha256=sha
+        )
+    ]
+    gap = _gap_record("TW:3363", as_of="2026-11-18", pe=None, blank=True)
+    evidence = {
+        sha: load_and_verify_tpex_evidence(
+            path=path, expected_sha256=sha, evidence_date="2026-11-18"
+        )
+    }
+    bound = bind_valuation_target(
+        target=targets[0],
+        record=gap,
+        symbol_updated_at="t1",
+        universe={"TW:3363"},
+        evidence_by_sha=evidence,
+    )
+    repaired = build_repaired_valuation_snapshot_records(
+        snapshot_records=[gap],
+        bound_targets=[bound],
+        repair_id="val_repair_prior",
+        repaired_at="2026-12-01T00:00:00+00:00",
+    )[0]
+    # Snapshot looks exact-prior; symbol row still has the historical gap.
+    digest = hashlib.sha256(
+        json.dumps([repaired], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    state, get_job, get_snap, get_sym, list_down, apply_atomic = _memory_job(
+        job_id="fpj_div",
+        snap_id="fps_div",
+        records=[repaired],
+        digest=digest,
+        updated_at="t1",
+    )
+    state["symbols"]["TW:3363"]["payload"] = copy.deepcopy(gap)
+    state["symbols"]["TW:3363"]["updated_at"] = "t1"
+
+    dry = execute_valuation_repair(
+        job_id="fpj_div",
+        targets=targets,
+        evidence_refs=evidence_refs,
+        get_job=get_job,
+        get_snapshot=get_snap,
+        get_symbol_row=get_sym,
+        list_downstream=list_down,
+        resolve_evidence_path=lambda p: Path(p),
+        apply=False,
+    )
+    assert dry["skipped"]
+    assert dry["skipped"][0]["reason"] == "symbol_disposition_mismatch"
+
+    # Force a plan that only inspected the snapshot (simulate stale plan) and
+    # ensure apply still refuses before exact_prior_repair_no_writes.
+    forced = ValuationRepairPlanDocument.from_dict(
+        {
+            **{
+                k: v
+                for k, v in {
+                    "jobId": "fpj_div",
+                    "activeSnapshotId": "fps_div",
+                    "activeSnapshotDigest": digest,
+                    "repairId": "val_repair_forced",
+                    "createdAt": "2026-12-01T00:00:00+00:00",
+                    "evidence": [
+                        {
+                            "path": str(path),
+                            "sha256": sha,
+                            "evidenceDate": "2026-11-18",
+                            "board": "TPEx",
+                            "symbolCount": 1,
+                        }
+                    ],
+                    "targets": [
+                        {
+                            "stockId": "TW:3363",
+                            "symbol": "3363",
+                            "evidenceDate": "2026-11-18",
+                            "evidenceSha256": sha,
+                            "symbolUpdatedAt": "t1",
+                            "peSourceAsOf": "2026-11-18",
+                            "peBefore": repaired["fields"]["official_pe"],
+                            "beforePb": repaired["fields"][PB_FIELD],
+                            "beforeYield": repaired["fields"][YIELD_FIELD],
+                            "afterPb": repaired["fields"][PB_FIELD],
+                            "afterYield": repaired["fields"][YIELD_FIELD],
+                            "evidencePe": None,
+                            "evidencePeBlank": True,
+                            "evidencePb": 6.28,
+                            "evidenceYield": 0.0,
+                            "disposition": "exact_prior_repair",
+                        }
+                    ],
+                    "skipped": [],
+                    "drift": [],
+                    "downstream": state["downstream"],
+                }.items()
+            }
+        }
+    )
+    forced.plan_sha256 = plan_document_sha256(forced.to_dict(include_sha=False))
+    with pytest.raises(ValuationRepairError, match="exact_prior_symbol_mismatch"):
+        execute_valuation_repair(
+            job_id="fpj_div",
+            plan=forced,
+            expected_snapshot_id="fps_div",
+            get_job=get_job,
+            get_snapshot=get_snap,
+            get_symbol_row=get_sym,
+            list_downstream=list_down,
+            resolve_evidence_path=lambda p: Path(p),
+            apply_atomic=apply_atomic,
+            apply=True,
+        )
+    assert state["applies"] == []
+
+
 def test_refusals_pe_mismatch_and_already_populated(tmp_path: Path) -> None:
     path, sha = _write_evidence(
         tmp_path, cases=[ACCEPTANCE[0]], date="2026-11-18", yyyymmdd="20261118"
