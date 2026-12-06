@@ -8,6 +8,7 @@ and adopt paths so concurrent cancel/delete/adopt cannot deadlock (A-B / B-A).
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -4667,6 +4668,164 @@ class TwResearchRepository(SessionBoundRepository):
                 else str(row.updated_at),
             }
 
+    def list_first_pass_snapshot_dependents(
+        self,
+        *,
+        user_id: str,
+        snapshot_id: str,
+        content_digest: str,
+    ) -> dict[str, Any]:
+        """Read-only dependents that still point at a First-Pass snapshot/digest."""
+        session_factory = self._session_factory()
+        with session_factory() as session:
+            return _list_first_pass_snapshot_dependents_in_session(
+                session,
+                user_id=user_id,
+                snapshot_id=snapshot_id,
+                content_digest=content_digest,
+            )
+
+    def apply_first_pass_institutional_repair(
+        self,
+        *,
+        job_id: str,
+        expected_active_snapshot_id: str,
+        repair_id: str,
+        symbol_updates: list[dict[str, Any]],
+        new_snapshot_id: str,
+        new_content_digest: str,
+        new_snapshot_payload: dict[str, Any],
+        job_note: str,
+        expected_downstream: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Atomically CAS-update symbols, insert superseded snapshot, retarget job.
+
+        Single transaction: lock job, refuse active leases / non-completed status /
+        snapshot CAS miss / symbol ``updated_at`` miss / downstream change since
+        plan; roll back on any failure. When ``new_content_digest`` equals the
+        active digest, this is a no-op.
+        """
+        session_factory = self._session_factory()
+        with session_factory() as session:
+            now = datetime.now(timezone.utc)
+            job = session.execute(
+                select(TwResearchFirstPassJob)
+                .where(TwResearchFirstPassJob.job_id == job_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                raise ValueError("job_not_found")
+            if str(job.status or "") != "completed":
+                raise ValueError(f"job_not_completed:{job.status}")
+            if job.deletion_state:
+                raise ValueError("job_deletion_in_progress")
+            lease_until = _as_utc(job.reserve_expires_at)
+            if lease_until is not None and lease_until > now:
+                raise ValueError("active_lease")
+            if str(job.active_snapshot_id or "") != str(expected_active_snapshot_id):
+                raise ValueError("active_snapshot_cas_mismatch")
+
+            if expected_downstream is not None:
+                active_digest = ""
+                if job.active_snapshot_id:
+                    active_snap = session.get(
+                        TwResearchFirstPassSnapshot, str(job.active_snapshot_id)
+                    )
+                    if active_snap is not None:
+                        active_digest = str(active_snap.content_digest or "")
+                fresh_downstream = _list_first_pass_snapshot_dependents_in_session(
+                    session,
+                    user_id=str(job.user_id),
+                    snapshot_id=str(job.active_snapshot_id or ""),
+                    content_digest=active_digest,
+                )
+                if json.dumps(fresh_downstream, sort_keys=True, default=str) != json.dumps(
+                    expected_downstream, sort_keys=True, default=str
+                ):
+                    raise ValueError(
+                        "downstream_changed:"
+                        + json.dumps(fresh_downstream, sort_keys=True, default=str)
+                    )
+
+            if str(job.active_snapshot_id or "") and new_content_digest:
+                active = session.get(TwResearchFirstPassSnapshot, str(job.active_snapshot_id))
+                if active is not None and str(active.content_digest) == str(new_content_digest):
+                    return {
+                        "idempotent": True,
+                        "snapshot_id": active.snapshot_id,
+                        "content_digest": active.content_digest,
+                        "job": _first_pass_job_to_dict(job),
+                    }
+
+            for update in symbol_updates:
+                stock_id = str(update["stock_id"])
+                expected_updated_at = update.get("expected_updated_at")
+                existing = session.execute(
+                    select(TwResearchFirstPassSymbolResult)
+                    .where(
+                        TwResearchFirstPassSymbolResult.job_id == job_id,
+                        TwResearchFirstPassSymbolResult.stock_id == stock_id,
+                    )
+                    .with_for_update()
+                ).scalars().first()
+                if existing is None:
+                    raise ValueError(f"symbol_result_missing:{stock_id}")
+                current_updated = (
+                    existing.updated_at.isoformat()
+                    if hasattr(existing.updated_at, "isoformat")
+                    else str(existing.updated_at)
+                )
+                if expected_updated_at is not None and str(current_updated) != str(
+                    expected_updated_at
+                ):
+                    raise ValueError(f"updated_at_conflict:{stock_id}")
+                existing.status = str(update.get("status") or existing.status)
+                existing.payload_json = dict(update["payload"])
+                existing.updated_at = now
+
+            existing_snap = session.execute(
+                select(TwResearchFirstPassSnapshot).where(
+                    TwResearchFirstPassSnapshot.user_id == job.user_id,
+                    TwResearchFirstPassSnapshot.content_digest == new_content_digest,
+                )
+            ).scalars().first()
+            if existing_snap is not None:
+                saved_id = existing_snap.snapshot_id
+                saved_digest = existing_snap.content_digest
+            else:
+                row = TwResearchFirstPassSnapshot(
+                    snapshot_id=new_snapshot_id,
+                    user_id=job.user_id,
+                    universe_version=str(job.universe_version),
+                    first_pass_version=str(
+                        job.first_pass_version or new_snapshot_payload.get("firstPassVersion")
+                    ),
+                    content_digest=new_content_digest,
+                    payload_json=dict(new_snapshot_payload),
+                    stock_ids_json=list(job.stock_ids_json or []),
+                    created_at=now,
+                )
+                session.add(row)
+                session.flush()
+                saved_id = row.snapshot_id
+                saved_digest = row.content_digest
+
+            job.active_snapshot_id = saved_id
+            notes = list(job.notes_json or [])
+            notes.append(str(job_note))
+            if repair_id and repair_id not in str(notes[-1]):
+                notes.append(f"repairId:{repair_id}")
+            job.notes_json = notes[-50:]
+            job.updated_at = now
+            session.commit()
+            session.refresh(job)
+            return {
+                "idempotent": False,
+                "snapshot_id": saved_id,
+                "content_digest": saved_digest,
+                "job": _first_pass_job_to_dict(job),
+            }
+
     def upsert_first_pass_symbol(
         self,
         *,
@@ -5325,6 +5484,77 @@ def _resolve_first_pass_terminal_status(session: Session, job_id: str) -> str:
         return "deferred"
     return "completed"
 
+
+
+def _list_first_pass_snapshot_dependents_in_session(
+    session: Session,
+    *,
+    user_id: str,
+    snapshot_id: str,
+    content_digest: str,
+) -> dict[str, Any]:
+    """List snapshot dependents using an already-open session (apply-time check)."""
+    candidate_rows = session.execute(
+        select(TwResearchCandidateSet).where(
+            TwResearchCandidateSet.user_id == user_id,
+            or_(
+                TwResearchCandidateSet.first_pass_snapshot_id == snapshot_id,
+                TwResearchCandidateSet.first_pass_digest == content_digest,
+            ),
+        )
+    ).scalars().all()
+    run_rows = session.execute(
+        select(TwResearchResearchRun).where(
+            TwResearchResearchRun.user_id == user_id,
+            TwResearchResearchRun.first_pass_snapshot_id == snapshot_id,
+        )
+    ).scalars().all()
+    export_rows = session.execute(
+        select(TwResearchExportSnapshot).where(
+            TwResearchExportSnapshot.user_id == user_id
+        )
+    ).scalars().all()
+    export_hits: list[dict[str, Any]] = []
+    needle_id = str(snapshot_id)
+    needle_digest = str(content_digest)
+    for row in export_rows:
+        blob = json.dumps(
+            {
+                "manifest": row.manifest_json,
+                "contentDigest": row.content_digest,
+                "snapshotId": row.snapshot_id,
+            },
+            default=str,
+        )
+        if needle_id in blob or needle_digest in blob:
+            export_hits.append(
+                {
+                    "snapshotId": row.snapshot_id,
+                    "contentDigest": row.content_digest,
+                    "qualityStatus": row.quality_status,
+                }
+            )
+    return {
+        "candidateSets": [
+            {
+                "candidateSetId": row.candidate_set_id,
+                "version": int(row.version),
+                "firstPassSnapshotId": row.first_pass_snapshot_id,
+                "firstPassDigest": row.first_pass_digest,
+            }
+            for row in candidate_rows
+        ],
+        "researchRuns": [
+            {
+                "researchRunId": row.research_run_id,
+                "firstPassSnapshotId": row.first_pass_snapshot_id,
+                "phase": row.phase,
+                "status": row.status,
+            }
+            for row in run_rows
+        ],
+        "exportManifests": export_hits,
+    }
 
 
 def _first_pass_snapshot_to_dict(row: TwResearchFirstPassSnapshot) -> dict[str, Any]:

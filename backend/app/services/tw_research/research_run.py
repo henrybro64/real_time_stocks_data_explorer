@@ -1502,7 +1502,15 @@ class ResearchRunStore:
         if status in {"completed", "partial"} and snapshot_id:
             run.phase = "awaiting_analyst_candidate_selection"
             run.status = "gated"
-            run.first_pass_snapshot_id = str(snapshot_id)
+            new_snapshot_id = str(snapshot_id)
+            prior_snapshot_id = (
+                str(run.first_pass_snapshot_id) if run.first_pass_snapshot_id else None
+            )
+            if prior_snapshot_id and prior_snapshot_id != new_snapshot_id:
+                note = f"first_pass_snapshot_superseded:{prior_snapshot_id}->{new_snapshot_id}"
+                if note not in run.notes:
+                    run.append_note(note)
+            run.first_pass_snapshot_id = new_snapshot_id
             # Stop auto-drain at the analyst candidate gate (#349).
             run.schedule_enabled = False
             run.dimensions["fundamentals"] = (
