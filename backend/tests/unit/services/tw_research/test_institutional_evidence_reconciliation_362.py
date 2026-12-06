@@ -515,12 +515,49 @@ def test_cli_parse_errors(tmp_path) -> None:
     assert repair_cli_main(["--job-id", "fpj", "--apply", "--i-understand"]) == 2
     assert (
         repair_cli_main(
-            ["--job-id", "fpj", "--apply", "--plan", str(tmp_path / "missing.json"), "--i-understand"]
+            [
+                "--job-id",
+                "fpj",
+                "--apply",
+                "--plan",
+                str(tmp_path / "missing.json"),
+                "--expected-snapshot-id",
+                "fps",
+                "--i-understand",
+            ]
+        )
+        == 2
+    )
+    assert (
+        repair_cli_main(
+            [
+                "--job-id",
+                "fpj",
+                "--apply",
+                "--plan",
+                str(tmp_path / ".." / "outside.json"),
+                "--expected-snapshot-id",
+                "fps",
+                "--i-understand",
+            ]
         )
         == 2
     )
     with pytest.raises(SystemExit):
         repair_cli_main(["--job-id", "fpj", "--target", "BAD"])
+
+
+def test_resolve_cli_json_path_allows_tmp_and_rejects_traversal(tmp_path, monkeypatch) -> None:
+    from scripts.reconcile_first_pass_institutional_evidence import _resolve_cli_json_path
+
+    monkeypatch.chdir(tmp_path)
+    plan = tmp_path / "plan.json"
+    plan.write_text("{}", encoding="utf-8")
+    assert _resolve_cli_json_path(str(plan), must_exist=True) == plan.resolve()
+    with pytest.raises(ValueError, match="path_traversal_rejected"):
+        _resolve_cli_json_path("../secret.json")
+    with pytest.raises(ValueError, match="plan_path_must_end_with_json"):
+        _resolve_cli_json_path(str(tmp_path / "plan.txt"))
 
 
 def test_active_lease_refused() -> None:

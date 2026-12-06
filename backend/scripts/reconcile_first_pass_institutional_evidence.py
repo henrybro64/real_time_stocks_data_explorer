@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,37 @@ from app.services.tw_research.institutional_evidence_repair import (
     RepairPlanDocument,
     execute_institutional_repair,
 )
+
+
+def _is_under_root(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _resolve_cli_json_path(raw: str, *, must_exist: bool = False) -> Path:
+    """Resolve ``--plan`` / ``--plan-out`` paths; reject traversal outside cwd/temp.
+
+    Operator CLI only: paths must be ``.json`` under the process cwd or the
+    system temp directory (covers documented ``/tmp/...`` plans).
+    """
+    text = str(raw or "").strip()
+    if not text or "\x00" in text:
+        raise ValueError("invalid_plan_path")
+    candidate = Path(text).expanduser()
+    if any(part == ".." for part in candidate.parts):
+        raise ValueError("path_traversal_rejected")
+    resolved = candidate.resolve(strict=False)
+    if resolved.suffix.lower() != ".json":
+        raise ValueError("plan_path_must_end_with_json")
+    allowed_roots = (Path.cwd().resolve(), Path(tempfile.gettempdir()).resolve())
+    if not any(_is_under_root(resolved, root) for root in allowed_roots):
+        raise ValueError("plan_path_outside_allowed_roots")
+    if must_exist and not resolved.is_file():
+        raise FileNotFoundError(resolved)
+    return resolved
 
 
 def _parse_target(raw: str) -> InstitutionalRepairTarget:
@@ -125,8 +157,21 @@ def main(argv: list[str] | None = None) -> int:
 
     repo = tw_research_repository
     plan_doc = None
-    if args.plan:
-        plan_doc = RepairPlanDocument.from_dict(json.loads(Path(args.plan).read_text()))
+    plan_path: Path | None = None
+    plan_out_path: Path | None = None
+    try:
+        if args.plan:
+            plan_path = _resolve_cli_json_path(args.plan, must_exist=True)
+        if args.plan_out:
+            plan_out_path = _resolve_cli_json_path(args.plan_out, must_exist=False)
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        print(f"Refusing plan path: {exc}", file=sys.stderr)
+        return 2
+
+    if plan_path is not None:
+        plan_doc = RepairPlanDocument.from_dict(
+            json.loads(plan_path.read_text(encoding="utf-8"))
+        )
 
     def list_downstream(user_id: str, snapshot_id: str, digest: str) -> dict[str, Any]:
         return repo.list_first_pass_snapshot_dependents(
@@ -160,9 +205,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2, sort_keys=True, default=str))
         return 1
 
-    if args.plan_out and report.get("plan"):
-        Path(args.plan_out).write_text(
-            json.dumps(report["plan"], indent=2, sort_keys=True, default=str) + "\n"
+    if plan_out_path is not None and report.get("plan"):
+        plan_out_path.parent.mkdir(parents=True, exist_ok=True)
+        plan_out_path.write_text(
+            json.dumps(report["plan"], indent=2, sort_keys=True, default=str) + "\n",
+            encoding="utf-8",
         )
     print(json.dumps(report, indent=2, sort_keys=True, default=str))
     return 0
