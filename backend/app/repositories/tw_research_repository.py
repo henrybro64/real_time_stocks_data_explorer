@@ -4667,6 +4667,59 @@ class TwResearchRepository(SessionBoundRepository):
                 else str(row.updated_at),
             }
 
+    def update_first_pass_symbol_payload_for_repair(
+        self,
+        *,
+        job_id: str,
+        stock_id: str,
+        status: str,
+        payload: dict[str, Any],
+        expected_updated_at: str | None,
+    ) -> bool:
+        """Maintenance write for completed jobs: no active lease; optimistic concurrency.
+
+        Refuses when a live First-Pass lease is held, the job is terminal/deleting,
+        or ``updated_at`` no longer matches ``expected_updated_at``.
+        """
+        session_factory = self._session_factory()
+        with session_factory() as session:
+            now = datetime.now(timezone.utc)
+            job = session.execute(
+                select(TwResearchFirstPassJob)
+                .where(TwResearchFirstPassJob.job_id == job_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if job is None:
+                return False
+            if job.deletion_state or job.status in {"failed", "cancelled"}:
+                return False
+            lease_until = _as_utc(job.reserve_expires_at)
+            if lease_until is not None and lease_until > now:
+                return False
+            existing = session.execute(
+                select(TwResearchFirstPassSymbolResult).where(
+                    TwResearchFirstPassSymbolResult.job_id == job_id,
+                    TwResearchFirstPassSymbolResult.stock_id == stock_id,
+                )
+            ).scalars().first()
+            if existing is None:
+                return False
+            current_updated = (
+                existing.updated_at.isoformat()
+                if hasattr(existing.updated_at, "isoformat")
+                else str(existing.updated_at)
+            )
+            if expected_updated_at is not None and str(current_updated) != str(
+                expected_updated_at
+            ):
+                return False
+            existing.status = status
+            existing.payload_json = payload
+            existing.updated_at = now
+            job.updated_at = now
+            session.commit()
+            return True
+
     def upsert_first_pass_symbol(
         self,
         *,

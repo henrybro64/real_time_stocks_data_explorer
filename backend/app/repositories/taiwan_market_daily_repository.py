@@ -114,6 +114,26 @@ class TaiwanInstitutionalDailyRepository(
         "total_net_shares",
     )
 
+    def get_day(
+        self,
+        *,
+        market: str,
+        symbol: str,
+        trade_date: date,
+    ) -> TaiwanInstitutionalDaily | None:
+        """Read one verified store row (shares). Used by First-Pass reconciliation."""
+        from sqlalchemy import select
+
+        session_factory = self._session_factory()
+        with session_factory() as session:
+            return session.execute(
+                select(TaiwanInstitutionalDaily).where(
+                    TaiwanInstitutionalDaily.market == market,
+                    TaiwanInstitutionalDaily.symbol == symbol,
+                    TaiwanInstitutionalDaily.date == trade_date,
+                )
+            ).scalars().first()
+
     def upsert_records(
         self,
         *,
