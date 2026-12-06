@@ -22,6 +22,7 @@ from app.repositories.tw_research_first_pass_dependents import (
     normalize_downstream_dependents,
 )
 from app.services.key_stats_service import _parse_tpex_pe_payload
+from app.services.tw_research.first_pass import field_reason_is_retryable
 from app.services.tw_research.first_pass_durable import first_pass_snapshot_id
 from app.services.tw_research.institutional_evidence_repair import (
     InstitutionalRepairError,
@@ -302,6 +303,9 @@ def _pe_values_match(
     status = str(frozen_pe.get("status") or "")
     if evidence_pe_blank:
         if status != "unavailable":
+            return False
+        reason = frozen_pe.get("reason")
+        if field_reason_is_retryable(str(reason) if reason is not None else None):
             return False
         value = frozen_pe.get("value")
         if value not in (None, {}):

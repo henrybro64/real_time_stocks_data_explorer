@@ -858,3 +858,66 @@ def test_downstream_changed_inside_transaction_refused(tmp_path: Path) -> None:
             apply=True,
         )
     assert state["job"]["active_snapshot_id"] == "fps_txn"
+
+
+def test_pe_values_match_blank_requires_non_retryable_reason() -> None:
+    from app.services.tw_research.valuation_evidence_repair import _pe_values_match
+
+    blank_ok = {
+        "status": "unavailable",
+        "reason": "TPEx official daily P/E did not report a usable P/E value (peStatus=missing).",
+        "value": None,
+    }
+    assert (
+        _pe_values_match(frozen_pe=blank_ok, evidence_pe=None, evidence_pe_blank=True) is True
+    )
+    retryable = {
+        "status": "unavailable",
+        "reason": "transient_timeout:TimeoutError",
+        "value": None,
+    }
+    assert (
+        _pe_values_match(frozen_pe=retryable, evidence_pe=None, evidence_pe_blank=True) is False
+    )
+
+
+def test_cli_job_not_completed_prints_json_and_exits_1(monkeypatch, capsys) -> None:
+    from scripts import reconcile_first_pass_valuation_evidence as cli
+
+    class _StubRepo:
+        def get_first_pass_job(self, job_id: str):
+            return {
+                "job_id": job_id,
+                "status": "running",
+                "active_snapshot_id": "fps_x",
+                "user_id": "u1",
+                "stock_ids": ["TW:3081"],
+            }
+
+        def get_first_pass_snapshot(self, *args, **kwargs):
+            raise AssertionError("should not load snapshot before job gate")
+
+        def get_first_pass_symbol(self, *args, **kwargs):
+            raise AssertionError("should not load symbol before job gate")
+
+        def list_first_pass_snapshot_dependents(self, *args, **kwargs):
+            raise AssertionError("should not list downstream before job gate")
+
+        def apply_first_pass_institutional_repair(self, *args, **kwargs):
+            raise AssertionError("should not apply")
+
+    monkeypatch.setattr(cli, "tw_research_repository", _StubRepo())
+    sha = "a" * 64
+    code = cli.main(
+        [
+            "--job-id",
+            "fpj_running",
+            "--evidence",
+            f"./missing.json@{sha}@2026-11-18",
+            "--target",
+            f"TW:3081@2026-11-18@{sha}",
+        ]
+    )
+    assert code == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error"]["code"] == "job_not_completed"

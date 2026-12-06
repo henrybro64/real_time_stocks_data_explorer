@@ -27,9 +27,9 @@ from pathlib import Path
 from typing import Any
 
 from app.repositories.tw_research_repository import tw_research_repository
+from app.services.tw_research.institutional_evidence_repair import InstitutionalRepairError
 from app.services.tw_research.valuation_evidence_repair import (
     ValuationEvidenceRef,
-    ValuationRepairError,
     ValuationRepairPlanDocument,
     ValuationRepairTarget,
     execute_valuation_repair,
@@ -220,7 +220,9 @@ def main(argv: list[str] | None = None) -> int:
             apply=bool(args.apply),
             acknowledge_supersession=bool(args.acknowledge_supersession),
         )
-    except ValuationRepairError as exc:
+    except InstitutionalRepairError as exc:
+        # ValuationRepairError is a subclass; also catch job_not_found /
+        # job_not_completed / active_lease raised by assert_job_safe_for_repair.
         report = dict(exc.report or {"error": {"code": exc.code, "detail": exc.detail}})
         print(json.dumps(report, indent=2, sort_keys=True, default=str))
         return 1

@@ -51,10 +51,15 @@ they reveal a concrete defect or are explicitly required by #362 acceptance.
    targets, job ≠ `completed`, or fresh `list_downstream` ≠ `plan.downstream`.
    Downstream is always re-listed at apply time and again inside the repo
    transaction via `expected_downstream`.
-5. **Patch surface:** only `official_pb` and `official_dividend_yield` with current
-   enrichment shapes. Preserve P/E, source dates, original capture timestamps,
-   symbol status, and unrelated fields. Recompute per-record completeness with
-   existing semantics. PE-based coverage summary must stay unchanged.
+5. **Patch surface:** only `official_pb` and `official_dividend_yield` with the
+   **exact current enrichment field shape** (`status` / `source` / `source_as_of` /
+   `captured_at` / `value`). Preserve P/E, source dates, original capture
+   timestamps, symbol status, and unrelated fields. Recompute per-record
+   completeness with existing semantics. PE-based coverage summary must stay
+   unchanged. The repair is visible on the record via the
+   `valuationEvidenceRepairs` audit list (repairId, evidenceSha256, evidenceDate,
+   before/after PB+yield, preservedOfficialPe); repaired PB/yield fields themselves
+   are not stamped with `repairedFrom` / `repairedAt` / `evidenceSha256` markers.
 6. **Atomic apply** reuses `apply_first_pass_institutional_repair` (job lock, active
    snapshot CAS, symbol `updated_at` CAS, in-txn downstream check, replacement
    snapshot + supersession note). Institutional lot drift masking is **not**
