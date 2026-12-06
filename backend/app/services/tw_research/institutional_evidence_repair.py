@@ -519,6 +519,66 @@ def build_repaired_snapshot_records(
     ]
 
 
+def group_changed_targets_by_stock(
+    changed_targets: Sequence[BoundTargetPlan],
+) -> list[tuple[str, list[BoundTargetPlan]]]:
+    """Preserve first-seen stock order; accumulate multiple dates per stock."""
+    grouped: dict[str, list[BoundTargetPlan]] = {}
+    order: list[str] = []
+    for bound in changed_targets:
+        stock_id = str(bound.stock_id)
+        if stock_id not in grouped:
+            grouped[stock_id] = []
+            order.append(stock_id)
+        grouped[stock_id].append(bound)
+    return [(stock_id, grouped[stock_id]) for stock_id in order]
+
+
+def build_symbol_updates_for_changed_targets(
+    *,
+    job_id: str,
+    changed_targets: Sequence[BoundTargetPlan],
+    get_symbol_row: Callable[[str, str], dict[str, Any] | None],
+    repair_id: str,
+    repaired_at: str,
+) -> list[dict[str, Any]]:
+    """One CAS update per stock: load once, apply all changed session patches.
+
+    Unchanged sessions are not passed in ``changed_targets`` and therefore are
+    neither rewritten nor audited. Multiple dates for the same stock share a
+    single ``expected_updated_at`` from the plan binding.
+    """
+    updates: list[dict[str, Any]] = []
+    for stock_id, bounds in group_changed_targets_by_stock(changed_targets):
+        row = get_symbol_row(job_id, stock_id)
+        if row is None:
+            raise InstitutionalRepairError("symbol_result_missing", detail=stock_id)
+        expected_updated_at = bounds[0].symbol_updated_at
+        for bound in bounds[1:]:
+            if str(bound.symbol_updated_at) != str(expected_updated_at):
+                raise InstitutionalRepairError(
+                    "symbol_updated_at_inconsistent",
+                    detail=stock_id,
+                )
+        payload: dict[str, Any] = dict(row.get("payload") or {})
+        for bound in bounds:
+            payload = patch_record_institutional_sessions(
+                payload,
+                bound=bound,
+                repair_id=repair_id,
+                repaired_at=repaired_at,
+            )
+        updates.append(
+            {
+                "stock_id": stock_id,
+                "status": str(row.get("status") or "ok"),
+                "payload": payload,
+                "expected_updated_at": expected_updated_at,
+            }
+        )
+    return updates
+
+
 def build_finalize_shaped_snapshot_payload(
     *,
     job: Mapping[str, Any],
@@ -861,25 +921,13 @@ def execute_institutional_repair(
                 report["message"] = "digest_unchanged_no_writes"
                 return report
 
-            symbol_updates = []
-            for bound in changed_targets:
-                row = get_symbol_row(job_id, bound.stock_id)
-                if row is None:
-                    raise InstitutionalRepairError("symbol_result_missing", detail=bound.stock_id)
-                patched_payload = patch_record_institutional_sessions(
-                    row.get("payload") or {},
-                    bound=bound,
-                    repair_id=plan.repair_id,
-                    repaired_at=stamp,
-                )
-                symbol_updates.append(
-                    {
-                        "stock_id": bound.stock_id,
-                        "status": str(row.get("status") or "ok"),
-                        "payload": patched_payload,
-                        "expected_updated_at": bound.symbol_updated_at,
-                    }
-                )
+            symbol_updates = build_symbol_updates_for_changed_targets(
+                job_id=job_id,
+                changed_targets=changed_targets,
+                get_symbol_row=get_symbol_row,
+                repair_id=plan.repair_id,
+                repaired_at=stamp,
+            )
 
             new_snapshot_id = first_pass_snapshot_id(
                 user_id=str(job["user_id"]), content_digest=new_digest

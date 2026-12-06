@@ -407,3 +407,210 @@ def test_atomic_repair_second_symbol_updated_at_conflict_rolls_back_first() -> N
         ).scalars().all()
         assert len(snapshot_count) == 1
         assert snapshot_count[0].snapshot_id == seeded["snap_id"]
+
+
+def test_two_date_same_stock_repair_succeeds_and_matches_snapshot() -> None:
+    """One stock / two changed dates: single CAS update; symbol payload == snapshot record."""
+    from app.services.taiwan_market_data import net_shares_to_lots
+    from app.services.tw_research.institutional_evidence import StoreInstitutionalShares
+    from app.services.tw_research.institutional_evidence_repair import (
+        InstitutionalRepairTarget,
+        RepairPlanDocument,
+        execute_institutional_repair,
+    )
+
+    assert SessionLocal is not None
+    user_id = f"u-2date-{uuid4().hex[:8]}"
+    job_id = f"fpj-2date-{uuid4().hex[:8]}"
+    snap_id = f"fps-2date-{uuid4().hex[:8]}"
+    stock_id = "TW:1303"
+    date_a = "2026-12-03"
+    date_b = "2026-11-17"
+    _ensure_user(user_id)
+    now = datetime.now(timezone.utc)
+    record = {
+        "stockId": stock_id,
+        "market": "TWSE",
+        "exchange": "TWSE",
+        "symbol": "1303",
+        "fields": {
+            "institutional_5d": {
+                "status": "ok",
+                "captured_at": "2026-12-03T00:00:00+00:00",
+                "value": [
+                    {
+                        "date": date_a,
+                        "foreignNetLots": 1.0,
+                        "trustNetLots": 1.0,
+                        "dealerNetLots": 2.0,
+                        "totalNetLots": 2.0,
+                    },
+                    {
+                        "date": date_b,
+                        "foreignNetLots": 1.0,
+                        "trustNetLots": 3.0,
+                        "dealerNetLots": 2.0,
+                        "totalNetLots": 4.0,
+                    },
+                ],
+            }
+        },
+    }
+    import hashlib
+    import json
+
+    digest = hashlib.sha256(
+        json.dumps([record], sort_keys=True, separators=(",", ":"), default=str).encode()
+    ).hexdigest()
+    with SessionLocal() as session:
+        session.add(
+            TwResearchFirstPassSnapshot(
+                snapshot_id=snap_id,
+                user_id=user_id,
+                universe_version="uv1",
+                first_pass_version="first-pass-v1",
+                content_digest=digest,
+                payload_json={
+                    "records": [record],
+                    "notes": [
+                        "Immutable first-pass dataset for analyst review.",
+                        "Not a Notion report list.",
+                    ],
+                    "budgetStopped": False,
+                    "releasedUnstarted": [],
+                    "durationMs": 0,
+                    "leaseLost": False,
+                },
+                stock_ids_json=[stock_id],
+                created_at=now,
+            )
+        )
+        session.add(
+            TwResearchFirstPassJob(
+                job_id=job_id,
+                user_id=user_id,
+                universe_version="uv1",
+                universe_digest="b" * 64,
+                membership_version=1,
+                first_pass_version="first-pass-v1",
+                stock_ids_json=[stock_id],
+                selector_json={},
+                status="completed",
+                quality_status="complete_attempted",
+                cursor=1,
+                reserve_cursor=1,
+                reserve_expires_at=None,
+                lease_generation=1,
+                active_snapshot_id=snap_id,
+                notes_json=[],
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        session.add(
+            TwResearchFirstPassSymbolResult(
+                job_id=job_id,
+                stock_id=stock_id,
+                status="ok",
+                payload_json=record,
+                lease_generation=1,
+                updated_at=now,
+            )
+        )
+        session.commit()
+
+    store = {
+        ("TWSE", "1303", date_a): StoreInstitutionalShares(
+            date=date_a,
+            symbol="1303",
+            foreign_net_shares=1000,
+            investment_trust_net_shares=733900,
+            dealer_net_shares=2000,
+            total_net_shares=8649117,
+        ),
+        ("TWSE", "1303", date_b): StoreInstitutionalShares(
+            date=date_b,
+            symbol="1303",
+            foreign_net_shares=1000,
+            investment_trust_net_shares=107402,
+            dealer_net_shares=2000,
+            total_net_shares=-91338,
+        ),
+    }
+
+    def load_store_day(market: str, symbol: str, trade_date: str):
+        return store.get((market, symbol, trade_date))
+
+    def list_downstream(user_id_arg: str, snapshot_id: str, content_digest: str):
+        return tw_research_repository.list_first_pass_snapshot_dependents(
+            user_id=user_id_arg,
+            snapshot_id=snapshot_id,
+            content_digest=content_digest,
+        )
+
+    dry = execute_institutional_repair(
+        job_id=job_id,
+        targets=[
+            InstitutionalRepairTarget(stock_id=stock_id, date=date_a, market="TWSE"),
+            InstitutionalRepairTarget(stock_id=stock_id, date=date_b, market="TWSE"),
+        ],
+        get_job=lambda jid: tw_research_repository.get_first_pass_job(jid),
+        get_snapshot=lambda sid, uid: tw_research_repository.get_first_pass_snapshot(
+            sid, user_id=uid
+        ),
+        get_symbol_row=lambda jid, sid: tw_research_repository.get_first_pass_symbol(
+            jid, sid
+        ),
+        load_store_day=load_store_day,
+        list_downstream=list_downstream,
+        apply=False,
+    )
+    plan = RepairPlanDocument.from_dict(dry["plan"])
+    assert len(plan.targets) == 2
+
+    applied = execute_institutional_repair(
+        job_id=job_id,
+        plan=plan,
+        expected_snapshot_id=snap_id,
+        get_job=lambda jid: tw_research_repository.get_first_pass_job(jid),
+        get_snapshot=lambda sid, uid: tw_research_repository.get_first_pass_snapshot(
+            sid, user_id=uid
+        ),
+        get_symbol_row=lambda jid, sid: tw_research_repository.get_first_pass_symbol(
+            jid, sid
+        ),
+        load_store_day=load_store_day,
+        list_downstream=list_downstream,
+        apply_atomic=tw_research_repository.apply_first_pass_institutional_repair,
+        apply=True,
+        repaired_at="2026-12-04T01:00:00+00:00",
+    )
+    assert applied["applied"] is True
+    new_snap_id = applied["snapshotId"]
+    assert new_snap_id != snap_id
+
+    symbol_row = tw_research_repository.get_first_pass_symbol(job_id, stock_id)
+    snap = tw_research_repository.get_first_pass_snapshot(new_snap_id, user_id=user_id)
+    assert symbol_row is not None and snap is not None
+    symbol_payload = symbol_row["payload"]
+    snap_record = snap["payload"]["records"][0]
+    assert symbol_payload["institutionalEvidenceRepairs"] == snap_record[
+        "institutionalEvidenceRepairs"
+    ]
+    assert len(symbol_payload["institutionalEvidenceRepairs"]) == 2
+    assert {item["date"] for item in symbol_payload["institutionalEvidenceRepairs"]} == {
+        date_a,
+        date_b,
+    }
+    by_date = {
+        item["date"]: item
+        for item in symbol_payload["fields"]["institutional_5d"]["value"]
+    }
+    assert by_date[date_a]["trustNetLots"] == net_shares_to_lots(733900, symbol="1303")
+    assert by_date[date_b]["totalNetLots"] == net_shares_to_lots(-91338, symbol="1303")
+    snap_by_date = {
+        item["date"]: item
+        for item in snap_record["fields"]["institutional_5d"]["value"]
+    }
+    assert snap_by_date[date_a] == by_date[date_a]
+    assert snap_by_date[date_b] == by_date[date_b]
