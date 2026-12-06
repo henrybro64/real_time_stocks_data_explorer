@@ -17,6 +17,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Callable, Mapping, Sequence
 
+from app.repositories.tw_research_first_pass_dependents import (
+    normalize_downstream_dependents,
+)
 from app.services.tw_research.constants import FIRST_PASS_VERSION
 from app.services.tw_research.first_pass_durable import first_pass_snapshot_id
 from app.services.tw_research.institutional_evidence import (
@@ -158,7 +161,9 @@ def plan_document_sha256(plan_payload: Mapping[str, Any]) -> str:
 
 
 def _downstream_equal(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
-    return _stable_json(dict(left or {})) == _stable_json(dict(right or {}))
+    return _stable_json(normalize_downstream_dependents(left)) == _stable_json(
+        normalize_downstream_dependents(right)
+    )
 
 
 def _symbol_from_stock_id(stock_id: str) -> str:

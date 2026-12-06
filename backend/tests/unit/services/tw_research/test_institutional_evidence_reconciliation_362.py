@@ -655,6 +655,136 @@ def test_apply_refuses_downstream_changed_when_candidate_added_after_dry_run() -
     assert exc.value.report["downstream"]["candidateSets"][0]["candidateSetId"] == "cs_after_dry"
 
 
+def test_apply_allows_reordered_downstream_but_refuses_real_addition() -> None:
+    state = _seven_case_state()
+    digest = state["snapshot"]["content_digest"]
+    base_downstream = {
+        "candidateSets": [
+            {
+                "candidateSetId": "cs_b",
+                "version": 1,
+                "firstPassSnapshotId": "fps_old",
+                "firstPassDigest": digest,
+            },
+            {
+                "candidateSetId": "cs_a",
+                "version": 2,
+                "firstPassSnapshotId": "fps_old",
+                "firstPassDigest": digest,
+            },
+        ],
+        "researchRuns": [
+            {
+                "researchRunId": "rr_2",
+                "firstPassSnapshotId": "fps_old",
+                "phase": "phase1_first_pass",
+                "status": "running",
+            },
+            {
+                "researchRunId": "rr_1",
+                "firstPassSnapshotId": "fps_old",
+                "phase": "phase1_first_pass",
+                "status": "running",
+            },
+        ],
+        "exportManifests": [
+            {"snapshotId": "exp_b", "contentDigest": "d2", "qualityStatus": "ok"},
+            {"snapshotId": "exp_a", "contentDigest": "d1", "qualityStatus": "ok"},
+        ],
+    }
+    live_downstream = {
+        "candidateSets": list(reversed(base_downstream["candidateSets"])),
+        "researchRuns": list(reversed(base_downstream["researchRuns"])),
+        "exportManifests": list(reversed(base_downstream["exportManifests"])),
+    }
+
+    def list_downstream(*_args):
+        return {
+            "candidateSets": list(live_downstream["candidateSets"]),
+            "researchRuns": list(live_downstream["researchRuns"]),
+            "exportManifests": list(live_downstream["exportManifests"]),
+        }
+
+    dry = execute_institutional_repair(
+        job_id="fpj_test",
+        targets=[InstitutionalRepairTarget(stock_id="TW:1303", date="2026-12-03", market="TWSE")],
+        get_job=lambda job_id: dict(state["job"]),
+        get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+        get_symbol_row=lambda job_id, stock_id: dict(state["symbols"][stock_id]),
+        load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+        list_downstream=lambda *_args: dict(base_downstream),
+        apply=False,
+    )
+    plan = RepairPlanDocument.from_dict(dry["plan"])
+    assert plan.downstream["candidateSets"][0]["candidateSetId"] == "cs_b"
+
+    wrote = {"n": 0}
+
+    def apply_atomic(**kwargs):
+        wrote["n"] += 1
+        state["job"]["active_snapshot_id"] = kwargs["new_snapshot_id"]
+        return {
+            "idempotent": False,
+            "snapshot_id": kwargs["new_snapshot_id"],
+            "content_digest": kwargs["new_content_digest"],
+            "job": dict(state["job"]),
+        }
+
+    applied = execute_institutional_repair(
+        job_id="fpj_test",
+        plan=plan,
+        expected_snapshot_id="fps_old",
+        get_job=lambda job_id: dict(state["job"]),
+        get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+        get_symbol_row=lambda job_id, stock_id: dict(state["symbols"][stock_id]),
+        load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+        list_downstream=list_downstream,
+        apply_atomic=apply_atomic,
+        apply=True,
+        acknowledge_supersession=True,
+        repaired_at="2026-12-04T01:00:00+00:00",
+    )
+    assert applied["applied"] is True
+    assert wrote["n"] == 1
+
+    # Rebuild a fresh plan against the pre-apply snapshot for the addition case.
+    state["job"]["active_snapshot_id"] = "fps_old"
+    dry2 = execute_institutional_repair(
+        job_id="fpj_test",
+        targets=[InstitutionalRepairTarget(stock_id="TW:1303", date="2026-12-03", market="TWSE")],
+        get_job=lambda job_id: dict(state["job"]),
+        get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+        get_symbol_row=lambda job_id, stock_id: dict(state["symbols"][stock_id]),
+        load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+        list_downstream=lambda *_args: dict(base_downstream),
+        apply=False,
+    )
+    plan2 = RepairPlanDocument.from_dict(dry2["plan"])
+    live_downstream["candidateSets"] = list(base_downstream["candidateSets"]) + [
+        {
+            "candidateSetId": "cs_new",
+            "version": 1,
+            "firstPassSnapshotId": "fps_old",
+            "firstPassDigest": digest,
+        }
+    ]
+    with pytest.raises(InstitutionalRepairError) as exc:
+        execute_institutional_repair(
+            job_id="fpj_test",
+            plan=plan2,
+            expected_snapshot_id="fps_old",
+            get_job=lambda job_id: dict(state["job"]),
+            get_snapshot=lambda sid, uid: dict(state["snapshot"]),
+            get_symbol_row=lambda job_id, stock_id: dict(state["symbols"][stock_id]),
+            load_store_day=lambda market, symbol, d: state["store"].get((market, symbol, d)),
+            list_downstream=list_downstream,
+            apply_atomic=lambda **kwargs: (_ for _ in ()).throw(AssertionError("no write")),
+            apply=True,
+            acknowledge_supersession=True,
+        )
+    assert exc.value.code == "downstream_changed"
+
+
 def test_apply_refuses_hand_cleared_plan_drift() -> None:
     state = _seven_case_state()
     # Unrelated field drift vs snapshot (not allowlisted institutional lots).

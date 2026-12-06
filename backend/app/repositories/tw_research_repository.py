@@ -34,6 +34,10 @@ from app.db.models import (
     TwResearchSymbolResult,
 )
 from app.repositories.session import SessionBoundRepository
+from app.repositories.tw_research_first_pass_dependents import (
+    list_first_pass_snapshot_dependents_in_session as _list_first_pass_snapshot_dependents_in_session,
+    normalize_downstream_dependents,
+)
 from app.services.tw_research.constants import (
     DEFAULT_MAX_IN_FLIGHT_SCAN_BATCHES,
     HISTORY_FLIGHT_LEASE_SECONDS,
@@ -4739,9 +4743,9 @@ class TwResearchRepository(SessionBoundRepository):
                     snapshot_id=str(job.active_snapshot_id or ""),
                     content_digest=active_digest,
                 )
-                if json.dumps(fresh_downstream, sort_keys=True, default=str) != json.dumps(
-                    expected_downstream, sort_keys=True, default=str
-                ):
+                if normalize_downstream_dependents(
+                    fresh_downstream
+                ) != normalize_downstream_dependents(expected_downstream):
                     raise ValueError(
                         "downstream_changed:"
                         + json.dumps(fresh_downstream, sort_keys=True, default=str)
@@ -5484,77 +5488,6 @@ def _resolve_first_pass_terminal_status(session: Session, job_id: str) -> str:
         return "deferred"
     return "completed"
 
-
-
-def _list_first_pass_snapshot_dependents_in_session(
-    session: Session,
-    *,
-    user_id: str,
-    snapshot_id: str,
-    content_digest: str,
-) -> dict[str, Any]:
-    """List snapshot dependents using an already-open session (apply-time check)."""
-    candidate_rows = session.execute(
-        select(TwResearchCandidateSet).where(
-            TwResearchCandidateSet.user_id == user_id,
-            or_(
-                TwResearchCandidateSet.first_pass_snapshot_id == snapshot_id,
-                TwResearchCandidateSet.first_pass_digest == content_digest,
-            ),
-        )
-    ).scalars().all()
-    run_rows = session.execute(
-        select(TwResearchResearchRun).where(
-            TwResearchResearchRun.user_id == user_id,
-            TwResearchResearchRun.first_pass_snapshot_id == snapshot_id,
-        )
-    ).scalars().all()
-    export_rows = session.execute(
-        select(TwResearchExportSnapshot).where(
-            TwResearchExportSnapshot.user_id == user_id
-        )
-    ).scalars().all()
-    export_hits: list[dict[str, Any]] = []
-    needle_id = str(snapshot_id)
-    needle_digest = str(content_digest)
-    for row in export_rows:
-        blob = json.dumps(
-            {
-                "manifest": row.manifest_json,
-                "contentDigest": row.content_digest,
-                "snapshotId": row.snapshot_id,
-            },
-            default=str,
-        )
-        if needle_id in blob or needle_digest in blob:
-            export_hits.append(
-                {
-                    "snapshotId": row.snapshot_id,
-                    "contentDigest": row.content_digest,
-                    "qualityStatus": row.quality_status,
-                }
-            )
-    return {
-        "candidateSets": [
-            {
-                "candidateSetId": row.candidate_set_id,
-                "version": int(row.version),
-                "firstPassSnapshotId": row.first_pass_snapshot_id,
-                "firstPassDigest": row.first_pass_digest,
-            }
-            for row in candidate_rows
-        ],
-        "researchRuns": [
-            {
-                "researchRunId": row.research_run_id,
-                "firstPassSnapshotId": row.first_pass_snapshot_id,
-                "phase": row.phase,
-                "status": row.status,
-            }
-            for row in run_rows
-        ],
-        "exportManifests": export_hits,
-    }
 
 
 def _first_pass_snapshot_to_dict(row: TwResearchFirstPassSnapshot) -> dict[str, Any]:
