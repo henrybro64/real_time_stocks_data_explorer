@@ -157,8 +157,36 @@ def plan_document_sha256(plan_payload: Mapping[str, Any]) -> str:
     return hashlib.sha256(_stable_json(payload).encode("utf-8")).hexdigest()
 
 
+def normalize_downstream_dependents(downstream: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Return a copy with dependent lists sorted for order-insensitive compare."""
+    payload = dict(downstream or {})
+    candidate_sets = [
+        dict(item) for item in (payload.get("candidateSets") or []) if isinstance(item, Mapping)
+    ]
+    research_runs = [
+        dict(item) for item in (payload.get("researchRuns") or []) if isinstance(item, Mapping)
+    ]
+    export_manifests = [
+        dict(item) for item in (payload.get("exportManifests") or []) if isinstance(item, Mapping)
+    ]
+    candidate_sets.sort(
+        key=lambda item: (str(item.get("candidateSetId") or ""), int(item.get("version") or 0))
+    )
+    research_runs.sort(key=lambda item: str(item.get("researchRunId") or ""))
+    export_manifests.sort(
+        key=lambda item: (str(item.get("snapshotId") or ""), str(item.get("contentDigest") or ""))
+    )
+    return {
+        "candidateSets": candidate_sets,
+        "researchRuns": research_runs,
+        "exportManifests": export_manifests,
+    }
+
+
 def _downstream_equal(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
-    return _stable_json(dict(left or {})) == _stable_json(dict(right or {}))
+    return _stable_json(normalize_downstream_dependents(left)) == _stable_json(
+        normalize_downstream_dependents(right)
+    )
 
 
 def _symbol_from_stock_id(stock_id: str) -> str:

@@ -3,13 +3,14 @@
 
 Dry-run writes a bound plan JSON. Apply requires that plan + expected snapshot id.
 
-Examples:
+Examples (prefer the backend pod; plan path must be cwd-relative or under
+tempfile.gettempdir() — on macOS that is not /tmp):
   python -m scripts.reconcile_first_pass_institutional_evidence \\
-    --job-id fpj_xxx --plan-out /tmp/plan.json \\
+    --job-id fpj_xxx --plan-out ./plan.json \\
     --target TW:1303@2026-12-03@TWSE
 
   python -m scripts.reconcile_first_pass_institutional_evidence \\
-    --job-id fpj_xxx --apply --plan /tmp/plan.json \\
+    --job-id fpj_xxx --apply --plan ./plan.json \\
     --expected-snapshot-id fps_xxx --acknowledge-supersession --i-understand
 """
 
@@ -48,7 +49,8 @@ def _resolve_cli_json_path(raw: str, *, must_exist: bool = False) -> Path:
     """Resolve ``--plan`` / ``--plan-out`` paths; reject traversal outside cwd/temp.
 
     Operator CLI only: paths must be ``.json`` under the process cwd or the
-    system temp directory (covers documented ``/tmp/...`` plans).
+    system temp directory (``tempfile.gettempdir()``; on macOS this is not
+    ``/tmp``). Prefer running from the backend pod.
     """
     text = str(raw or "").strip()
     if not text or "\x00" in text:

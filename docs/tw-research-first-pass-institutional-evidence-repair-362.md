@@ -65,11 +65,17 @@ valuation-path topic. Preserve genuine blank PE (esp. TW:3363) and valid zero yi
 
 ## Dry-run / apply (operator)
 
+Plan paths (`--plan` / `--plan-out`) must be **cwd-relative** or under the
+**system temp directory** (`tempfile.gettempdir()`). On macOS that is typically
+under `/var/folders/...`, **not** `/tmp`. Prefer running the CLI **from the
+backend pod** (pod cwd + pod temp) so paths resolve consistently with the
+production DB.
+
 ```bash
-# Dry-run (writes bound plan)
+# Recommended: exec into the backend pod, then dry-run (writes bound plan)
 python -m scripts.reconcile_first_pass_institutional_evidence \
   --job-id '<authoritative-fpj-id>' \
-  --plan-out /tmp/fp-institutional-plan.json \
+  --plan-out ./fp-institutional-plan.json \
   --target TW:1303@2026-12-03@TWSE \
   --target TW:2379@2026-12-03@TWSE \
   --target TW:3189@2026-11-17@TWSE \
@@ -81,7 +87,7 @@ python -m scripts.reconcile_first_pass_institutional_evidence \
 # Apply only after approval (not part of local stop / this review alone)
 python -m scripts.reconcile_first_pass_institutional_evidence \
   --job-id '<authoritative-fpj-id>' \
-  --apply --plan /tmp/fp-institutional-plan.json \
+  --apply --plan ./fp-institutional-plan.json \
   --expected-snapshot-id '<active-snapshot-id>' \
   --acknowledge-supersession \
   --i-understand

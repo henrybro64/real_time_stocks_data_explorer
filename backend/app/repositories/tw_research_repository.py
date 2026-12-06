@@ -4739,9 +4739,13 @@ class TwResearchRepository(SessionBoundRepository):
                     snapshot_id=str(job.active_snapshot_id or ""),
                     content_digest=active_digest,
                 )
-                if json.dumps(fresh_downstream, sort_keys=True, default=str) != json.dumps(
-                    expected_downstream, sort_keys=True, default=str
-                ):
+                from app.services.tw_research.institutional_evidence_repair import (
+                    normalize_downstream_dependents,
+                )
+
+                if normalize_downstream_dependents(
+                    fresh_downstream
+                ) != normalize_downstream_dependents(expected_downstream):
                     raise ValueError(
                         "downstream_changed:"
                         + json.dumps(fresh_downstream, sort_keys=True, default=str)
@@ -5495,19 +5499,26 @@ def _list_first_pass_snapshot_dependents_in_session(
 ) -> dict[str, Any]:
     """List snapshot dependents using an already-open session (apply-time check)."""
     candidate_rows = session.execute(
-        select(TwResearchCandidateSet).where(
+        select(TwResearchCandidateSet)
+        .where(
             TwResearchCandidateSet.user_id == user_id,
             or_(
                 TwResearchCandidateSet.first_pass_snapshot_id == snapshot_id,
                 TwResearchCandidateSet.first_pass_digest == content_digest,
             ),
         )
+        .order_by(
+            TwResearchCandidateSet.candidate_set_id,
+            TwResearchCandidateSet.version,
+        )
     ).scalars().all()
     run_rows = session.execute(
-        select(TwResearchResearchRun).where(
+        select(TwResearchResearchRun)
+        .where(
             TwResearchResearchRun.user_id == user_id,
             TwResearchResearchRun.first_pass_snapshot_id == snapshot_id,
         )
+        .order_by(TwResearchResearchRun.research_run_id)
     ).scalars().all()
     export_rows = session.execute(
         select(TwResearchExportSnapshot).where(
@@ -5534,6 +5545,9 @@ def _list_first_pass_snapshot_dependents_in_session(
                     "qualityStatus": row.quality_status,
                 }
             )
+    export_hits.sort(
+        key=lambda item: (str(item.get("snapshotId") or ""), str(item.get("contentDigest") or ""))
+    )
     return {
         "candidateSets": [
             {
