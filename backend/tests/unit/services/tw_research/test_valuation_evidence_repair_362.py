@@ -860,6 +860,19 @@ def test_downstream_changed_inside_transaction_refused(tmp_path: Path) -> None:
     assert state["job"]["active_snapshot_id"] == "fps_txn"
 
 
+# Exact frozen production TW:3363 official_pe (First-Pass capture).
+PRODUCTION_TW3363_OFFICIAL_PE = {
+    "field": "official_pe",
+    "value": None,
+    "reason": "TPEx official daily P/E did not report a usable P/E value.",
+    "source": "key_stats_service",
+    "status": "unavailable",
+    "captured_at": "2026-11-18T14:20:01.168774+00:00",
+    "source_as_of": "2026-11-18",
+    "freshness_class": "quote_or_eod_day",
+}
+
+
 def test_pe_values_match_blank_requires_authoritative_tpex_reason() -> None:
     from app.services.tw_research.valuation_evidence_repair import _pe_values_match
 
@@ -886,6 +899,15 @@ def test_pe_values_match_blank_requires_authoritative_tpex_reason() -> None:
         )
         is True
     )
+    # Exact production TW:3363 source/reason pair.
+    assert (
+        _pe_values_match(
+            frozen_pe=PRODUCTION_TW3363_OFFICIAL_PE,
+            evidence_pe=None,
+            evidence_pe_blank=True,
+        )
+        is True
+    )
     rejected_reasons = (
         "official_pe_symbol_not_in_snapshot",
         "official_pe_no_recent_snapshot",
@@ -905,6 +927,36 @@ def test_pe_values_match_blank_requires_authoritative_tpex_reason() -> None:
         assert (
             _pe_values_match(frozen_pe=frozen, evidence_pe=None, evidence_pe_blank=True) is False
         ), reason
+    # key_stats_service is not a broad wildcard — only the exact production reason.
+    assert (
+        _pe_values_match(
+            frozen_pe={
+                "status": "unavailable",
+                "source": "key_stats_service",
+                "reason": "official_pe_symbol_not_in_snapshot",
+                "value": None,
+            },
+            evidence_pe=None,
+            evidence_pe_blank=True,
+        )
+        is False
+    )
+    assert (
+        _pe_values_match(
+            frozen_pe={
+                "status": "unavailable",
+                "source": "key_stats_service",
+                "reason": (
+                    "TPEx official daily P/E did not report a usable P/E value "
+                    "(peStatus=missing)."
+                ),
+                "value": None,
+            },
+            evidence_pe=None,
+            evidence_pe_blank=True,
+        )
+        is False
+    )
     # Wrong board source even with blank wording.
     assert (
         _pe_values_match(
@@ -921,6 +973,77 @@ def test_pe_values_match_blank_requires_authoritative_tpex_reason() -> None:
             evidence_pe_blank=True,
         )
         is False
+    )
+
+
+def test_production_tw3363_blank_pe_dry_run_and_apply_preserve_pe(
+    tmp_path: Path,
+) -> None:
+    path, sha = _write_evidence(
+        tmp_path, cases=[ACCEPTANCE[1]], date="2026-11-18", yyyymmdd="20261118"
+    )
+    record = _gap_record("TW:3363", as_of="2026-11-18", pe=None, blank=True)
+    record["fields"]["official_pe"] = copy.deepcopy(PRODUCTION_TW3363_OFFICIAL_PE)
+    record["completeness"] = recompute_completeness_from_payload(record)
+    pe_before = copy.deepcopy(record["fields"]["official_pe"])
+    digest = hashlib.sha256(
+        json.dumps([record], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    state, get_job, get_snap, get_sym, list_down, apply_atomic = _memory_job(
+        job_id="fpj_3363",
+        snap_id="fps_3363",
+        records=[record],
+        digest=digest,
+        updated_at="2026-11-18T14:20:01.168774+00:00",
+    )
+    targets = [
+        ValuationRepairTarget(
+            stock_id="TW:3363", evidence_date="2026-11-18", evidence_sha256=sha
+        )
+    ]
+    evidence_refs = [
+        ValuationEvidenceRef(path=str(path), sha256=sha, evidence_date="2026-11-18")
+    ]
+    dry = execute_valuation_repair(
+        job_id="fpj_3363",
+        targets=targets,
+        evidence_refs=evidence_refs,
+        get_job=get_job,
+        get_snapshot=get_snap,
+        get_symbol_row=get_sym,
+        list_downstream=list_down,
+        resolve_evidence_path=lambda p: Path(p),
+        apply=False,
+    )
+    assert dry["actionable"] == 1
+    assert dry["skipped"] == []
+    plan = ValuationRepairPlanDocument.from_dict(dry["plan"])
+    assert plan.targets[0].evidence_pe_blank is True
+    assert plan.targets[0].after_pb["value"]["pbRatio"] == pytest.approx(6.28)
+    assert plan.targets[0].after_yield["value"]["dividendYieldPercent"] == pytest.approx(0.0)
+    assert plan.targets[0].pe_before == pe_before
+
+    applied = execute_valuation_repair(
+        job_id="fpj_3363",
+        plan=plan,
+        expected_snapshot_id="fps_3363",
+        get_job=get_job,
+        get_snapshot=get_snap,
+        get_symbol_row=get_sym,
+        list_downstream=list_down,
+        resolve_evidence_path=lambda p: Path(p),
+        apply_atomic=apply_atomic,
+        apply=True,
+    )
+    assert applied["applied"] is True
+    assert len(state["applies"]) == 1
+    repaired = state["symbols"]["TW:3363"]["payload"]
+    snap_record = state["snap"]["payload"]["records"][0]
+    assert repaired == snap_record
+    assert repaired["fields"]["official_pe"] == pe_before
+    assert repaired["fields"][PB_FIELD]["value"]["pbRatio"] == pytest.approx(6.28)
+    assert repaired["fields"][YIELD_FIELD]["value"]["dividendYieldPercent"] == pytest.approx(
+        0.0
     )
 
 

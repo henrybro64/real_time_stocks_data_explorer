@@ -49,6 +49,17 @@ _AUTHORITATIVE_TPEX_BLANK_PE_REASONS = frozenset(
         "peStatus=missing",
     }
 )
+# Exact (source, reason) pairs allowed in addition to current TPEx PE source +
+# reasons above. key_stats_service is accepted only for this frozen production
+# TW:3363 wording — never as a broad blank-P/E wildcard.
+_AUTHORITATIVE_BLANK_PE_SOURCE_REASON_PAIRS = frozenset(
+    {
+        (
+            "key_stats_service",
+            "TPEx official daily P/E did not report a usable P/E value.",
+        ),
+    }
+)
 
 LoadEvidence = Callable[[str], Mapping[str, Any]]
 
@@ -319,6 +330,16 @@ def _is_authoritative_tpex_blank_pe_reason(reason: object) -> bool:
     )
 
 
+def _is_authoritative_blank_pe_field(frozen_pe: Mapping[str, Any]) -> bool:
+    source = str(frozen_pe.get("source") or "").strip()
+    reason = str(frozen_pe.get("reason") or "").strip()
+    if (source, reason) in _AUTHORITATIVE_BLANK_PE_SOURCE_REASON_PAIRS:
+        return True
+    if source != PE_SOURCE_TPEX:
+        return False
+    return _is_authoritative_tpex_blank_pe_reason(reason)
+
+
 def _pe_values_match(
     *,
     frozen_pe: Mapping[str, Any] | None,
@@ -331,10 +352,7 @@ def _pe_values_match(
     if evidence_pe_blank:
         if status != "unavailable":
             return False
-        source = str(frozen_pe.get("source") or "").strip()
-        if source != PE_SOURCE_TPEX:
-            return False
-        if not _is_authoritative_tpex_blank_pe_reason(frozen_pe.get("reason")):
+        if not _is_authoritative_blank_pe_field(frozen_pe):
             return False
         value = frozen_pe.get("value")
         if value not in (None, {}):

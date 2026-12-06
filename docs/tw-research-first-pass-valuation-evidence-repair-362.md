@@ -43,12 +43,16 @@ they reveal a concrete defect or are explicitly required by #362 acceptance.
    catalog `market=TW` alone is not enough, and TPEx is never inferred from the
    evidence file. Evidence publication date must equal frozen
    `official_pe.source_as_of`. Evidence P/E must match the frozen P/E, including
-   authoritative blank only for supported TPEx blank-cell reasons
-   (`TPEx official daily P/E … (peStatus=missing).` / historical `peStatus=missing`
-   with TPEx PE source) — not `official_pe_symbol_not_in_snapshot`,
-   `official_pe_no_recent_snapshot`, malformed/provider failures, or missing /
-   unknown reasons. Wrong board/date/hash, missing evidence P/B or yield, or
-   targets already populated **outside** an exact prior valuation repair are refused.
+   authoritative blank only for supported TPEx blank-cell shapes: current
+   `TPEx official daily P/E` + `… (peStatus=missing).`, historical short
+   `peStatus=missing` with that TPEx PE source, and the exact frozen production
+   TW:3363 pair (`source=key_stats_service`,
+   `reason=TPEx official daily P/E did not report a usable P/E value.`).
+   Do **not** broadly accept `key_stats_service` or other unavailable reasons —
+   refuse `official_pe_symbol_not_in_snapshot`, `official_pe_no_recent_snapshot`,
+   malformed/provider failures, and missing/unknown reasons. Wrong board/date/hash,
+   missing evidence P/B or yield, or targets already populated **outside** an exact
+   prior valuation repair are refused.
 3. **Dry-run** writes a bound plan JSON (`planSha256`, snapshot id/digest, per-target
    before/after field objects, dispositions `needs_repair` |
    `exact_prior_repair`, whole-universe unrelated drift, downstream dependents).
