@@ -28,8 +28,10 @@ Confirmed share→lot expectations (helpers / fixtures only — not application 
 | 5274 | 2026-12-03 | 26.928 | -0.84 |
 | 8046 | 2026-11-17 | -2484.012 | -780.065 |
 
-P/B + dividend-yield gaps (TW:3081 / 3363 / 4979 / 6274) remain a **separate**
-valuation-path topic. Preserve genuine blank PE (esp. TW:3363) and valid zero yield.
+P/B + dividend-yield gaps (TW:3081 / 3363 / 4979 / 6274) are covered by the
+**separate** valuation repair path — see
+`docs/tw-research-first-pass-valuation-evidence-repair-362.md`. Preserve genuine
+blank PE (esp. TW:3363) and valid zero yield.
 
 ## Repair model
 
