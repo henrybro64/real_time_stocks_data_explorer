@@ -865,9 +865,6 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
     )
 
     prior_fields = dict(previous_fields or {})
-    from app.services.tw_research.institutional_evidence import strip_force_refetch_marker
-
-    force_refetch_fields = strip_force_refetch_marker(prior_fields)
 
     # Reuse enrichment step helpers via a temporary EnrichmentResult.
     scratch = EnrichmentResult(stock_id=stock.id, qualified=True)
@@ -932,16 +929,12 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
         for field_name, source, freshness_class, action in steps:
             reused = None
             prior_raw = prior_fields.get(field_name)
-            # Narrow escape hatch: forceRefetchFields skips ok-reuse for listed
-            # keys only (institutional repair / reclaim). Default reuse unchanged.
-            if field_name not in force_refetch_fields and isinstance(prior_raw, Mapping):
+            if isinstance(prior_raw, Mapping):
                 reused = _provenance_from_mapping(field_name, prior_raw)
             if reused is not None:
                 scratch.fields[field_name] = reused
                 # Valuation helper may also set official_pb / yield siblings.
                 for sibling in ("official_pb", "official_dividend_yield", "ttm_eps"):
-                    if sibling in force_refetch_fields:
-                        continue
                     sibling_raw = prior_fields.get(sibling)
                     if sibling in scratch.fields:
                         continue

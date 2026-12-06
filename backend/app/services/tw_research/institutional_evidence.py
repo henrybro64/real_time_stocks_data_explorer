@@ -8,7 +8,7 @@ compare and patch session points without inventing market data.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, MutableMapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from app.services.taiwan_market_data import net_shares_to_lots
 from app.services.tw_research.enrichment import _institutional_point
@@ -183,23 +183,6 @@ def guard_unexpected_old_lots(
     return problems
 
 
-def parse_force_refetch_fields(raw: object) -> set[str]:
-    if not isinstance(raw, (list, tuple, set)):
-        return set()
-    return {str(item).strip() for item in raw if str(item).strip()}
-
-
-def strip_force_refetch_marker(
-    prior_fields: MutableMapping[str, Any] | Mapping[str, Any],
-) -> set[str]:
-    """Extract collector-only force-refetch marker without treating it as provenance."""
-    if not isinstance(prior_fields, MutableMapping):
-        raw = prior_fields.get("_forceRefetchFields") if isinstance(prior_fields, Mapping) else None
-        return parse_force_refetch_fields(raw)
-    raw = prior_fields.pop("_forceRefetchFields", None)
-    return parse_force_refetch_fields(raw)
-
-
 def diffs_as_dicts(diffs: Iterable[InstitutionalSessionDiff]) -> list[dict[str, Any]]:
     return [
         {
@@ -214,3 +197,40 @@ def diffs_as_dicts(diffs: Iterable[InstitutionalSessionDiff]) -> list[dict[str, 
         }
         for item in diffs
     ]
+
+
+def normalize_taiwan_board(value: object) -> str | None:
+    """Normalize TWSE/TPEx board labels; return None when ambiguous/unknown."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    upper = text.upper()
+    if upper == "TWSE":
+        return "TWSE"
+    if upper == "TPEX":
+        return "TPEx"
+    return None
+
+
+def resolve_market_from_payload(
+    payload: Mapping[str, Any], *, fallback: str | None = None
+) -> str:
+    """Prefer exchange when catalog market is ``TW``; normalize case-insensitively."""
+    if fallback:
+        normalized = normalize_taiwan_board(fallback)
+        if normalized is None:
+            raise ValueError(f"invalid_market:{fallback}")
+        return normalized
+    market = payload.get("market")
+    exchange = payload.get("exchange")
+    market_norm = normalize_taiwan_board(market)
+    exchange_norm = normalize_taiwan_board(exchange)
+    if str(market or "").strip().upper() == "TW":
+        if exchange_norm is not None:
+            return exchange_norm
+        raise ValueError("market_required:ambiguous_TW_market")
+    if market_norm is not None:
+        return market_norm
+    if exchange_norm is not None:
+        return exchange_norm
+    raise ValueError("market_required")

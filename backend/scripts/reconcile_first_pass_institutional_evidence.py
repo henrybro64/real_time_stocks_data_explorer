@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Dry-run (default) / apply First-Pass institutional_5d repairs from store (#362).
 
+Dry-run writes a bound plan JSON. Apply requires that plan + expected snapshot id.
+
 Examples:
   python -m scripts.reconcile_first_pass_institutional_evidence \\
-    --job-id fpj_xxx --target TW:1303@2026-12-03 --target TW:2379@2026-12-03
+    --job-id fpj_xxx --plan-out /tmp/plan.json \\
+    --target TW:1303@2026-12-03@TWSE
 
-  # Apply only after reviewing dry-run diffs (requires --apply AND --i-understand):
   python -m scripts.reconcile_first_pass_institutional_evidence \\
-    --job-id fpj_xxx --target TW:1303@2026-12-03 --apply --i-understand
-
-Does not enable CronJobs, reopen research runs, or call upstream APIs.
+    --job-id fpj_xxx --apply --plan /tmp/plan.json \\
+    --expected-snapshot-id fps_xxx --acknowledge-supersession --i-understand
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import argparse
 import json
 import sys
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from app.repositories.taiwan_market_daily_repository import (
@@ -26,13 +28,14 @@ from app.repositories.taiwan_market_daily_repository import (
 from app.repositories.tw_research_repository import tw_research_repository
 from app.services.tw_research.institutional_evidence import StoreInstitutionalShares
 from app.services.tw_research.institutional_evidence_repair import (
+    InstitutionalRepairError,
     InstitutionalRepairTarget,
+    RepairPlanDocument,
     execute_institutional_repair,
 )
 
 
 def _parse_target(raw: str) -> InstitutionalRepairTarget:
-    # TW:1303@2026-12-03 or TW:1303@2026-12-03@TWSE
     parts = raw.strip().split("@")
     if len(parts) not in {2, 3}:
         raise argparse.ArgumentTypeError(
@@ -40,7 +43,10 @@ def _parse_target(raw: str) -> InstitutionalRepairTarget:
         )
     stock_id, trade_date = parts[0], parts[1]
     market = parts[2] if len(parts) == 3 else None
-    date.fromisoformat(trade_date)  # validate
+    try:
+        date.fromisoformat(trade_date)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid date in {raw!r}") from exc
     return InstitutionalRepairTarget(
         stock_id=stock_id.strip().upper(),
         date=trade_date,
@@ -79,14 +85,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--target",
         action="append",
-        required=True,
         type=_parse_target,
-        help="STOCK_ID@YYYY-MM-DD[@TWSE|TPEx]; repeatable",
+        default=[],
+        help="STOCK_ID@YYYY-MM-DD[@TWSE|TPEx]; repeatable (dry-run)",
     )
+    parser.add_argument("--plan-out", help="Write dry-run plan JSON to this path")
+    parser.add_argument("--plan", help="Bound plan JSON from a prior dry-run (required with --apply)")
+    parser.add_argument("--expected-snapshot-id", help="Required with --apply")
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="Write repairs + supersede snapshot (default: dry-run)",
+        help="Apply bound plan (default: dry-run)",
+    )
+    parser.add_argument(
+        "--acknowledge-supersession",
+        action="store_true",
+        help="Required when candidate sets / runs / exports still reference the old snapshot",
     )
     parser.add_argument(
         "--i-understand",
@@ -95,33 +109,61 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if args.apply and not args.i_understand:
-        print("Refusing --apply without --i-understand", file=sys.stderr)
+    if args.apply:
+        if not args.i_understand:
+            print("Refusing --apply without --i-understand", file=sys.stderr)
+            return 2
+        if not args.plan:
+            print("Refusing --apply without --plan", file=sys.stderr)
+            return 2
+        if not args.expected_snapshot_id:
+            print("Refusing --apply without --expected-snapshot-id", file=sys.stderr)
+            return 2
+    elif not args.target:
+        print("Dry-run requires at least one --target", file=sys.stderr)
         return 2
 
     repo = tw_research_repository
+    plan_doc = None
+    if args.plan:
+        plan_doc = RepairPlanDocument.from_dict(json.loads(Path(args.plan).read_text()))
 
-    def get_job(job_id: str) -> dict[str, Any] | None:
-        return repo.get_first_pass_job(job_id)
+    def list_downstream(user_id: str, snapshot_id: str, digest: str) -> dict[str, Any]:
+        return repo.list_first_pass_snapshot_dependents(
+            user_id=user_id,
+            snapshot_id=snapshot_id,
+            content_digest=digest,
+        )
 
-    def get_symbol_row(job_id: str, stock_id: str) -> dict[str, Any] | None:
-        return repo.get_first_pass_symbol(job_id, stock_id)
+    report: dict[str, Any]
+    try:
+        report = execute_institutional_repair(
+            job_id=args.job_id,
+            targets=list(args.target) if not args.apply else None,
+            plan=plan_doc,
+            expected_snapshot_id=args.expected_snapshot_id,
+            get_job=lambda job_id: repo.get_first_pass_job(job_id),
+            get_snapshot=lambda snapshot_id, user_id: repo.get_first_pass_snapshot(
+                snapshot_id, user_id=user_id
+            ),
+            get_symbol_row=lambda job_id, stock_id: repo.get_first_pass_symbol(
+                job_id, stock_id
+            ),
+            load_store_day=_load_store_day,
+            list_downstream=list_downstream,
+            apply_atomic=repo.apply_first_pass_institutional_repair,
+            apply=bool(args.apply),
+            acknowledge_supersession=bool(args.acknowledge_supersession),
+        )
+    except InstitutionalRepairError as exc:
+        report = dict(exc.report or {"error": {"code": exc.code, "detail": exc.detail}})
+        print(json.dumps(report, indent=2, sort_keys=True, default=str))
+        return 1
 
-    def update_symbol_payload(**kwargs: Any) -> bool:
-        return repo.update_first_pass_symbol_payload_for_repair(**kwargs)
-
-    report = execute_institutional_repair(
-        job_id=args.job_id,
-        targets=list(args.target),
-        get_job=get_job,
-        get_symbol_row=get_symbol_row,
-        load_store_day=_load_store_day,
-        update_symbol_payload=update_symbol_payload,
-        list_snapshot_payloads=repo.list_first_pass_snapshot_payloads,
-        save_snapshot=repo.save_first_pass_snapshot,
-        set_job_snapshot=repo.set_first_pass_job_snapshot,
-        apply=bool(args.apply),
-    )
+    if args.plan_out and report.get("plan"):
+        Path(args.plan_out).write_text(
+            json.dumps(report["plan"], indent=2, sort_keys=True, default=str) + "\n"
+        )
     print(json.dumps(report, indent=2, sort_keys=True, default=str))
     return 0
 

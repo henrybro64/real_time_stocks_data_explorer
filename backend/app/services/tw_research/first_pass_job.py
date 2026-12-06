@@ -154,16 +154,10 @@ def _symbol_status(record: FirstPassSymbolRecord) -> str:
 def _merge_preserved_ok_fields(
     previous_fields: dict[str, Any] | None,
     current_fields: dict[str, Any],
-    *,
-    force_refetch_fields: set[str] | frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """Preserve already-valid evidence across retries; never fabricate values."""
     merged = dict(current_fields)
-    force = set(force_refetch_fields or ())
     for key, prior in dict(previous_fields or {}).items():
-        if key in force:
-            # Explicit reclaim: do not re-freeze the prior ok value over a refetch.
-            continue
         if not isinstance(prior, dict):
             continue
         if str(prior.get("status") or "") != "ok":
@@ -203,11 +197,6 @@ def _apply_revalidation_audit(
         if prior.get("revalidationOutcome") is not None:
             payload["revalidationOutcome"] = prior.get("revalidationOutcome")
     payload.pop("revalidatePartial", None)
-    # One-shot institutional (or other) force-refetch marker.
-    if prior.get("forceRefetchFields") is not None:
-        payload["forceRefetchFieldsConsumedAt"] = datetime.now(UTC).isoformat()
-        payload["forceRefetchFieldsConsumed"] = list(prior.get("forceRefetchFields") or [])
-    payload.pop("forceRefetchFields", None)
 
 
 def _apply_failed_retry_metadata(
@@ -276,15 +265,9 @@ def _enrich_symbol_payload(
     """Attach durable retry metadata without fabricating financial fields."""
     payload = record.as_dict()
     prior = dict(previous_payload or {})
-    from app.services.tw_research.institutional_evidence_repair import (
-        force_refetch_fields_from_payload,
-    )
-
-    force_refetch = force_refetch_fields_from_payload(prior)
     payload["fields"] = _merge_preserved_ok_fields(
         prior.get("fields") if isinstance(prior.get("fields"), dict) else None,
         dict(payload.get("fields") or {}),
-        force_refetch_fields=force_refetch,
     )
     transient = dominant_transient_field_error(payload["fields"])
     if status == "failed" and not payload.get("error"):
@@ -701,9 +684,6 @@ class FirstPassJobService:
                 relative_basis = payload.get("relativePriceBasis")
                 if isinstance(relative_basis, dict):
                     prior["relativePriceBasis"] = relative_basis
-                force_refetch = payload.get("forceRefetchFields")
-                if isinstance(force_refetch, list) and force_refetch:
-                    prior["_forceRefetchFields"] = list(force_refetch)
                 previous_fields_by_stock[stock_id] = prior
         clock = monotonic_clock or time.monotonic
 
