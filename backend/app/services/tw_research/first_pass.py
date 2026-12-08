@@ -72,10 +72,11 @@ ThemeKeysLoader = Callable[[str], list[str]]
 
 COLLECTOR_DEADLINE_EXCEEDED_REASON = "collector_deadline_exceeded"
 _PRICE_BASIS_SOURCE = "tw_research.price_basis"
-# Soft per-symbol wall-clock limit for the slow ownership (TDCC) step (#360).
-# Hierarchy: symbol (45s) < batch budget (60s) < curl (150s) < k8s Job (180s)
-# < lease (300s). A Python soft deadline cannot interrupt blocked I/O; keep the
-# ownership loop cooperative so one stock cannot exhaust the CronJob tick.
+# Soft per-symbol wall-clock limit shared by First-Pass providers (#360).
+# Budget-aware start: do not begin symbol N>1 when
+# elapsed + symbol_deadline > time_budget (always allow the first symbol).
+# Soft deadline cannot interrupt blocked I/O, so one in-flight symbol may still
+# overrun; hard backstops remain curl 150s < Job 180s < lease 300s.
 DEFAULT_SYMBOL_DEADLINE_SECONDS = 45.0
 
 # Permanent / non-retryable field reason markers (substring match, lowercased).
@@ -287,7 +288,7 @@ def bounded_provider_diagnostics(
     return diagnostics
 
 
-def provider_exception_reason(exc: BaseException) -> str:
+def provider_exception_reason(exc: BaseException) -> str:  # NOSONAR(S3776) pre-existing classifier branches
     """Classify a provider exception into a durable, machine-readable reason."""
     if isinstance(exc, CollectorDeadlineExceeded):
         return COLLECTOR_DEADLINE_EXCEEDED_REASON
@@ -613,8 +614,11 @@ def collect_first_pass_batch(  # NOSONAR(S3776, S107) loader fan-in API; body ex
     Previously successful fields may be reused to avoid repeating expensive fetches.
 
     When ``time_budget_seconds`` is set, stop **before** starting a symbol once
-    elapsed time reaches the budget; unstarted ids are returned in
-    ``released_unstarted`` (attempts unchanged).
+    the batch cannot finish another full soft deadline inside the budget:
+    ``elapsed + symbol_deadline_seconds > time_budget_seconds`` (always allow
+    the first symbol). When ``symbol_deadline_seconds`` is ``None``, keep the
+    legacy check ``elapsed >= time_budget_seconds``. Unstarted ids are returned
+    in ``released_unstarted`` (attempts unchanged).
 
     When ``lease_renew`` is set, call it after each finished symbol. If it returns
     False the batch stops with ``lease_lost`` and that symbol is **not** handed to
@@ -625,9 +629,10 @@ def collect_first_pass_batch(  # NOSONAR(S3776, S107) loader fan-in API; body ex
     reports True the remaining ids are released without persisting the
     in-flight symbol.
 
-    ``symbol_deadline_seconds`` is a soft per-symbol limit applied to the slow
-    ownership step: once elapsed, that field becomes unavailable with
-    ``collector_deadline_exceeded`` while peer fields are unaffected.
+    ``symbol_deadline_seconds`` is a soft per-symbol limit shared by provider
+    steps: once elapsed, skipped fields become unavailable with
+    ``collector_deadline_exceeded`` while peer fields already collected are
+    unaffected. Soft deadline cannot interrupt blocked I/O.
 
     ``on_symbol_collected`` runs only after a successful lease renew/check for
     crash-safe incremental persistence (#360). Return False to stop the batch
@@ -652,9 +657,17 @@ def collect_first_pass_batch(  # NOSONAR(S3776, S107) loader fan-in API; body ex
             lease_lost = True
             released_unstarted = list(deduped[index:])
             break
-        if time_budget_seconds is not None:
+        if time_budget_seconds is not None and index > 0:
             elapsed = clock() - started_at
-            if elapsed >= float(time_budget_seconds):
+            budget = float(time_budget_seconds)
+            if symbol_deadline_seconds is not None:
+                # Ceiling: refuse a new symbol that cannot finish its soft
+                # deadline inside the remaining batch budget (#360 amendment).
+                if elapsed + float(symbol_deadline_seconds) > budget:
+                    budget_stopped = True
+                    released_unstarted = list(deduped[index:])
+                    break
+            elif elapsed >= budget:
                 budget_stopped = True
                 released_unstarted = list(deduped[index:])
                 break
@@ -745,7 +758,7 @@ def collect_first_pass_for_universe(
     )
 
 
-def _attach_monthly_revenue_field(
+def _attach_monthly_revenue_field(  # NOSONAR(S3776) pre-existing revenue field branches
     scratch: EnrichmentResult,
     *,
     stock_id: str,
@@ -1015,6 +1028,18 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
                 freshness_class=freshness_class,
                 reason=reason,
             )
+    # When PE is unavailable with a retryable reason (e.g. deadline skip) and
+    # siblings were neither produced nor reused, mirror that reason instead of
+    # claiming an official blank (#360 2026-12-08 amendment). Valuation that ran
+    # without PB/yield keeps the existing not_present wording below.
+    pe_field = scratch.fields.get("official_pe")
+    pe_retryable_reason = (
+        str(pe_field.reason)
+        if pe_field is not None
+        and pe_field.status == "unavailable"
+        and field_reason_is_retryable(pe_field.reason)
+        else None
+    )
     if "official_pb" not in scratch.fields:
         scratch.fields["official_pb"] = ProvenanceField(
             field="official_pb",
@@ -1022,7 +1047,7 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
             source="key_stats_service",
             captured_at=captured_at,
             freshness_class="quote_or_eod_day",
-            reason="official_pb_not_present_in_valuation_snapshot",
+            reason=pe_retryable_reason or "official_pb_not_present_in_valuation_snapshot",
         )
     if "official_dividend_yield" not in scratch.fields:
         scratch.fields["official_dividend_yield"] = ProvenanceField(
@@ -1031,7 +1056,19 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
             source="key_stats_service",
             captured_at=captured_at,
             freshness_class="quote_or_eod_day",
-            reason="official_yield_not_present_in_valuation_snapshot",
+            reason=(
+                pe_retryable_reason
+                or "official_yield_not_present_in_valuation_snapshot"
+            ),
+        )
+    if pe_retryable_reason is not None and "ttm_eps" not in scratch.fields:
+        scratch.fields["ttm_eps"] = ProvenanceField(
+            field="ttm_eps",
+            status="unavailable",
+            source="key_stats_service",
+            captured_at=captured_at,
+            freshness_class="earnings_quarterly",
+            reason=pe_retryable_reason,
         )
 
     if "peg" not in scratch.fields:

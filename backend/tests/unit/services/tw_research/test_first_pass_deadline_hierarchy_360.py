@@ -19,6 +19,7 @@ from app.services.tw_research.first_pass import (
     COLLECTOR_DEADLINE_EXCEEDED_REASON,
     DEFAULT_SYMBOL_DEADLINE_SECONDS,
     collect_first_pass_batch,
+    field_reason_is_retryable,
 )
 from tests.support import stock_record
 from tests.unit.services.tw_research.test_first_pass_budget_circuit_348_349 import (
@@ -434,3 +435,278 @@ def test_worst_case_single_symbol_all_providers_slow_on_fake_clock() -> None:
     fields = result.records[0].fields
     # At least one later field is deadline-skipped or still present after caps.
     assert fields["institutional_5d"].status in {"ok", "partial", "unavailable"}
+
+
+def test_budget_aware_start_skips_when_deadline_cannot_fit() -> None:
+    """budget 60 / deadline 45, symbol 1 ends at t=20 → symbol 2 not started."""
+    clock = {"now": 0.0}
+    started_ids: list[str] = []
+
+    def mono() -> float:
+        return clock["now"]
+
+    def stock_loader(stock_id: str):
+        started_ids.append(stock_id)
+        clock["now"] += 20.0
+        return _stock_loader(stock_id)
+
+    result = collect_first_pass_batch(
+        ["TW:2330", "TW:2317", "TW:2454"],
+        stock_loader=stock_loader,
+        candles_loader=lambda _s: _candles(),
+        institutional_loader=lambda *_a, **_k: _good_inst(),
+        margin_loader=lambda *_a, **_k: _good_margin(),
+        ownership_loader=lambda *_a, **_k: _good_own(),
+        key_stats_loader=_key_stats,
+        symbol_deadline_seconds=45.0,
+        time_budget_seconds=60.0,
+        monotonic_clock=mono,
+    )
+    assert started_ids == ["TW:2330"]
+    assert result.budget_stopped is True
+    assert result.released_unstarted == ["TW:2317", "TW:2454"]
+    assert result.collected_count == 1
+
+
+def test_budget_aware_start_always_allows_first_symbol() -> None:
+    """First symbol starts even when deadline already exceeds the batch budget."""
+    clock = {"now": 0.0}
+    started_ids: list[str] = []
+
+    def mono() -> float:
+        return clock["now"]
+
+    def stock_loader(stock_id: str):
+        started_ids.append(stock_id)
+        return _stock_loader(stock_id)
+
+    result = collect_first_pass_batch(
+        ["TW:2330", "TW:2317"],
+        stock_loader=stock_loader,
+        candles_loader=lambda _s: _candles(),
+        institutional_loader=lambda *_a, **_k: _good_inst(),
+        margin_loader=lambda *_a, **_k: _good_margin(),
+        ownership_loader=lambda *_a, **_k: _good_own(),
+        key_stats_loader=_key_stats,
+        symbol_deadline_seconds=45.0,
+        time_budget_seconds=30.0,
+        monotonic_clock=mono,
+    )
+    assert started_ids == ["TW:2330"]
+    assert result.budget_stopped is True
+    assert result.released_unstarted == ["TW:2317"]
+
+
+def test_budget_none_deadline_keeps_legacy_elapsed_check() -> None:
+    """symbol_deadline_seconds=None → stop only when elapsed >= budget."""
+    clock = {"now": 0.0}
+    started_ids: list[str] = []
+
+    def mono() -> float:
+        return clock["now"]
+
+    def stock_loader(stock_id: str):
+        started_ids.append(stock_id)
+        clock["now"] += 25.0
+        return _stock_loader(stock_id)
+
+    result = collect_first_pass_batch(
+        ["TW:2330", "TW:2317", "TW:2454"],
+        stock_loader=stock_loader,
+        candles_loader=lambda _s: _candles(),
+        institutional_loader=lambda *_a, **_k: _good_inst(),
+        margin_loader=lambda *_a, **_k: _good_margin(),
+        ownership_loader=lambda *_a, **_k: _good_own(),
+        key_stats_loader=_key_stats,
+        symbol_deadline_seconds=None,
+        time_budget_seconds=60.0,
+        monotonic_clock=mono,
+    )
+    # t=0 start #1 → 25; t=25 start #2 → 50; t=50 start #3 → 75; stop after #3?
+    # After #1 at 25: 25 < 60 → start #2; after #2 at 50: 50 < 60 → start #3;
+    # after #3 no more. Legacy check never fires mid-list here.
+    assert started_ids == ["TW:2330", "TW:2317", "TW:2454"]
+    assert result.budget_stopped is False
+    assert result.released_unstarted == []
+
+
+def test_deadline_skipped_valuation_siblings_share_retryable_reason() -> None:
+    """Deadline-skipped PE → PB / yield / TTM EPS carry collector_deadline_exceeded."""
+    clock = {"now": 0.0}
+
+    def mono() -> float:
+        return clock["now"]
+
+    def consume(*_a, **_k):
+        clock["now"] += 23.0
+        return _good_inst()
+
+    def slow_margin(*_a, **_k):
+        clock["now"] += 23.0
+        return _good_margin()
+
+    def key_stats_must_not_run(_sid: str):
+        raise AssertionError("valuation must be skipped after deadline")
+
+    result = collect_first_pass_batch(
+        ["TW:2049"],
+        stock_loader=_stock_loader,
+        candles_loader=lambda _s: _candles(),
+        institutional_loader=consume,
+        margin_loader=slow_margin,
+        ownership_loader=lambda *_a, **_k: _good_own(),
+        key_stats_loader=key_stats_must_not_run,
+        symbol_deadline_seconds=45.0,
+        monotonic_clock=mono,
+        time_budget_seconds=90.0,
+    )
+    fields = result.records[0].fields
+    assert fields["official_pe"].reason == COLLECTOR_DEADLINE_EXCEEDED_REASON
+    assert fields["official_pb"].reason == COLLECTOR_DEADLINE_EXCEEDED_REASON
+    assert fields["official_dividend_yield"].reason == COLLECTOR_DEADLINE_EXCEEDED_REASON
+    assert fields["ttm_eps"].reason == COLLECTOR_DEADLINE_EXCEEDED_REASON
+
+
+def test_valuation_ran_without_pb_keeps_not_present_wording() -> None:
+    """Valuation step ran but snapshot lacked PB → keep official blank reason."""
+
+    def key_stats(_sid: str):
+        return {
+            "peRatio": 18.5,
+            "peRatioType": "official_daily",
+            "peRatioSource": "TWSE official daily P/E",
+            "valuationAsOf": "2024-06-27",
+            "epsTtm": 1.2,
+            # No pbRatio / dividendYieldPercent → not_present wording.
+        }
+
+    result = collect_first_pass_batch(
+        ["TW:2330"],
+        stock_loader=_stock_loader,
+        candles_loader=lambda _s: _candles(),
+        institutional_loader=lambda *_a, **_k: _good_inst(),
+        margin_loader=lambda *_a, **_k: _good_margin(),
+        ownership_loader=lambda *_a, **_k: _good_own(),
+        key_stats_loader=key_stats,
+        symbol_deadline_seconds=45.0,
+        time_budget_seconds=90.0,
+    )
+    fields = result.records[0].fields
+    assert fields["official_pe"].status == "ok"
+    assert fields["official_pb"].reason == "official_pb_not_present_in_valuation_snapshot"
+    assert (
+        fields["official_dividend_yield"].reason
+        == "official_yield_not_present_in_valuation_snapshot"
+    )
+
+
+def test_nonretryable_blank_pe_keeps_not_present_siblings_without_mirroring_ttm() -> None:
+    """Authoritative blank PE must not mirror onto PB/yield/TTM via sibling fill."""
+    blank_pe = (
+        "TPEx official daily P/E did not report a usable P/E value (peStatus=missing)."
+    )
+    assert field_reason_is_retryable(blank_pe) is False
+
+    def key_stats(_sid: str):
+        return {
+            "peRatio": None,
+            "peRatioType": None,
+            "peRatioSource": "TPEx official daily P/E",
+            "valuationAsOf": "2024-06-27",
+            "valuationWarning": blank_pe,
+            # No pbRatio / dividendYieldPercent / epsTtm.
+        }
+
+    result = collect_first_pass_batch(
+        ["TW:3363"],
+        stock_loader=_stock_loader,
+        candles_loader=lambda _s: _candles(),
+        institutional_loader=lambda *_a, **_k: _good_inst(),
+        margin_loader=lambda *_a, **_k: _good_margin(),
+        ownership_loader=lambda *_a, **_k: _good_own(),
+        key_stats_loader=key_stats,
+        symbol_deadline_seconds=45.0,
+        time_budget_seconds=90.0,
+    )
+    fields = result.records[0].fields
+    assert fields["official_pe"].status == "unavailable"
+    assert fields["official_pe"].reason == blank_pe
+    assert fields["official_pb"].reason == "official_pb_not_present_in_valuation_snapshot"
+    assert (
+        fields["official_dividend_yield"].reason
+        == "official_yield_not_present_in_valuation_snapshot"
+    )
+    # Sibling-mirroring only invents ttm_eps for retryable PE reasons.
+    assert fields["ttm_eps"].reason != blank_pe
+
+
+def test_successful_retry_overwrites_deadline_sibling_reasons() -> None:
+    """A later successful valuation replaces deadline sibling reasons."""
+    prior = {
+        "official_pe": {
+            "field": "official_pe",
+            "status": "unavailable",
+            "source": "key_stats_service",
+            "captured_at": "2024-06-27T00:00:00Z",
+            "freshness_class": "quote_or_eod_day",
+            "reason": COLLECTOR_DEADLINE_EXCEEDED_REASON,
+        },
+        "official_pb": {
+            "field": "official_pb",
+            "status": "unavailable",
+            "source": "key_stats_service",
+            "captured_at": "2024-06-27T00:00:00Z",
+            "freshness_class": "quote_or_eod_day",
+            "reason": COLLECTOR_DEADLINE_EXCEEDED_REASON,
+        },
+        "official_dividend_yield": {
+            "field": "official_dividend_yield",
+            "status": "unavailable",
+            "source": "key_stats_service",
+            "captured_at": "2024-06-27T00:00:00Z",
+            "freshness_class": "quote_or_eod_day",
+            "reason": COLLECTOR_DEADLINE_EXCEEDED_REASON,
+        },
+        "ttm_eps": {
+            "field": "ttm_eps",
+            "status": "unavailable",
+            "source": "key_stats_service",
+            "captured_at": "2024-06-27T00:00:00Z",
+            "freshness_class": "earnings_quarterly",
+            "reason": COLLECTOR_DEADLINE_EXCEEDED_REASON,
+        },
+    }
+
+    def key_stats(_sid: str):
+        return {
+            "peRatio": 18.5,
+            "peRatioType": "official_daily",
+            "peRatioSource": "TWSE official daily P/E",
+            "valuationAsOf": "2024-06-27",
+            "pbRatio": 2.1,
+            "pbRatioType": "official_daily",
+            "pbRatioSource": "TWSE official daily P/E",
+            "dividendYieldPercent": 3.2,
+            "dividendYieldType": "official_daily",
+            "dividendYieldSource": "TWSE official daily P/E",
+            "epsTtm": 1.2,
+        }
+
+    result = collect_first_pass_batch(
+        ["TW:2049"],
+        stock_loader=_stock_loader,
+        candles_loader=lambda _s: _candles(),
+        institutional_loader=lambda *_a, **_k: _good_inst(),
+        margin_loader=lambda *_a, **_k: _good_margin(),
+        ownership_loader=lambda *_a, **_k: _good_own(),
+        key_stats_loader=key_stats,
+        previous_fields_by_stock={"TW:2049": prior},
+        symbol_deadline_seconds=45.0,
+        time_budget_seconds=90.0,
+    )
+    fields = result.records[0].fields
+    # Prior unavailable fields are not reused; fresh valuation overwrites.
+    assert fields["official_pe"].status == "ok"
+    assert fields["official_pb"].status == "ok"
+    assert fields["official_dividend_yield"].status == "ok"
+    assert fields["ttm_eps"].status == "ok"

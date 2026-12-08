@@ -234,24 +234,41 @@ def test_drain_runs_bounded_batches_and_reconciles(monkeypatch) -> None:
         assert user_id == "owner"
         if calls["n"] < 2:
             return {
-                "job": {"status": "running", "job_id": job_id},
+                "job": {
+                    "status": "running",
+                    "job_id": job_id,
+                    "cursor": 1,
+                    "reserve_cursor": 1,
+                    "lease_generation": 3,
+                },
                 "batchIds": ["TW:2330"],
                 "processed": 1,
                 "leaseHeld": False,
                 "alreadyComplete": False,
                 "waitingForRetry": False,
+                "budgetStopped": False,
+                "releasedUnstarted": 0,
+                "durationMs": 1200,
+                "batchCounts": {"ok": 1, "partial": 0, "failed": 0},
             }
         return {
             "job": {
                 "status": "completed",
                 "job_id": job_id,
                 "active_snapshot_id": "fps_1",
+                "cursor": 2,
+                "reserve_cursor": 2,
+                "lease_generation": 4,
             },
             "batchIds": ["TW:2317"],
             "processed": 1,
             "leaseHeld": False,
             "alreadyComplete": False,
             "waitingForRetry": False,
+            "budgetStopped": False,
+            "releasedUnstarted": 0,
+            "durationMs": 900,
+            "batchCounts": {"ok": 1, "partial": 0, "failed": 0},
         }
 
     monkeypatch.setattr(
@@ -286,6 +303,18 @@ def test_drain_runs_bounded_batches_and_reconciles(monkeypatch) -> None:
     assert payload["notionWrites"] is False
     assert payload["phase2AutoStart"] is False
     assert payload["stopsAtAnalystGate"] is True
+    assert isinstance(payload["batches"], list)
+    assert len(payload["batches"]) == 2
+    first_batch = payload["batches"][0]
+    assert first_batch["batchIds"] == ["TW:2330"]
+    assert first_batch["batchCounts"] == {"ok": 1, "partial": 0, "failed": 0}
+    assert first_batch["cursorAfter"] == 1
+    assert first_batch["reserveCursorAfter"] == 1
+    assert first_batch["leaseGeneration"] == 3
+    assert first_batch["budgetStopped"] is False
+    assert first_batch["releasedUnstarted"] == 0
+    assert first_batch["jobSnapshot"] == "post_complete"
+    assert payload["batches"][1]["jobSnapshot"] == "post_complete"
 
 
 def test_drain_stops_on_lease_held(monkeypatch) -> None:
@@ -316,6 +345,9 @@ def test_drain_stops_on_lease_held(monkeypatch) -> None:
     assert result.outcome == "lease_held"
     assert result.lease_held is True
     assert result.batches_run == 0
+    payload = result.as_dict()
+    assert len(payload["batches"]) == 1
+    assert payload["batches"][0]["jobSnapshot"] == "claim"
 
 
 def test_drain_stops_mid_tick_when_paused(monkeypatch) -> None:
@@ -410,3 +442,60 @@ def test_deferred_batch_exposes_progress_and_tick_outcome(monkeypatch) -> None:
     payload = run.as_dict()
     assert payload["firstPassDrain"]["lastOutcome"] == result.outcome
     assert payload["firstPassProgress"]["nextRetryAt"] == progress["nextRetryAt"]
+
+
+def test_drain_batches_include_budget_stopped_and_cursor(monkeypatch) -> None:
+    """Budget-stopped batch exposes releasedUnstarted and cursorAfter (#360)."""
+    _enable_drain_for_owner(monkeypatch)
+    research_run_store.begin_phase1("owner", trading_day="2024-06-27")
+    research_run_store.attach_first_pass_job("owner", first_pass_job_id="fpj_budget")
+
+    def fake_run_batch(job_id, *, user_id, batch_size=10, **_kwargs):
+        return {
+            "job": {
+                "status": "deferred",
+                "job_id": job_id,
+                "cursor": 1,
+                "reserve_cursor": 1,
+                "lease_generation": 7,
+            },
+            "batchIds": ["TW:2330", "TW:2317", "TW:2454"],
+            "processed": 1,
+            "leaseHeld": False,
+            "alreadyComplete": False,
+            "waitingForRetry": True,
+            "budgetStopped": True,
+            "releasedUnstarted": 2,
+            "durationMs": 20_500,
+            "batchCounts": {"ok": 1, "partial": 0, "failed": 0},
+        }
+
+    monkeypatch.setattr(
+        "app.services.tw_research.first_pass_drain.first_pass_job_service.run_batch",
+        fake_run_batch,
+    )
+    monkeypatch.setattr(
+        research_run_store,
+        "_load_first_pass_job",
+        lambda _user, _job: {
+            "status": "deferred",
+            "job_id": "fpj_budget",
+        },
+    )
+
+    result = drain_authorized_first_pass(
+        user_id="owner",
+        enabled=True,
+        max_batches=2,
+        batch_size=10,
+    )
+    payload = result.as_dict()
+    assert len(payload["batches"]) == 1
+    batch = payload["batches"][0]
+    assert batch["budgetStopped"] is True
+    assert batch["releasedUnstarted"] == 2
+    assert batch["cursorAfter"] == 1
+    assert batch["reserveCursorAfter"] == 1
+    assert batch["leaseGeneration"] == 7
+    assert batch["batchIds"] == ["TW:2330", "TW:2317", "TW:2454"]
+    assert batch["jobSnapshot"] == "post_complete"

@@ -207,7 +207,8 @@ def test_budget_stops_after_three_symbols_and_releases_rest(monkeypatch) -> None
     clock = _FakeClock()
     stock_ids = [f"TW:{1000 + i}" for i in range(8)]
     collectors = _base_collectors(clock=clock)
-    # stock_loader advances 40s per symbol; budget 90 → finish 3, release 5.
+    # stock_loader advances 40s/symbol; default deadline 45 + budget 90 →
+    # after #1 at t=40 (40+45≤90) start #2; after #2 at t=80 (80+45>90) stop.
     service = FirstPassJobService(repository=repo)
     job = service.create_job(
         user_id="user-budget",
@@ -223,14 +224,14 @@ def test_budget_stops_after_three_symbols_and_releases_rest(monkeypatch) -> None
         monotonic_clock=clock,
     )
     assert first["budgetStopped"] is True
-    assert first["processed"] == 3
-    assert first["releasedUnstarted"] == 5
+    assert first["processed"] == 2
+    assert first["releasedUnstarted"] == 6
     assert first["durationMs"] < BATCH_LEASE_SECONDS * 1000
     assert first["batchCounts"]["ok"] + first["batchCounts"]["partial"] + first[
         "batchCounts"
-    ]["failed"] == 3
+    ]["failed"] == 2
 
-    for sid in stock_ids[3:]:
+    for sid in stock_ids[2:]:
         row = repo.get_first_pass_symbol(job["job_id"], sid)
         assert row is None  # never started — attempts unchanged (no row)
 
@@ -245,9 +246,9 @@ def test_budget_stops_after_three_symbols_and_releases_rest(monkeypatch) -> None
         time_budget_seconds=90,
         monotonic_clock=clock2,
     )
-    assert second["processed"] == 3
-    assert second["batchIds"][0] == stock_ids[3]
-    assert set(stock_ids[3:6]).issubset(set(second["batchIds"]))
+    assert second["processed"] == 2
+    assert second["batchIds"][0] == stock_ids[2]
+    assert set(stock_ids[2:4]).issubset(set(second["batchIds"]))
     repo.clear_session_factory_override()
     del session_local
 

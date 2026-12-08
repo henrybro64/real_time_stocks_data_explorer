@@ -14,6 +14,7 @@ and never drains orphan/foreign jobs or scans.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -46,6 +47,10 @@ _ISO_Z_UTC_SUFFIX = "+00:00"
 _TAIPEI = ZoneInfo("Asia/Taipei")
 
 
+# Bound per-tick batch observability entries (no secrets).
+_MAX_DRAIN_BATCH_SUMMARIES = 25
+
+
 @dataclass
 class FirstPassDrainResult:
     outcome: str
@@ -63,6 +68,8 @@ class FirstPassDrainResult:
     already_complete: bool = False
     dry_run: bool = False
     notes: list[str] = field(default_factory=list)
+    # Bounded per-batch observability (#360 amendment). Never include secrets.
+    batches: list[dict[str, Any]] = field(default_factory=list)
     # Read-only preflight fields (#362). Never include secret values.
     preflight: dict[str, Any] | None = None
 
@@ -83,6 +90,7 @@ class FirstPassDrainResult:
             "alreadyComplete": self.already_complete,
             "dryRun": self.dry_run,
             "notes": list(self.notes),
+            "batches": [dict(item) for item in self.batches],
             "stopsAtAnalystGate": True,
             "notionWrites": False,
             "phase2AutoStart": False,
@@ -90,6 +98,38 @@ class FirstPassDrainResult:
         if self.preflight is not None:
             payload["preflight"] = dict(self.preflight)
         return payload
+
+
+def _batch_observability_entry(result: Mapping[str, Any]) -> dict[str, Any]:
+    """Sanitize run_batch fields for drain response/log (no secrets).
+
+    ``jobSnapshot`` is ``claim`` when the batch returned with leaseHeld/leaseLost
+    (job dict may still reflect the pre-complete claim view); otherwise
+    ``post_complete`` after ``complete_first_pass_batch`` advanced cursor/reserve.
+    """
+    job = result.get("job") if isinstance(result.get("job"), dict) else {}
+    counts = result.get("batchCounts") if isinstance(result.get("batchCounts"), dict) else {}
+    batch_ids = result.get("batchIds") if isinstance(result.get("batchIds"), list) else []
+    claim_view = bool(result.get("leaseHeld") or result.get("leaseLost"))
+    return {
+        "batchIds": [str(item) for item in batch_ids[:50]],
+        "batchCounts": {
+            "ok": int(counts.get("ok") or 0),
+            "partial": int(counts.get("partial") or 0),
+            "failed": int(counts.get("failed") or 0),
+        },
+        "budgetStopped": bool(result.get("budgetStopped")),
+        "releasedUnstarted": int(result.get("releasedUnstarted") or 0),
+        "durationMs": int(result.get("durationMs") or 0),
+        "leaseGeneration": int(
+            job.get("lease_generation") or job.get("leaseGeneration") or 0
+        ),
+        "cursorAfter": int(job.get("cursor") or 0),
+        "reserveCursorAfter": int(
+            job.get("reserve_cursor") or job.get("reserveCursor") or 0
+        ),
+        "jobSnapshot": "claim" if claim_view else "post_complete",
+    }
 
 
 def _availability_flags(*, user_id: str) -> dict[str, Any]:
@@ -114,7 +154,7 @@ def _dry_run_availability_preflight(*, dry_run: bool, user_id: str) -> dict[str,
     return {"availability": _availability_flags(user_id=user_id)}
 
 
-def _build_dry_run_preflight(
+def _build_dry_run_preflight(  # NOSONAR(S3776) pre-existing dry-run snapshot branches
     run: ResearchRun,
     *,
     job_id: str,
@@ -435,7 +475,7 @@ def _phase2_needs_budget_resume(state: ScanState) -> bool:
     return False
 
 
-def _coverage_counts(state: ScanState) -> dict[str, int]:
+def _coverage_counts(state: ScanState) -> dict[str, int]:  # NOSONAR(S3776) pre-existing bucket loop
     """Mutually exclusive Phase-2 symbol buckets for drain coverage (#361/#362).
 
     ``analyzed`` is evaluated indicator work only — never failed, insufficient,
@@ -470,7 +510,9 @@ def _coverage_counts(state: ScanState) -> dict[str, int]:
     }
 
 
-def _build_phase2_step(run: ResearchRun, *, batch_size: int) -> dict[str, Any]:
+def _build_phase2_step(  # NOSONAR(S3776) pre-existing Phase-2 step branches
+    run: ResearchRun, *, batch_size: int
+) -> dict[str, Any]:
     """Read-only Phase-2 step the drain would take (#362/#361). No leases / writes."""
     scan_id = str(run.technical_scan_id or "") or None
     step: dict[str, Any] = {
@@ -628,7 +670,7 @@ def _run_one_technical_batch(
     )
 
 
-def _run_phase2_technical_batch(
+def _run_phase2_technical_batch(  # NOSONAR(S3776) pre-existing Phase-2 resume/batch branches
     *,
     owner: str,
     run: ResearchRun,
@@ -1125,6 +1167,7 @@ def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires pr
     stop_reason = "max_batches_reached"
     last_job: dict[str, Any] | None = None
     provider_batch_summary: dict[str, Any] | None = None
+    batch_summaries: list[dict[str, Any]] = []
 
     for _ in range(max(1, int(max_batches))):
         try:
@@ -1141,6 +1184,7 @@ def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires pr
                 batches_run=batches_run,
                 symbols_processed=symbols_processed,
                 notes=notes + [str(exc)],
+                batches=list(batch_summaries),
                 dry_run=False,
             )
         early_stop = _batch_loop_stop_reason(live, target_job=target_job)
@@ -1167,6 +1211,7 @@ def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires pr
                 batches_run=batches_run,
                 symbols_processed=symbols_processed,
                 notes=notes + [str(exc)],
+                batches=list(batch_summaries),
                 dry_run=False,
             )
         except FirstPassJobError as exc:
@@ -1181,7 +1226,21 @@ def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires pr
                 batches_run=batches_run,
                 symbols_processed=symbols_processed,
                 notes=notes + [f"{exc.operation}:{exc}"],
+                batches=list(batch_summaries),
                 dry_run=False,
+            )
+
+        if len(batch_summaries) < _MAX_DRAIN_BATCH_SUMMARIES:
+            entry = _batch_observability_entry(result)
+            batch_summaries.append(entry)
+            logger.info(
+                "First-pass drain batch detail",
+                extra={
+                    "event": "tw_research.first_pass.drain_batch",
+                    "job_id": target_job,
+                    "research_run_id": run.research_run_id,
+                    "batch": entry,
+                },
             )
 
         last_job, flags = _apply_batch_result(result, last_job=last_job)
@@ -1210,10 +1269,11 @@ def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires pr
         already_complete=already_complete,
         last_job=last_job,
         provider_batch_summary=provider_batch_summary,
+        batches=batch_summaries,
     )
 
 
-def _finalize_drain_tick(
+def _finalize_drain_tick(  # NOSONAR(S3776) pre-existing reconcile/tick branches; #360 adds batches
     *,
     owner: str,
     run: ResearchRun,
@@ -1227,6 +1287,7 @@ def _finalize_drain_tick(
     already_complete: bool,
     last_job: dict[str, Any] | None,
     provider_batch_summary: dict[str, Any] | None = None,
+    batches: list[dict[str, Any]] | None = None,
 ) -> FirstPassDrainResult:
     try:
         reconciled = research_run_store.reconcile(owner)
@@ -1284,11 +1345,12 @@ def _finalize_drain_tick(
             f"stop={stop_reason}",
             f"jobStatus={(last_job or {}).get('status')}",
         ],
+        batches=list(batches or []),
         dry_run=False,
     )
 
 
-def drain_authorized_first_pass(
+def drain_authorized_first_pass(  # NOSONAR(S3776) pre-existing gate/dispatch branches
     *,
     user_id: str,
     enabled: bool,
@@ -1404,16 +1466,20 @@ def drain_authorized_first_pass(
         )
 
     # Phase-2 path: approved + attached scan (or honest skip outcomes).
-    if (
+    phase2_gate = (
         _candidate_approved(run)
         or run.technical_scan_id
         or str(run.status or "") == "cancelled"
         or not _phase2_enabled(run)
-    ):
-        if phase2_step.get("action") in {
+    )
+    phase2_actionable = (
+        phase2_step.get("action")
+        in {
             "run_technical_batch",
             "resume_budget_and_run",
-        } or phase2_step.get("reason") in {
+        }
+        or phase2_step.get("reason")
+        in {
             "not_approved",
             "no_technical_scan",
             "scan_missing",
@@ -1422,16 +1488,18 @@ def drain_authorized_first_pass(
             "already_complete",
             "phase2_paused",
             "budget_cap_reached",
-        } or str(phase2_step.get("reason") or "").startswith("scan_") or str(
-            phase2_step.get("reason") or ""
-        ).startswith("run_status_"):
-            return _run_phase2_technical_batch(
-                owner=owner,
-                run=run,
-                notes=notes,
-                batch_size=batch_size,
-                time_budget_seconds=time_budget_seconds,
-            )
+        }
+        or str(phase2_step.get("reason") or "").startswith("scan_")
+        or str(phase2_step.get("reason") or "").startswith("run_status_")
+    )
+    if phase2_gate and phase2_actionable:
+        return _run_phase2_technical_batch(
+            owner=owner,
+            run=run,
+            notes=notes,
+            batch_size=batch_size,
+            time_budget_seconds=time_budget_seconds,
+        )
 
     if target_job:
         blocked = _live_drain_guard(run, owner=owner, target_job=target_job, notes=notes)
