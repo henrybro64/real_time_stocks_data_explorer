@@ -113,7 +113,7 @@ def _batch_observability_entry(result: Mapping[str, Any]) -> dict[str, Any]:
     claim_view = bool(result.get("leaseHeld") or result.get("leaseLost"))
     return {
         "batchIds": [str(item) for item in batch_ids[:50]],
-        "statusCounts": {
+        "batchCounts": {
             "ok": int(counts.get("ok") or 0),
             "partial": int(counts.get("partial") or 0),
             "failed": int(counts.get("failed") or 0),
