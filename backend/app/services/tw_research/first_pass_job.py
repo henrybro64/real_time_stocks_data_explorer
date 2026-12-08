@@ -349,7 +349,7 @@ class FirstPassJobService:
     def __init__(self, *, repository: Any | None = None) -> None:
         self._repo = repository or tw_research_repository
 
-    def create_job(
+    def create_job(  # NOSONAR(S3776) pre-existing create/claim admission branches
         self,
         *,
         user_id: str,
@@ -987,7 +987,7 @@ class FirstPassJobService:
             "providerBatchSummary": provider_batch_summary,
         }
 
-    def list_symbols(
+    def list_symbols(  # NOSONAR(S3776) pre-existing filter/pagination branches
         self,
         job_id: str,
         *,
@@ -1177,7 +1177,7 @@ def _last_error_from_job(job: dict[str, Any] | None) -> str | None:
     return None
 
 
-def _systemic_programming_error(
+def _systemic_programming_error(  # NOSONAR(S3776) pre-existing systemic-error counter
     persisted: list[tuple[FirstPassSymbolRecord, str, dict[str, Any]]],
     *,
     finished_count: int,

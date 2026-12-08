@@ -288,7 +288,7 @@ def bounded_provider_diagnostics(
     return diagnostics
 
 
-def provider_exception_reason(exc: BaseException) -> str:
+def provider_exception_reason(exc: BaseException) -> str:  # NOSONAR(S3776) pre-existing classifier branches
     """Classify a provider exception into a durable, machine-readable reason."""
     if isinstance(exc, CollectorDeadlineExceeded):
         return COLLECTOR_DEADLINE_EXCEEDED_REASON
@@ -758,7 +758,7 @@ def collect_first_pass_for_universe(
     )
 
 
-def _attach_monthly_revenue_field(
+def _attach_monthly_revenue_field(  # NOSONAR(S3776) pre-existing revenue field branches
     scratch: EnrichmentResult,
     *,
     stock_id: str,

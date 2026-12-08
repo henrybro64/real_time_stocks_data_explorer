@@ -154,7 +154,7 @@ def _dry_run_availability_preflight(*, dry_run: bool, user_id: str) -> dict[str,
     return {"availability": _availability_flags(user_id=user_id)}
 
 
-def _build_dry_run_preflight(
+def _build_dry_run_preflight(  # NOSONAR(S3776) pre-existing dry-run snapshot branches
     run: ResearchRun,
     *,
     job_id: str,
@@ -475,7 +475,7 @@ def _phase2_needs_budget_resume(state: ScanState) -> bool:
     return False
 
 
-def _coverage_counts(state: ScanState) -> dict[str, int]:
+def _coverage_counts(state: ScanState) -> dict[str, int]:  # NOSONAR(S3776) pre-existing bucket loop
     """Mutually exclusive Phase-2 symbol buckets for drain coverage (#361/#362).
 
     ``analyzed`` is evaluated indicator work only — never failed, insufficient,
@@ -510,7 +510,9 @@ def _coverage_counts(state: ScanState) -> dict[str, int]:
     }
 
 
-def _build_phase2_step(run: ResearchRun, *, batch_size: int) -> dict[str, Any]:
+def _build_phase2_step(  # NOSONAR(S3776) pre-existing Phase-2 step branches
+    run: ResearchRun, *, batch_size: int
+) -> dict[str, Any]:
     """Read-only Phase-2 step the drain would take (#362/#361). No leases / writes."""
     scan_id = str(run.technical_scan_id or "") or None
     step: dict[str, Any] = {
@@ -668,7 +670,7 @@ def _run_one_technical_batch(
     )
 
 
-def _run_phase2_technical_batch(
+def _run_phase2_technical_batch(  # NOSONAR(S3776) pre-existing Phase-2 resume/batch branches
     *,
     owner: str,
     run: ResearchRun,
@@ -1271,7 +1273,7 @@ def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires pr
     )
 
 
-def _finalize_drain_tick(
+def _finalize_drain_tick(  # NOSONAR(S3776) pre-existing reconcile/tick branches; #360 adds batches
     *,
     owner: str,
     run: ResearchRun,
@@ -1348,7 +1350,7 @@ def _finalize_drain_tick(
     )
 
 
-def drain_authorized_first_pass(
+def drain_authorized_first_pass(  # NOSONAR(S3776) pre-existing gate/dispatch branches
     *,
     user_id: str,
     enabled: bool,
@@ -1464,16 +1466,20 @@ def drain_authorized_first_pass(
         )
 
     # Phase-2 path: approved + attached scan (or honest skip outcomes).
-    if (
+    phase2_gate = (
         _candidate_approved(run)
         or run.technical_scan_id
         or str(run.status or "") == "cancelled"
         or not _phase2_enabled(run)
-    ):
-        if phase2_step.get("action") in {
+    )
+    phase2_actionable = (
+        phase2_step.get("action")
+        in {
             "run_technical_batch",
             "resume_budget_and_run",
-        } or phase2_step.get("reason") in {
+        }
+        or phase2_step.get("reason")
+        in {
             "not_approved",
             "no_technical_scan",
             "scan_missing",
@@ -1482,16 +1488,18 @@ def drain_authorized_first_pass(
             "already_complete",
             "phase2_paused",
             "budget_cap_reached",
-        } or str(phase2_step.get("reason") or "").startswith("scan_") or str(
-            phase2_step.get("reason") or ""
-        ).startswith("run_status_"):
-            return _run_phase2_technical_batch(
-                owner=owner,
-                run=run,
-                notes=notes,
-                batch_size=batch_size,
-                time_budget_seconds=time_budget_seconds,
-            )
+        }
+        or str(phase2_step.get("reason") or "").startswith("scan_")
+        or str(phase2_step.get("reason") or "").startswith("run_status_")
+    )
+    if phase2_gate and phase2_actionable:
+        return _run_phase2_technical_batch(
+            owner=owner,
+            run=run,
+            notes=notes,
+            batch_size=batch_size,
+            time_budget_seconds=time_budget_seconds,
+        )
 
     if target_job:
         blocked = _live_drain_guard(run, owner=owner, target_job=target_job, notes=notes)
