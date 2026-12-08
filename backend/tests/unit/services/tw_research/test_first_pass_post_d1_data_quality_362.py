@@ -81,6 +81,49 @@ def test_blank_official_pe_stays_non_retryable_partial() -> None:
     assert payload["nextRetryAt"] is None
 
 
+def test_collection_attempts_increments_across_fail_to_ok() -> None:
+    """collectionAttempts counts every persist; attemptCount keeps fail-escalation semantics."""
+    record_failed = FirstPassSymbolRecord(
+        stock_id="TW:2049",
+        stock_name="x",
+        name_status="ok",
+        name_source="catalog",
+        exchange="TWSE",
+        market="TW",
+        sector_theme_keys=[],
+        fields={"official_pe": _pe_field("collector_deadline_exceeded")},
+        completeness={"fieldsOk": 0, "fieldsUnavailable": 1},
+    )
+    first = _enrich_symbol_payload(record_failed, status="failed", previous_payload=None)
+    assert first["collectionAttempts"] == 1
+    assert first["attemptCount"] == 1
+
+    record_ok = FirstPassSymbolRecord(
+        stock_id="TW:2049",
+        stock_name="x",
+        name_status="ok",
+        name_source="catalog",
+        exchange="TWSE",
+        market="TW",
+        sector_theme_keys=[],
+        fields={
+            "official_pe": ProvenanceField(
+                field="official_pe",
+                status="ok",
+                source="key_stats_service",
+                value={"peRatio": 18.5},
+            )
+        },
+        completeness={"fieldsOk": 1, "fieldsUnavailable": 0},
+    )
+    second = _enrich_symbol_payload(
+        record_ok, status="ok", previous_payload=first
+    )
+    assert second["collectionAttempts"] == 2
+    # Non-failed path keeps max(prior, 1); does not bump fail-escalation counter.
+    assert second["attemptCount"] == 1
+
+
 def test_enrich_valuation_uses_transient_warning_not_generic_unavailable() -> None:
     result = EnrichmentResult(stock_id="TW:2330", qualified=True)
 

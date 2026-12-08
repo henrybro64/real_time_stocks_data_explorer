@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
 from app.core.config import settings
@@ -46,6 +46,10 @@ _ISO_Z_UTC_SUFFIX = "+00:00"
 _TAIPEI = ZoneInfo("Asia/Taipei")
 
 
+# Bound per-tick batch observability entries (no secrets).
+_MAX_DRAIN_BATCH_SUMMARIES = 25
+
+
 @dataclass
 class FirstPassDrainResult:
     outcome: str
@@ -63,6 +67,8 @@ class FirstPassDrainResult:
     already_complete: bool = False
     dry_run: bool = False
     notes: list[str] = field(default_factory=list)
+    # Bounded per-batch observability (#360 amendment). Never include secrets.
+    batches: list[dict[str, Any]] = field(default_factory=list)
     # Read-only preflight fields (#362). Never include secret values.
     preflight: dict[str, Any] | None = None
 
@@ -83,6 +89,7 @@ class FirstPassDrainResult:
             "alreadyComplete": self.already_complete,
             "dryRun": self.dry_run,
             "notes": list(self.notes),
+            "batches": [dict(item) for item in self.batches],
             "stopsAtAnalystGate": True,
             "notionWrites": False,
             "phase2AutoStart": False,
@@ -90,6 +97,31 @@ class FirstPassDrainResult:
         if self.preflight is not None:
             payload["preflight"] = dict(self.preflight)
         return payload
+
+
+def _batch_observability_entry(result: Mapping[str, Any] | dict[str, Any]) -> dict[str, Any]:
+    """Sanitize run_batch fields for drain response/log (no secrets)."""
+    job = result.get("job") if isinstance(result.get("job"), dict) else {}
+    counts = result.get("batchCounts") if isinstance(result.get("batchCounts"), dict) else {}
+    batch_ids = result.get("batchIds") if isinstance(result.get("batchIds"), list) else []
+    return {
+        "batchIds": [str(item) for item in batch_ids[:50]],
+        "statusCounts": {
+            "ok": int(counts.get("ok") or 0),
+            "partial": int(counts.get("partial") or 0),
+            "failed": int(counts.get("failed") or 0),
+        },
+        "budgetStopped": bool(result.get("budgetStopped")),
+        "releasedUnstarted": int(result.get("releasedUnstarted") or 0),
+        "durationMs": int(result.get("durationMs") or 0),
+        "leaseGeneration": int(
+            job.get("lease_generation") or job.get("leaseGeneration") or 0
+        ),
+        "cursorAfter": int(job.get("cursor") or 0),
+        "reserveCursorAfter": int(
+            job.get("reserve_cursor") or job.get("reserveCursor") or 0
+        ),
+    }
 
 
 def _availability_flags(*, user_id: str) -> dict[str, Any]:
@@ -1125,6 +1157,7 @@ def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires pr
     stop_reason = "max_batches_reached"
     last_job: dict[str, Any] | None = None
     provider_batch_summary: dict[str, Any] | None = None
+    batch_summaries: list[dict[str, Any]] = []
 
     for _ in range(max(1, int(max_batches))):
         try:
@@ -1141,6 +1174,7 @@ def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires pr
                 batches_run=batches_run,
                 symbols_processed=symbols_processed,
                 notes=notes + [str(exc)],
+                batches=list(batch_summaries),
                 dry_run=False,
             )
         early_stop = _batch_loop_stop_reason(live, target_job=target_job)
@@ -1167,6 +1201,7 @@ def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires pr
                 batches_run=batches_run,
                 symbols_processed=symbols_processed,
                 notes=notes + [str(exc)],
+                batches=list(batch_summaries),
                 dry_run=False,
             )
         except FirstPassJobError as exc:
@@ -1181,7 +1216,21 @@ def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires pr
                 batches_run=batches_run,
                 symbols_processed=symbols_processed,
                 notes=notes + [f"{exc.operation}:{exc}"],
+                batches=list(batch_summaries),
                 dry_run=False,
+            )
+
+        if len(batch_summaries) < _MAX_DRAIN_BATCH_SUMMARIES:
+            entry = _batch_observability_entry(result)
+            batch_summaries.append(entry)
+            logger.info(
+                "First-pass drain batch detail",
+                extra={
+                    "event": "tw_research.first_pass.drain_batch",
+                    "job_id": target_job,
+                    "research_run_id": run.research_run_id,
+                    "batch": entry,
+                },
             )
 
         last_job, flags = _apply_batch_result(result, last_job=last_job)
@@ -1210,6 +1259,7 @@ def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires pr
         already_complete=already_complete,
         last_job=last_job,
         provider_batch_summary=provider_batch_summary,
+        batches=batch_summaries,
     )
 
 
@@ -1227,6 +1277,7 @@ def _finalize_drain_tick(
     already_complete: bool,
     last_job: dict[str, Any] | None,
     provider_batch_summary: dict[str, Any] | None = None,
+    batches: list[dict[str, Any]] | None = None,
 ) -> FirstPassDrainResult:
     try:
         reconciled = research_run_store.reconcile(owner)
@@ -1284,6 +1335,7 @@ def _finalize_drain_tick(
             f"stop={stop_reason}",
             f"jobStatus={(last_job or {}).get('status')}",
         ],
+        batches=list(batches or []),
         dry_run=False,
     )
 
