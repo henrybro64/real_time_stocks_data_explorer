@@ -100,8 +100,12 @@ A Python soft deadline cannot interrupt blocked I/O; hard request timeouts + rem
 
 `FirstPassDrainResult.as_dict()` includes a bounded `batches` list with
 `batchIds`, `statusCounts`, `budgetStopped`, `releasedUnstarted`, `durationMs`,
-`leaseGeneration`, `cursorAfter`, and `reserveCursorAfter` (no secrets). The same
-entries are logged per tick.
+`leaseGeneration`, `cursorAfter`, `reserveCursorAfter`, and `jobSnapshot`
+(no secrets). The same entries are logged per tick.
+
+`jobSnapshot` is `"claim"` when `run_batch` returned `leaseHeld` or `leaseLost`
+(cursor fields may still reflect the in-flight claim view), otherwise
+`"post_complete"` after `complete_first_pass_batch` advanced cursor/reserve.
 
 ## Crash-safe persistence (#360)
 

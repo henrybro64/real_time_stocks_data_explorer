@@ -276,8 +276,15 @@ def _enrich_symbol_payload(
     if status == "failed" and not payload.get("error"):
         payload["error"] = transient or record.error or "transient_field_failure"
     prior_attempts = int(prior.get("attemptCount") or 0)
-    prior_collections = int(prior.get("collectionAttempts") or 0)
-    # Additive counter: every persist increments, independent of attemptCount.
+    # collectionAttempts: every persisted collection (ok/partial/failed).
+    # Prefer prior collectionAttempts; else attemptCount when a prior payload
+    # exists; else 0 for a first persist.
+    if "collectionAttempts" in prior:
+        prior_collections = int(prior.get("collectionAttempts") or 0)
+    elif previous_payload is not None:
+        prior_collections = int(prior.get("attemptCount") or 0)
+    else:
+        prior_collections = 0
     payload["collectionAttempts"] = prior_collections + 1
     _apply_revalidation_audit(payload, prior, status=status)
     if status == "failed":

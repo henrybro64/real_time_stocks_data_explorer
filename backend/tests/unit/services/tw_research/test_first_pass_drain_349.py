@@ -313,6 +313,8 @@ def test_drain_runs_bounded_batches_and_reconciles(monkeypatch) -> None:
     assert first_batch["leaseGeneration"] == 3
     assert first_batch["budgetStopped"] is False
     assert first_batch["releasedUnstarted"] == 0
+    assert first_batch["jobSnapshot"] == "post_complete"
+    assert payload["batches"][1]["jobSnapshot"] == "post_complete"
 
 
 def test_drain_stops_on_lease_held(monkeypatch) -> None:
@@ -343,6 +345,9 @@ def test_drain_stops_on_lease_held(monkeypatch) -> None:
     assert result.outcome == "lease_held"
     assert result.lease_held is True
     assert result.batches_run == 0
+    payload = result.as_dict()
+    assert len(payload["batches"]) == 1
+    assert payload["batches"][0]["jobSnapshot"] == "claim"
 
 
 def test_drain_stops_mid_tick_when_paused(monkeypatch) -> None:
@@ -493,3 +498,4 @@ def test_drain_batches_include_budget_stopped_and_cursor(monkeypatch) -> None:
     assert batch["reserveCursorAfter"] == 1
     assert batch["leaseGeneration"] == 7
     assert batch["batchIds"] == ["TW:2330", "TW:2317", "TW:2454"]
+    assert batch["jobSnapshot"] == "post_complete"

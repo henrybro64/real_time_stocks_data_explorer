@@ -14,9 +14,10 @@ and never drains orphan/foreign jobs or scans.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Mapping
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.core.config import settings
@@ -99,11 +100,17 @@ class FirstPassDrainResult:
         return payload
 
 
-def _batch_observability_entry(result: Mapping[str, Any] | dict[str, Any]) -> dict[str, Any]:
-    """Sanitize run_batch fields for drain response/log (no secrets)."""
+def _batch_observability_entry(result: Mapping[str, Any]) -> dict[str, Any]:
+    """Sanitize run_batch fields for drain response/log (no secrets).
+
+    ``jobSnapshot`` is ``claim`` when the batch returned with leaseHeld/leaseLost
+    (job dict may still reflect the pre-complete claim view); otherwise
+    ``post_complete`` after ``complete_first_pass_batch`` advanced cursor/reserve.
+    """
     job = result.get("job") if isinstance(result.get("job"), dict) else {}
     counts = result.get("batchCounts") if isinstance(result.get("batchCounts"), dict) else {}
     batch_ids = result.get("batchIds") if isinstance(result.get("batchIds"), list) else []
+    claim_view = bool(result.get("leaseHeld") or result.get("leaseLost"))
     return {
         "batchIds": [str(item) for item in batch_ids[:50]],
         "statusCounts": {
@@ -121,6 +128,7 @@ def _batch_observability_entry(result: Mapping[str, Any] | dict[str, Any]) -> di
         "reserveCursorAfter": int(
             job.get("reserve_cursor") or job.get("reserveCursor") or 0
         ),
+        "jobSnapshot": "claim" if claim_view else "post_complete",
     }
 
 
