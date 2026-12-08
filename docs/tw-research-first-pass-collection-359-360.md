@@ -53,10 +53,12 @@ This branch does **not** unsuspend
 | Batch lease | 300s | Renewed per finished symbol + heartbeat |
 
 Budget-aware start keeps remaining symbols from starting when they cannot finish a
-full soft deadline inside the batch budget. Soft deadline still cannot interrupt
-blocked I/O, so **one in-flight symbol may overrun** past 45s/60s; hard backstops
-are curl **150s** < Job **180s** < lease **300s**. When
-`symbol_deadline_seconds=None`, the legacy `elapsed >= time_budget` check applies.
+full soft deadline inside the batch budget. Each `run_batch` gets a fresh
+`timeBudgetSeconds`, so the stated 60s ceiling assumes `maxBatches=1` (the CronJob
+payload). Soft deadline still cannot interrupt blocked I/O, so **one in-flight
+symbol may overrun** past 45s/60s; hard backstops are curl **150s** < Job
+**180s** < lease **300s**. When `symbol_deadline_seconds=None`, the legacy
+`elapsed >= time_budget` check applies.
 
 **httpx timeouts are per phase** (connect/read/write/pool). Each phase is capped to
 `min(configured, remaining_deadline)` via `capped_request_timeout_seconds` before

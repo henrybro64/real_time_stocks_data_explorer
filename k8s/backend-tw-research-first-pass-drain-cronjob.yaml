@@ -22,9 +22,11 @@ spec:
   # Every 5 minutes every day (Asia/Taipei). Still suspend:true until enabled.
   # Timing hierarchy (#360 amendment): budget-aware start refuses symbol N>1 when
   # elapsed + soft deadline 45s > batch budget 60s (first symbol always starts).
-  # Soft deadline cannot interrupt blocked I/O, so one in-flight symbol may still
-  # overrun; hard backstops: curl --max-time 150s < activeDeadlineSeconds 180s
-  # < lease 300s. Lease renews after each finished symbol; rows persist incrementally.
+  # Each run_batch gets a fresh timeBudgetSeconds; the stated ceiling assumes
+  # maxBatches=1 (CronJob payload below). Soft deadline cannot interrupt blocked
+  # I/O, so one in-flight symbol may still overrun; hard backstops:
+  # curl --max-time 150s < activeDeadlineSeconds 180s < lease 300s.
+  # Lease renews after each finished symbol; rows persist incrementally.
   schedule: "*/5 * * * *"
   timeZone: Asia/Taipei
   concurrencyPolicy: Forbid

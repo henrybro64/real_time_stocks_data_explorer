@@ -19,6 +19,7 @@ from app.services.tw_research.first_pass import (
     COLLECTOR_DEADLINE_EXCEEDED_REASON,
     DEFAULT_SYMBOL_DEADLINE_SECONDS,
     collect_first_pass_batch,
+    field_reason_is_retryable,
 )
 from tests.support import stock_record
 from tests.unit.services.tw_research.test_first_pass_budget_circuit_348_349 import (
@@ -597,6 +598,46 @@ def test_valuation_ran_without_pb_keeps_not_present_wording() -> None:
         fields["official_dividend_yield"].reason
         == "official_yield_not_present_in_valuation_snapshot"
     )
+
+
+def test_nonretryable_blank_pe_keeps_not_present_siblings_without_mirroring_ttm() -> None:
+    """Authoritative blank PE must not mirror onto PB/yield/TTM via sibling fill."""
+    blank_pe = (
+        "TPEx official daily P/E did not report a usable P/E value (peStatus=missing)."
+    )
+    assert field_reason_is_retryable(blank_pe) is False
+
+    def key_stats(_sid: str):
+        return {
+            "peRatio": None,
+            "peRatioType": None,
+            "peRatioSource": "TPEx official daily P/E",
+            "valuationAsOf": "2024-06-27",
+            "valuationWarning": blank_pe,
+            # No pbRatio / dividendYieldPercent / epsTtm.
+        }
+
+    result = collect_first_pass_batch(
+        ["TW:3363"],
+        stock_loader=_stock_loader,
+        candles_loader=lambda _s: _candles(),
+        institutional_loader=lambda *_a, **_k: _good_inst(),
+        margin_loader=lambda *_a, **_k: _good_margin(),
+        ownership_loader=lambda *_a, **_k: _good_own(),
+        key_stats_loader=key_stats,
+        symbol_deadline_seconds=45.0,
+        time_budget_seconds=90.0,
+    )
+    fields = result.records[0].fields
+    assert fields["official_pe"].status == "unavailable"
+    assert fields["official_pe"].reason == blank_pe
+    assert fields["official_pb"].reason == "official_pb_not_present_in_valuation_snapshot"
+    assert (
+        fields["official_dividend_yield"].reason
+        == "official_yield_not_present_in_valuation_snapshot"
+    )
+    # Sibling-mirroring only invents ttm_eps for retryable PE reasons.
+    assert fields["ttm_eps"].reason != blank_pe
 
 
 def test_successful_retry_overwrites_deadline_sibling_reasons() -> None:
