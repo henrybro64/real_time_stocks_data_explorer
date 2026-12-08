@@ -99,9 +99,9 @@ A Python soft deadline cannot interrupt blocked I/O; hard request timeouts + rem
 ### Drain batch observability (#360)
 
 `FirstPassDrainResult.as_dict()` includes a bounded `batches` list with
-`batchIds`, `statusCounts`, `budgetStopped`, `releasedUnstarted`, `durationMs`,
+`batchIds`, `batchCounts`, `budgetStopped`, `releasedUnstarted`, `durationMs`,
 `leaseGeneration`, `cursorAfter`, and `reserveCursorAfter` (no secrets). The same
-entries are logged per tick.
+entries are logged per drain tick and on the first-pass batch observability log.
 
 ## Crash-safe persistence (#360)
 

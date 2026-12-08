@@ -307,7 +307,7 @@ def test_drain_runs_bounded_batches_and_reconciles(monkeypatch) -> None:
     assert len(payload["batches"]) == 2
     first_batch = payload["batches"][0]
     assert first_batch["batchIds"] == ["TW:2330"]
-    assert first_batch["statusCounts"] == {"ok": 1, "partial": 0, "failed": 0}
+    assert first_batch["batchCounts"] == {"ok": 1, "partial": 0, "failed": 0}
     assert first_batch["cursorAfter"] == 1
     assert first_batch["reserveCursorAfter"] == 1
     assert first_batch["leaseGeneration"] == 3

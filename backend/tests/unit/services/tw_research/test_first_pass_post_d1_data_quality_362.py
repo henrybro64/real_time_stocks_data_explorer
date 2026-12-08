@@ -124,6 +124,32 @@ def test_collection_attempts_increments_across_fail_to_ok() -> None:
     assert second["attemptCount"] == 1
 
 
+def test_collection_attempts_seeds_from_prior_attempt_count() -> None:
+    """Older rows without collectionAttempts seed from attemptCount."""
+    prior = {"attemptCount": 3, "fields": {}}
+    record = FirstPassSymbolRecord(
+        stock_id="TW:2049",
+        stock_name="x",
+        name_status="ok",
+        name_source="catalog",
+        exchange="TWSE",
+        market="TW",
+        sector_theme_keys=[],
+        fields={
+            "official_pe": ProvenanceField(
+                field="official_pe",
+                status="ok",
+                source="key_stats_service",
+                value={"peRatio": 18.5},
+            )
+        },
+        completeness={"fieldsOk": 1, "fieldsUnavailable": 0},
+    )
+    payload = _enrich_symbol_payload(record, status="ok", previous_payload=prior)
+    assert payload["collectionAttempts"] == 4
+    assert payload["attemptCount"] == 3
+
+
 def test_enrich_valuation_uses_transient_warning_not_generic_unavailable() -> None:
     result = EnrichmentResult(stock_id="TW:2330", qualified=True)
 

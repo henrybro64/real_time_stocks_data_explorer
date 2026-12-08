@@ -206,6 +206,11 @@ def _apply_failed_retry_metadata(
     prior_attempts: int,
     transient: str | None,
 ) -> None:
+    """Attach failed-retry metadata.
+
+    ``attemptCount`` counts failed collection attempts only (used for backoff and
+    exhaustion). Total persisted collections live on ``collectionAttempts``.
+    """
     from datetime import timedelta
 
     attempts = prior_attempts + 1
@@ -245,9 +250,9 @@ def _apply_nonfailed_retry_metadata(
     status: str,
     prior_attempts: int,
 ) -> None:
-    # attemptCount tracks failed-attempt escalation only; non-failed keeps
-    # max(prior, 1) so a later fail→ok path does not look like attempt 0.
-    # Prefer collectionAttempts for "how many times we collected this symbol".
+    # attemptCount: failed collection attempts only (backoff / exhaustion).
+    # Non-failed keeps max(prior, 1) so a later fail→ok path is not attempt 0.
+    # Prefer collectionAttempts for total persisted collections.
     payload["attemptCount"] = max(prior_attempts, 1)
     prog_key = _programming_error_field_key(record)
     payload["failureClass"] = (
@@ -276,8 +281,13 @@ def _enrich_symbol_payload(
     if status == "failed" and not payload.get("error"):
         payload["error"] = transient or record.error or "transient_field_failure"
     prior_attempts = int(prior.get("attemptCount") or 0)
-    prior_collections = int(prior.get("collectionAttempts") or 0)
-    # Additive counter: every persist increments, independent of attemptCount.
+    # collectionAttempts: every persisted collection (ok/partial/failed).
+    # Seed from prior collectionAttempts, else attemptCount for older rows.
+    prior_collections = int(
+        prior.get("collectionAttempts")
+        if prior.get("collectionAttempts") is not None
+        else prior_attempts
+    )
     payload["collectionAttempts"] = prior_collections + 1
     _apply_revalidation_audit(payload, prior, status=status)
     if status == "failed":
@@ -845,6 +855,11 @@ class FirstPassJobService:
                     "event": "tw_research.first_pass.provider_budget",
                     "job_id": job_id,
                     "batch_size": len(batch_ids),
+                    "batchIds": list(batch_ids),
+                    "budgetStopped": bool(result.budget_stopped),
+                    "releasedUnstarted": len(result.released_unstarted),
+                    "durationMs": int(result.duration_ms),
+                    "leaseGeneration": generation,
                     "providers": provider_batch_summary["providers"],
                 },
             )
@@ -963,6 +978,21 @@ class FirstPassJobService:
             finalized = self._maybe_finalize(job_id, user_id=user_id)
             if finalized is not None:
                 job_out = finalized
+        logger.info(
+            "First-pass batch observability",
+            extra={
+                "event": "tw_research.first_pass.batch_observability",
+                "job_id": job_id,
+                "batchIds": list(batch_ids),
+                "batchCounts": dict(batch_counts),
+                "budgetStopped": bool(result.budget_stopped),
+                "releasedUnstarted": len(released_unstarted),
+                "durationMs": int(result.duration_ms),
+                "leaseGeneration": int(job_out.get("lease_generation") or generation),
+                "cursorAfter": int(job_out.get("cursor") or 0),
+                "reserveCursorAfter": int(job_out.get("reserve_cursor") or 0),
+            },
+        )
         return {
             "job": job_out,
             "batchIds": batch_ids,
