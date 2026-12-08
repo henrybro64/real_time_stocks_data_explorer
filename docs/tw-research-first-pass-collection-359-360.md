@@ -47,12 +47,16 @@ This branch does **not** unsuspend
 | Layer | Budget | Notes |
 |---|---|---|
 | Soft per-symbol deadline (all providers) | 45s | ContextVar; each HTTP **phase** timeout capped to remaining; skip if ≤1s left |
-| Batch wall-clock budget | 60s | Stop before starting the next symbol |
+| Batch wall-clock budget | 60s | Budget-aware start: refuse symbol N>1 when `elapsed + 45s > 60s` (first symbol always starts) |
 | Drain curl `--max-time` | 150s | CronJob HTTP client |
 | k8s Job `activeDeadlineSeconds` | 180s | Bounds the curl Job |
 | Batch lease | 300s | Renewed per finished symbol + heartbeat |
 
-Worst case for one drain tick: batch budget 60s + one in-flight symbol ≤45s = **≤105s**, which is under curl 150s < Job 180s < lease 300s.
+Budget-aware start keeps remaining symbols from starting when they cannot finish a
+full soft deadline inside the batch budget. Soft deadline still cannot interrupt
+blocked I/O, so **one in-flight symbol may overrun** past 45s/60s; hard backstops
+are curl **150s** < Job **180s** < lease **300s**. When
+`symbol_deadline_seconds=None`, the legacy `elapsed >= time_budget` check applies.
 
 **httpx timeouts are per phase** (connect/read/write/pool). Each phase is capped to
 `min(configured, remaining_deadline)` via `capped_request_timeout_seconds` before
@@ -77,12 +81,27 @@ finish before the deadline.
 Each request **phase** is capped to the remaining deadline, and no new request or
 retry sleep starts once remaining ≤1s (`collector_deadline_exceeded`). A trickling
 response can still overrun slightly because httpx read timeouts are **per read**,
-not a hard wall-clock interrupt. The **hard backstops** are: batch budget check
-before each symbol (60s), curl `--max-time` **150s**, Job `activeDeadlineSeconds`
-**180s**, and lease fencing (**300s**). Soft intent remains
-batch 60s + one symbol ≤45s ≈ **≤105s** under those hard caps.
+not a hard wall-clock interrupt. When PE is skipped with a retryable reason
+(including `collector_deadline_exceeded`), PB / yield / TTM EPS that were neither
+produced nor reused carry that same reason (not a misleading official-blank
+wording). The **hard backstops** are curl `--max-time` **150s**, Job
+`activeDeadlineSeconds` **180s**, and lease fencing (**300s**).
 
 A Python soft deadline cannot interrupt blocked I/O; hard request timeouts + remaining-time caps prevent starting work that cannot finish.
+
+### Attempt counters (#360)
+
+| Field | Semantics |
+|---|---|
+| `attemptCount` | Failed-attempt escalation counter used for backoff / exhaustion (`_FIRST_PASS_MAX_ATTEMPTS`). Non-failed persists keep `max(prior, 1)` — it is **not** a total collection count. |
+| `collectionAttempts` | Additive counter: increments on every symbol persist (fail → ok included). Use this for “how many times we collected this symbol”. |
+
+### Drain batch observability (#360)
+
+`FirstPassDrainResult.as_dict()` includes a bounded `batches` list with
+`batchIds`, `statusCounts`, `budgetStopped`, `releasedUnstarted`, `durationMs`,
+`leaseGeneration`, `cursorAfter`, and `reserveCursorAfter` (no secrets). The same
+entries are logged per tick.
 
 ## Crash-safe persistence (#360)
 

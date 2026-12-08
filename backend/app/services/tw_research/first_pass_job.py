@@ -245,6 +245,9 @@ def _apply_nonfailed_retry_metadata(
     status: str,
     prior_attempts: int,
 ) -> None:
+    # attemptCount tracks failed-attempt escalation only; non-failed keeps
+    # max(prior, 1) so a later fail→ok path does not look like attempt 0.
+    # Prefer collectionAttempts for "how many times we collected this symbol".
     payload["attemptCount"] = max(prior_attempts, 1)
     prog_key = _programming_error_field_key(record)
     payload["failureClass"] = (
@@ -273,6 +276,9 @@ def _enrich_symbol_payload(
     if status == "failed" and not payload.get("error"):
         payload["error"] = transient or record.error or "transient_field_failure"
     prior_attempts = int(prior.get("attemptCount") or 0)
+    prior_collections = int(prior.get("collectionAttempts") or 0)
+    # Additive counter: every persist increments, independent of attemptCount.
+    payload["collectionAttempts"] = prior_collections + 1
     _apply_revalidation_audit(payload, prior, status=status)
     if status == "failed":
         _apply_failed_retry_metadata(
