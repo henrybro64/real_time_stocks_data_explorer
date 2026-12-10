@@ -73,6 +73,85 @@ def test_drain_endpoint_calls_service(monkeypatch) -> None:
     assert body["notionWrites"] is False
 
 
+_BATCH_KEYS = {
+    "batchIds",
+    "batchCounts",
+    "budgetStopped",
+    "releasedUnstarted",
+    "durationMs",
+    "leaseGeneration",
+    "cursorAfter",
+    "reserveCursorAfter",
+    "jobSnapshot",
+}
+
+
+def test_drain_endpoint_response_includes_batches(monkeypatch) -> None:
+    monkeypatch.setattr(
+        settings, "tw_research_first_pass_drain_token", "real-drain-token-abc123"
+    )
+    monkeypatch.setattr(settings, "tw_research_first_pass_drain_user_id", "owner-1")
+    monkeypatch.setattr(settings, "tw_research_first_pass_drain_enabled", True)
+    from app.services.tw_research.first_pass_drain import (
+        FirstPassDrainResult,
+        _batch_observability_entry,
+    )
+
+    entry = _batch_observability_entry(
+        {
+            "job": {"cursor": 5, "reserve_cursor": 5, "lease_generation": 9},
+            "batchIds": ["TW:2330", "TW:2317"],
+            "batchCounts": {"ok": 1, "partial": 0, "failed": 0},
+            "budgetStopped": True,
+            "releasedUnstarted": 1,
+            "durationMs": 61_000,
+        }
+    )
+
+    def fake_drain(**_kwargs):
+        return FirstPassDrainResult(
+            outcome="max_batches_reached",
+            user_id="owner-1",
+            job_id="fpj_1",
+            batches_run=1,
+            symbols_processed=1,
+            batches=[entry],
+        )
+
+    monkeypatch.setattr(
+        "app.services.tw_research.first_pass_drain.drain_authorized_first_pass",
+        fake_drain,
+    )
+    response = client.post(
+        "/api/tw-research/first-pass/drain",
+        json={"dryRun": False, "maxBatches": 1, "batchSize": 5},
+        headers={"X-Tw-Research-First-Pass-Drain-Token": "real-drain-token-abc123"},
+    )
+    assert response.status_code == 200
+    batches = response.json()["batches"]
+    assert len(batches) == 1
+    assert set(batches[0]) == _BATCH_KEYS
+    assert batches[0]["budgetStopped"] is True
+    assert batches[0]["releasedUnstarted"] == 1
+    assert batches[0]["cursorAfter"] == 5
+    assert batches[0]["jobSnapshot"] == "post_complete"
+
+
+def test_drain_result_keys_are_declared_response_fields() -> None:
+    """Pydantic drops undeclared keys; as_dict() must not drift from the schema."""
+    from app.schemas.tw_research import FirstPassDrainResponse
+    from app.services.tw_research.first_pass_drain import FirstPassDrainResult
+
+    result = FirstPassDrainResult(
+        outcome="x",
+        user_id="u",
+        preflight={"availability": {}},
+        batches=[{}],
+    )
+    undeclared = set(result.as_dict()) - set(FirstPassDrainResponse.model_fields)
+    assert undeclared == set()
+
+
 def test_pause_resume_route_maps_conflict_to_409(monkeypatch) -> None:
     from app.services.tw_research.research_run import ResearchRunConflict
 
