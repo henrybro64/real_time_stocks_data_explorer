@@ -136,6 +136,7 @@ class FirstPassDrainResponse(BaseModel):
     userId: str
     researchRunId: str | None = None
     jobId: str | None = None
+    technicalScanId: str | None = None
     phase: str | None = None
     status: str | None = None
     scheduleEnabled: bool = False
@@ -146,6 +147,8 @@ class FirstPassDrainResponse(BaseModel):
     alreadyComplete: bool = False
     dryRun: bool = False
     notes: list[str] = Field(default_factory=list)
+    # Per-batch observability (#360); bounded to <=25 entries per tick.
+    batches: list[dict[str, Any]] = Field(default_factory=list)
     stopsAtAnalystGate: bool = True
     notionWrites: bool = False
     phase2AutoStart: bool = False
