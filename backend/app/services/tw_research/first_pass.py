@@ -85,7 +85,7 @@ STEP_OUTPUTS: Mapping[str, tuple[str, ...]] = {
     "institutional_5d": (),
     "margin": ("margin_utilization",),
     "tdcc_holders_ge_400_lots": (),
-    "official_pe": ("official_pb", "official_dividend_yield", "ttm_eps"),
+    "official_pe": ("official_pb", "official_dividend_yield", "ttm_eps", "peg"),
 }
 
 # Stable per-symbol field set for completed first-pass payloads (#394).
@@ -535,16 +535,28 @@ def _provenance_from_mapping(field_name: str, raw: Mapping[str, Any]) -> Provena
 def _provenance_from_mapping_any_status(
     field_name: str, raw: Mapping[str, Any]
 ) -> ProvenanceField | None:
-    """Copy a prior field preserving status/reason/source/source_as_of/captured_at (#394)."""
+    """Copy a prior field preserving status/reason/source/source_as_of/captured_at (#394).
+
+    Missing ``source`` or ``captured_at`` returns None so the whole step re-runs
+    instead of inventing placeholders.
+    """
     status = str(raw.get("status") or "")
     if status not in {"ok", "partial", "unavailable"}:
+        return None
+    source_raw = raw.get("source")
+    if source_raw is None or str(source_raw).strip() == "":
+        return None
+    captured_raw = raw.get("captured_at")
+    if captured_raw is None:
+        captured_raw = raw.get("capturedAt")
+    if captured_raw is None or str(captured_raw).strip() == "":
         return None
     return ProvenanceField(
         field=str(raw.get("field") or field_name),
         status=status,  # type: ignore[arg-type]
-        source=str(raw.get("source") or "reused_prior"),
+        source=str(source_raw),
         source_as_of=raw.get("source_as_of") or raw.get("sourceAsOf"),
-        captured_at=str(raw.get("captured_at") or raw.get("capturedAt") or ""),
+        captured_at=str(captured_raw),
         freshness_class=str(
             raw.get("freshness_class") or raw.get("freshnessClass") or "reused"
         ),
