@@ -79,6 +79,38 @@ _PRICE_BASIS_SOURCE = "tw_research.price_basis"
 # overrun; hard backstops remain curl 150s < Job 180s < lease 300s.
 DEFAULT_SYMBOL_DEADLINE_SECONDS = 45.0
 
+# Per-step companion fields produced by the same enrich helper (#394).
+# Outputs are copied only when THAT step is reused — never from another step.
+STEP_OUTPUTS: Mapping[str, tuple[str, ...]] = {
+    "institutional_5d": (),
+    "margin": ("margin_utilization",),
+    "tdcc_holders_ge_400_lots": (),
+    "official_pe": ("official_pb", "official_dividend_yield", "ttm_eps"),
+}
+
+# Stable per-symbol field set for completed first-pass payloads (#394).
+CANONICAL_FIRST_PASS_FIELDS: frozenset[str] = frozenset(
+    {
+        "debt_metrics",
+        "gross_operating_net_margins",
+        "historical_pe_pb_range",
+        "institutional_5d",
+        "latest_completed_close",
+        "margin",
+        "margin_utilization",
+        "monthly_revenue_yoy_mom",
+        "official_dividend_yield",
+        "official_pb",
+        "official_pe",
+        "operating_cash_flow",
+        "peg",
+        "relative_price_basis",
+        "second_pass_macd_kd",
+        "tdcc_holders_ge_400_lots",
+        "ttm_eps",
+    }
+)
+
 # Permanent / non-retryable field reason markers (substring match, lowercased).
 # programming_error is a distinct class (see classify_field_reason) — not listed here.
 _PERMANENT_FIELD_REASON_MARKERS = (
@@ -498,6 +530,66 @@ def _provenance_from_mapping(field_name: str, raw: Mapping[str, Any]) -> Provena
         reason=raw.get("reason"),
         value=raw.get("value"),
     )
+
+
+def _provenance_from_mapping_any_status(
+    field_name: str, raw: Mapping[str, Any]
+) -> ProvenanceField | None:
+    """Copy a prior field preserving status/reason/source/source_as_of/captured_at (#394)."""
+    status = str(raw.get("status") or "")
+    if status not in {"ok", "partial", "unavailable"}:
+        return None
+    return ProvenanceField(
+        field=str(raw.get("field") or field_name),
+        status=status,  # type: ignore[arg-type]
+        source=str(raw.get("source") or "reused_prior"),
+        source_as_of=raw.get("source_as_of") or raw.get("sourceAsOf"),
+        captured_at=str(raw.get("captured_at") or raw.get("capturedAt") or ""),
+        freshness_class=str(
+            raw.get("freshness_class") or raw.get("freshnessClass") or "reused"
+        ),
+        reason=raw.get("reason"),
+        value=raw.get("value"),
+    )
+
+
+def _try_reuse_step(
+    field_name: str,
+    *,
+    prior_fields: Mapping[str, Any],
+    scratch: EnrichmentResult,
+) -> bool:
+    """Reuse a step's primary (ok-only) plus every declared STEP_OUTPUT (#394).
+
+    Returns True when the step was reused and the caller should skip ``action()``.
+    Re-runs the whole step when any declared output is missing from prior_fields
+    or carries a retryable reason.
+    """
+    prior_raw = prior_fields.get(field_name)
+    if not isinstance(prior_raw, Mapping):
+        return False
+    primary = _provenance_from_mapping(field_name, prior_raw)
+    if primary is None:
+        return False
+
+    outputs = STEP_OUTPUTS.get(field_name, ())
+    copied_outputs: list[tuple[str, ProvenanceField]] = []
+    for sibling in outputs:
+        sibling_raw = prior_fields.get(sibling)
+        if not isinstance(sibling_raw, Mapping):
+            return False
+        if field_reason_is_retryable(sibling_raw.get("reason")):
+            return False
+        sibling_field = _provenance_from_mapping_any_status(sibling, sibling_raw)
+        if sibling_field is None:
+            return False
+        copied_outputs.append((sibling, sibling_field))
+
+    scratch.fields[field_name] = primary
+    for sibling, sibling_field in copied_outputs:
+        if sibling not in scratch.fields:
+            scratch.fields[sibling] = sibling_field
+    return True
 
 
 def _collect_symbol_with_diagnostics(  # NOSONAR(S107) mirrors _collect_one loader fan-in
@@ -940,21 +1032,9 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
     ]
     with collector_deadline_scope(deadline_at, mono):
         for field_name, source, freshness_class, action in steps:
-            reused = None
-            prior_raw = prior_fields.get(field_name)
-            if isinstance(prior_raw, Mapping):
-                reused = _provenance_from_mapping(field_name, prior_raw)
-            if reused is not None:
-                scratch.fields[field_name] = reused
-                # Valuation helper may also set official_pb / yield siblings.
-                for sibling in ("official_pb", "official_dividend_yield", "ttm_eps"):
-                    sibling_raw = prior_fields.get(sibling)
-                    if sibling in scratch.fields:
-                        continue
-                    if isinstance(sibling_raw, Mapping):
-                        sibling_reused = _provenance_from_mapping(sibling, sibling_raw)
-                        if sibling_reused is not None:
-                            scratch.fields[sibling] = sibling_reused
+            if _try_reuse_step(
+                field_name, prior_fields=prior_fields, scratch=scratch
+            ):
                 continue
             try:
                 check_collector_deadline()
