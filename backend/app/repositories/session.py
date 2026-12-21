@@ -6,7 +6,7 @@ import hashlib
 import json
 from typing import Any, Callable, TypeVar
 
-from sqlalchemy import func, insert as sa_insert, select, tuple_
+from sqlalchemy import func, insert as sa_insert, select, text, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -68,6 +68,22 @@ class _ProvenancePlan:
     skipped_final: int
 
 
+def _acquire_provenance_lock(session: Session, *, model: Any, market: str) -> None:
+    """Serialize read/plan/write per (table, market) on Postgres (#396).
+
+    Prevents concurrent writers (e.g. capture vs scheduler or live fallback)
+    from planning revisions against the same stale row or racing on inserts.
+    """
+    bind = session.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    lock_key = f"taiwan_daily_provenance:{model.__tablename__}:{market}"
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+        {"lock_key": lock_key},
+    )
+
+
 def _plan_provenance(
     session: Session,
     *,
@@ -81,9 +97,6 @@ def _plan_provenance(
     """One SELECT per chunk; hashes are compared in Python, not per-row SQL."""
     fields = provenance.value_fields
     pairs = [(payload["symbol"], payload["date"]) for payload in payloads]
-    # Unlocked read: a concurrent writer of the same row could make a revision's
-    # old values slightly stale. Acceptable because the worker is the only
-    # regular writer (once a day) and the page fallback persists final rows only.
     rows = session.execute(
         select(
             model.id,
@@ -119,9 +132,15 @@ def _plan_provenance(
                 skipped_final += 1
                 continue
             old_values = daily_values_snapshot(previous, fields)
+            retained_preliminary = False
             for field in fields:
                 if field in preserve and new_values[field] is None:
                     new_values[field] = old_values[field]
+                    if not was_final and old_values[field] is not None:
+                        retained_preliminary = True
+            # Never promote a row to final when a partial refresh retains
+            # preliminary values from a missing feed (#396).
+            row_fetched_at = previous.source_fetched_at if retained_preliminary else fetched_at
             old_hash = previous.value_hash or daily_value_hash(old_values)
             new_hash = daily_value_hash(new_values)
             revision_count = int(previous.revision_count or 0)
@@ -140,17 +159,18 @@ def _plan_provenance(
                         "old_values_json": old_values,
                         "new_values_json": new_values,
                         "previous_source_fetched_at": previous.source_fetched_at,
-                        "new_source_fetched_at": fetched_at,
+                        "new_source_fetched_at": row_fetched_at,
                         "was_final_before_change": was_final,
                     }
                 )
         else:
+            row_fetched_at = fetched_at
             new_hash = daily_value_hash(new_values)
         planned.append(
             {
                 **payload,
                 "value_hash": new_hash,
-                "source_fetched_at": fetched_at,
+                "source_fetched_at": row_fetched_at,
                 "first_seen_at": fetched_at,
                 "last_seen_at": fetched_at,
                 "revision_count": revision_count,
@@ -302,6 +322,8 @@ def upsert_market_symbol_date_rows(
     revised = 0
     skipped_final = 0
     with session_factory() as session:
+        if provenance is not None:
+            _acquire_provenance_lock(session, model=model, market=market)
         insert = _dialect_insert(session)
         if insert is None:
             return _upsert_market_symbol_date_rows_individually(

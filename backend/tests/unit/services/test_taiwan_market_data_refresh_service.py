@@ -949,6 +949,43 @@ def test_sampler_on_saturday_retries_when_only_thursday_is_stored(monkeypatch) -
     assert service._last_scheduler_local_date is None
 
 
+def test_refresh_extends_window_to_include_finality_target_after_long_holiday(
+    monkeypatch,
+) -> None:
+    """A holiday closure longer than recent_days must still probe the finality target."""
+    # Closure: Mon Jul 13 .. Fri Jul 17 (5 weekdays), recent_days=3.
+    # On Mon Jul 20 08:30 Taipei, target_day is Fri Jul 10 (6 weekdays back).
+    holidays = frozenset({date(2026, 7, d) for d in range(13, 18)})
+    _stub_tw_holidays(monkeypatch, holidays)
+    probed: list[date] = []
+    reopening = datetime(2026, 7, 20, 0, 30, tzinfo=UTC)  # Mon 08:30 Taipei
+
+    def _inst_fetcher(day: date):
+        probed.append(day)
+        return {"stat": "OK", "date": day.strftime("%Y%m%d"), "data": []}
+
+    service = TaiwanMarketDataRefreshService(
+        institutional_repository=FakeInstitutionalRepo(),
+        margin_short_repository=FakeMarginRepo(),
+        now_provider=lambda: reopening,
+        twse_institutional_fetcher=_inst_fetcher,
+        tpex_institutional_fetcher=lambda _d: {"tables": []},
+        twse_margin_fetcher=lambda _d: {"tables": []},
+        twse_borrowed_short_fetcher=lambda _d: {"data": []},
+        twse_close_fetcher=lambda _d: {"tables": []},
+        tpex_margin_fetcher=lambda _d: {"tables": []},
+        tpex_borrowed_short_fetcher=lambda _d: {"aaData": []},
+    )
+
+    service.refresh_recent(
+        trigger="scheduler",
+        recent_days=3,
+        must_include_date=date(2026, 7, 10),
+    )
+
+    assert date(2026, 7, 10) in probed
+
+
 def test_refresh_stamps_each_upsert_with_fetch_time() -> None:
     fixed_now = datetime(2026, 7, 10, 1, 0, tzinfo=UTC)
     institutional_repo = FakeInstitutionalRepo()

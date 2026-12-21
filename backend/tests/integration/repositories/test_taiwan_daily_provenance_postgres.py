@@ -119,5 +119,7 @@ def test_postgres_margin_partial_upsert_preserves_values_without_revision() -> N
         row = session.execute(select(TaiwanMarginShortDaily)).scalar_one()
         revisions = session.execute(select(TaiwanMarginShortDailyRevision)).scalars().all()
     assert row.borrowed_short_balance_lots == pytest.approx(4.0)
-    assert row.source_fetched_at == FINAL_FETCH
+    # Retained preliminary field keeps source_fetched_at preliminary (#396).
+    assert row.source_fetched_at == PRELIMINARY_FETCH
+    assert row.last_seen_at == FINAL_FETCH
     assert revisions == []

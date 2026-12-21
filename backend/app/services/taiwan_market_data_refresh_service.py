@@ -208,12 +208,15 @@ class TaiwanMarketDataRefreshService:
         trigger: str,
         include_institutional: bool = True,
         include_margin_short: bool = True,
+        must_include_date: date | None = None,
     ) -> TaiwanMarketDataRefreshSummary:
         started = self._now_provider()
         started_at_perf = perf_counter()
         requested_days = max(days, 1)
         start_date = candidate_start_date(started)
         window_days = max(requested_days * 2, requested_days + 14)
+        if must_include_date is not None and must_include_date <= start_date:
+            window_days = max(window_days, (start_date - must_include_date).days + 1)
         results: list[DatasetDayResult] = []
 
         logger.info(
@@ -235,13 +238,15 @@ class TaiwanMarketDataRefreshService:
             if include_margin_short:
                 for market in _MARKETS:
                     results.append(self._refresh_margin_short_day(market, current_date))
-            # Stop once we have covered enough weekday probes for the requested history.
+            # Stop once we have covered enough weekday probes for the requested history
+            # AND reached any explicit finality target (e.g. after a long holiday closure).
             weekday_count = sum(
                 1
                 for offset in range((start_date - current_date).days + 1)
                 if (start_date - timedelta(days=offset)).weekday() < 5
             )
-            if weekday_count >= requested_days:
+            covered_target = must_include_date is None or current_date <= must_include_date
+            if weekday_count >= requested_days and covered_target:
                 break
 
         finished = self._now_provider()
@@ -266,10 +271,18 @@ class TaiwanMarketDataRefreshService:
         )
         return summary
 
-    def refresh_recent(self, *, trigger: str, recent_days: int = _DEFAULT_RECENT_DAYS) -> (
-        TaiwanMarketDataRefreshSummary
-    ):
-        return self.refresh(days=max(recent_days, 1), trigger=trigger)
+    def refresh_recent(
+        self,
+        *,
+        trigger: str,
+        recent_days: int = _DEFAULT_RECENT_DAYS,
+        must_include_date: date | None = None,
+    ) -> TaiwanMarketDataRefreshSummary:
+        return self.refresh(
+            days=max(recent_days, 1),
+            trigger=trigger,
+            must_include_date=must_include_date,
+        )
 
     def _refresh_institutional_day(self, market: TWBoard, current_date: date) -> DatasetDayResult:
         if not self._institutional_repository.is_available():
@@ -597,11 +610,12 @@ class TaiwanMarketDataRefreshService:
                             },
                         )
                         return JOB_TICK_INCOMPLETE
+                    target_day = latest_final_trading_day(now)
                     summary = self.refresh_recent(
                         trigger="scheduler",
                         recent_days=recent_days,
+                        must_include_date=target_day,
                     )
-                    target_day = latest_final_trading_day(now)
                     if self._current_trading_day_stored(summary, target_day):
                         self._last_scheduler_local_date = local_day
                         remember_daily_job(

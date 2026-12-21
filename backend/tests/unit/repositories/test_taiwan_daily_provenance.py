@@ -275,6 +275,8 @@ def test_margin_partial_refresh_keeps_existing_values_and_is_not_a_revision() ->
         fetched_at=FINAL_FETCH,
     )
     assert partial.revised == 0
+    # Retaining a preliminary field must not promote the row to final (#396).
+    assert repo.has_final_rows(market="TWSE", trade_date=date(2026, 7, 9)) is False
 
     revised = repo.upsert_records(
         market="TWSE",
@@ -288,11 +290,21 @@ def test_margin_partial_refresh_keeps_existing_values_and_is_not_a_revision() ->
         revision = session.execute(select(TaiwanMarginShortDailyRevision)).scalar_one()
     assert row.borrowed_short_balance_lots == pytest.approx(4.0)
     assert row.margin_balance_lots == pytest.approx(20.0)
+    assert _utc(row.source_fetched_at) == PRELIMINARY_FETCH
+    assert repo.has_final_rows(market="TWSE", trade_date=date(2026, 7, 9)) is False
     assert revision.old_values_json["margin_balance_lots"] == 12
     assert revision.new_values_json["margin_balance_lots"] == 20
     assert revision.new_values_json["borrowed_short_balance_lots"] == 4
-    # The unchanged partial upsert above was already a post-cutoff fetch.
-    assert revision.was_final_before_change is True
+    assert revision.was_final_before_change is False
+
+    # A full post-cutoff refresh supplies all fields and promotes the row to final.
+    repo.upsert_records(
+        market="TWSE",
+        source="twse",
+        records=[_margin(margin_lots=20.0, borrowed=4.0)],
+        fetched_at=FINAL_FETCH,
+    )
+    assert repo.has_final_rows(market="TWSE", trade_date=date(2026, 7, 9)) is True
 
 
 def test_has_final_rows_reflects_fetch_time() -> None:
