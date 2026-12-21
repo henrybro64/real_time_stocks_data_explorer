@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
@@ -168,12 +168,14 @@ def test_margin_short_nullable_migration_downgrade_drops_partial_rows(
     assert margin_columns["margin_balance_lots"]["nullable"] is False
     assert margin_columns["borrowed_short_balance_lots"]["nullable"] is False
 
-    session_local = sessionmaker(bind=engine)
-    with session_local() as session:
-        rows = session.query(TaiwanMarginShortDaily).all()
-        assert len(rows) == 1
-        assert rows[0].symbol == "2330"
-        assert rows[0].borrowed_short_balance_lots == pytest.approx(2.0)
+    # The ORM model carries newer columns (#396); read the downgraded table directly.
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text("SELECT symbol, borrowed_short_balance_lots FROM taiwan_margin_short_daily")
+        ).all()
+    assert len(rows) == 1
+    assert rows[0].symbol == "2330"
+    assert rows[0].borrowed_short_balance_lots == pytest.approx(2.0)
 
 
 def test_taiwan_margin_short_daily_prevents_duplicate_market_symbol_date(

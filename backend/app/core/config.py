@@ -120,8 +120,18 @@ class Settings(BaseSettings):
     taiwan_market_data_refresh_days: int = Field(default=120, ge=1, le=360)
     taiwan_market_data_refresh_recent_days: int = Field(default=7, ge=1, le=30)
     taiwan_market_data_refresh_poll_seconds: int = Field(default=3600, ge=300)
-    taiwan_market_data_refresh_hour: int = Field(default=18, ge=0, le=23)
     taiwan_market_data_timezone: str = Field(default="Asia/Taipei")
+    # Daily institutional / margin rows for trading day T are final only when
+    # fetched at/after this local time (Asia/Taipei, HH:MM) on the next TW
+    # trading day after T (#396). The refresh worker also waits for it.
+    taiwan_daily_final_after_next_trading_day_local: str = Field(
+        default="08:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$"
+    )
+    # Day T still not final by this local time on T's next trading day logs a
+    # ``taiwan_market_data.finality.missed`` warning (#396).
+    taiwan_daily_finality_alert_after_next_trading_day_local: str = Field(
+        default="09:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$"
+    )
     taiwan_market_data_capture_token: str = Field(default="")
     # Taiwan research post-market scheduler (#330). Disabled until a real token
     # is configured and the CronJob is unsuspended with explicit approval.

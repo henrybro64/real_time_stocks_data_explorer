@@ -1525,7 +1525,8 @@ def test_service_parses_twse_tables_envelope_end_to_end() -> None:
         twse_margin_fetcher=lambda _target_date: margin_payload,
         twse_borrowed_short_fetcher=lambda _target_date: borrowed_payload,
         twse_close_fetcher=_twse_close_payload,
-        now_provider=lambda: datetime(2026, 8, 1, 1, 0, tzinfo=UTC),
+        # Monday 09:00 Taipei: the fixtures' Friday 2026-07-31 is final (#396).
+        now_provider=lambda: datetime(2026, 8, 3, 1, 0, tzinfo=UTC),
     )
 
     result = service.get_margin_short("TW:1303", days=1)
@@ -1552,7 +1553,8 @@ def test_service_parses_tpex_fixture_payloads_end_to_end() -> None:
             price="510",
             market_label="櫃檯買賣中心",
         ),
-        now_provider=lambda: datetime(2026, 8, 1, 1, 0, tzinfo=UTC),
+        # Monday 09:00 Taipei: the fixtures' Friday 2026-07-31 is final (#396).
+        now_provider=lambda: datetime(2026, 8, 3, 1, 0, tzinfo=UTC),
     )
 
     result = service.get_margin_short("TW:6488", days=1)
@@ -1824,9 +1826,21 @@ class FakeMarginShortStore:
         )
         return rows[: max(limit, 1)]
 
-    def upsert_records(self, *, market: str, source: str, records: list) -> object:
+    def upsert_records(
+        self,
+        *,
+        market: str,
+        source: str,
+        records: list,
+        fetched_at: datetime | None = None,
+    ) -> object:
         self.upsert_calls.append(
-            {"market": market, "source": source, "records": list(records)}
+            {
+                "market": market,
+                "source": source,
+                "records": list(records),
+                "fetched_at": fetched_at,
+            }
         )
         return {"inserted": len(records), "updated": 0}
 
@@ -1838,6 +1852,7 @@ def _margin_stored_row(
     trade_date: date,
     margin_balance_lots: float = 31_000.0,
     name: str = "南亞",
+    source_fetched_at: datetime | None = None,
 ):
     from types import SimpleNamespace
 
@@ -1853,6 +1868,7 @@ def _margin_stored_row(
         borrowed_short_balance_change_lots=10.0,
         borrowed_short_balance_change_amount_10k=20,
         source="test-store",
+        source_fetched_at=source_fetched_at,
     )
 
 

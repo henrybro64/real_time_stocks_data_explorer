@@ -153,7 +153,7 @@ def _taiwan(monkeypatch):
         taiwan_market_data_refresh_service as service,
     )
 
-    return service, lambda: service._run_sampler(3600, 18, 7)
+    return service, lambda: service._run_sampler(3600, 7)
 
 
 def _archive(monkeypatch):

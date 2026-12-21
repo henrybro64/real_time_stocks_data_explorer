@@ -198,6 +198,37 @@ class TaiwanMarketDailyColumns(TimestampedRowMixin):
     date: Mapped[date] = mapped_column(Date(), nullable=False)
     name: Mapped[str | None] = mapped_column(String(128), nullable=True)
     source: Mapped[str] = mapped_column(Text, nullable=False)
+    # Provenance (#396). A NULL source_fetched_at is a legacy row and is treated
+    # as final (see app.services.taiwan_daily_finality and migration 0030).
+    source_fetched_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    first_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    value_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    revision_count: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+
+
+class TaiwanMarketDailyRevisionColumns:
+    """Preserved value change of one Taiwan daily row (#396)."""
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    market: Mapped[str] = mapped_column(String(8), nullable=False)
+    symbol: Mapped[str] = mapped_column(String(32), nullable=False)
+    date: Mapped[date] = mapped_column(Date(), nullable=False)
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    old_value_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    new_value_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    old_values_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    new_values_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    previous_source_fetched_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    new_source_fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    was_final_before_change: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
 
 def _taiwan_daily_table_args(unique_name: str) -> tuple:
@@ -243,6 +274,56 @@ class TaiwanMarginShortDaily(TaiwanMarketDailyColumns, Base):
     )
     borrowed_short_balance_change_amount_10k: Mapped[int | None] = mapped_column(
         nullable=True,
+    )
+
+
+class TaiwanInstitutionalDailyRevision(TaiwanMarketDailyRevisionColumns, Base):
+    __tablename__ = "taiwan_institutional_daily_revisions"
+    __table_args__ = (
+        Index(
+            "ix_taiwan_institutional_daily_revisions_row_changed",
+            "daily_row_id",
+            "changed_at",
+        ),
+        Index(
+            "ix_taiwan_institutional_daily_revisions_market_date",
+            "market",
+            "date",
+        ),
+    )
+
+    daily_row_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "taiwan_institutional_daily.id",
+            name="fk_taiwan_institutional_daily_rev_row",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+
+
+class TaiwanMarginShortDailyRevision(TaiwanMarketDailyRevisionColumns, Base):
+    __tablename__ = "taiwan_margin_short_daily_revisions"
+    __table_args__ = (
+        Index(
+            "ix_taiwan_margin_short_daily_revisions_row_changed",
+            "daily_row_id",
+            "changed_at",
+        ),
+        Index(
+            "ix_taiwan_margin_short_daily_revisions_market_date",
+            "market",
+            "date",
+        ),
+    )
+
+    daily_row_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "taiwan_margin_short_daily.id",
+            name="fk_taiwan_margin_short_daily_rev_row",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
     )
 
 

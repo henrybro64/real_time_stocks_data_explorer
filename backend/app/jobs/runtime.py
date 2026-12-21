@@ -88,7 +88,6 @@ def start_enabled_background_jobs() -> None:
     else:
         taiwan_market_data_refresh_service.start_background_sampler(
             settings.taiwan_market_data_refresh_poll_seconds,
-            refresh_hour=settings.taiwan_market_data_refresh_hour,
             recent_days=settings.taiwan_market_data_refresh_recent_days,
         )
         register_background_job(

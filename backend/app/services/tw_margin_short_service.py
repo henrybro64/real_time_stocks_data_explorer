@@ -26,6 +26,12 @@ from typing import TYPE_CHECKING, Callable, Literal, Protocol
 
 from app.core.diagnostics import elapsed_ms
 from app.services.http_client import HttpFetchError
+from app.services.taiwan_daily_finality import (
+    final_rows_only,
+    is_final,
+    latest_final_trading_day,
+    non_final_headroom_days,
+)
 from app.services.taiwan_history_scan import (
     RESULT_CACHE_TTL,
     calendar_window_for_weekdays,
@@ -126,6 +132,7 @@ class MarginShortDailyStore(Protocol):
         market: str,
         source: str,
         records: list[TaiwanMarginShortRecord],
+        fetched_at: datetime | None = None,
     ) -> object: ...
 
 
@@ -371,7 +378,9 @@ class TaiwanMarginShortService:
                 unknown_market_error=_UNKNOWN_TW_MARKET_ERROR,
             )
             self._close_fetch_enabled = True
-            start_date = candidate_start_date(now)
+            # Only FINAL days are servable (#396); day T stays hidden until its
+            # next trading day cutoff, and a live probe never starts after it.
+            start_date = min(candidate_start_date(now), latest_final_trading_day(now))
             store = self._resolve_store()
             store_ready = store is not None and store.is_available()
 
@@ -382,6 +391,7 @@ class TaiwanMarginShortService:
                     symbol=symbol,
                     requested_days=requested_days,
                     start_date=start_date,
+                    now=now,
                 )
             return self._compute_live_only(
                 stock_id=stock.id,
@@ -389,6 +399,7 @@ class TaiwanMarginShortService:
                 symbol=symbol,
                 requested_days=requested_days,
                 start_date=start_date,
+                now=now,
             )
 
         return get_cached_or_compute(
@@ -407,6 +418,7 @@ class TaiwanMarginShortService:
         symbol: str,
         requested_days: int,
         start_date: date,
+        now: datetime,
     ) -> TaiwanMarginShortResult:
         stored = self._load_stored_history(
             market=market,
@@ -429,8 +441,9 @@ class TaiwanMarginShortService:
             requested_days=requested_days,
             start_date=start_date,
         )
+        live_history = [record for record in live_history if is_final(record.date, now)]
         if live_history:
-            self._persist_live_fallback(market=market, records=live_history)
+            self._persist_live_fallback(market=market, records=live_history, fetched_at=now)
         history = _merge_history(stored, live_history, requested_days=requested_days)
         if not history and (
             successful_fetches == 0 or diagnostics.hard_failure_count > 0
@@ -489,6 +502,7 @@ class TaiwanMarginShortService:
         symbol: str,
         requested_days: int,
         start_date: date,
+        now: datetime,
     ) -> TaiwanMarginShortResult:
         diagnostics = _ScanDiagnostics()
 
@@ -513,6 +527,7 @@ class TaiwanMarginShortService:
             fetch_day=fetch_day,
             record_date=attrgetter("date"),
         )
+        history = [record for record in history if is_final(record.date, now)]
         # Soft-empty days (holiday / unpublished / symbol absent) count as
         # successful probes. Hard failures mixed into an otherwise empty
         # window must still raise — never return a normal empty history.
@@ -597,11 +612,12 @@ class TaiwanMarginShortService:
             rows = store.list_history(
                 market=market,
                 symbol=symbol,
-                limit=requested_days,
+                limit=requested_days + non_final_headroom_days(),
             )
         except Exception:  # noqa: BLE001 - store outages fall back to bounded live
             return []
-        records = [_record_from_stored_row(row) for row in rows]
+        final_rows = final_rows_only(rows)
+        records = [_record_from_stored_row(row) for row in final_rows[:requested_days]]
         records.reverse()
         return _dedupe_history_by_date(records)
 
@@ -610,8 +626,13 @@ class TaiwanMarginShortService:
         *,
         market: TWBoard,
         records: Sequence[TaiwanMarginShortRecord],
+        fetched_at: datetime,
     ) -> None:
-        """Best-effort heal of the store from bounded live rows (never fails the read)."""
+        """Best-effort heal of the store from bounded live rows (never fails the read).
+
+        Rows carry ``fetched_at`` so the finality rule (#396) decides whether
+        they are final; a pre-cutoff fetch stays non-final.
+        """
         if not records:
             return
         store = self._resolve_store()
@@ -622,6 +643,7 @@ class TaiwanMarginShortService:
                 market=market,
                 source=_source_for_market(market),
                 records=list(records),
+                fetched_at=fetched_at,
             )
         except Exception:  # noqa: BLE001 - store healing must not block detail reads
             return
@@ -2144,6 +2166,7 @@ def _stored_history_is_fresh(
     start_date: date,
     max_age_days: int | None = None,
 ) -> bool:
+    """``history`` holds final rows only; ``start_date`` is the newest final day (#396)."""
     if not history:
         return False
     try:

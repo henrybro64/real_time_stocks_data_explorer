@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from threading import Event, Lock, Thread
 from time import perf_counter
 from typing import Callable, Literal
@@ -14,7 +14,12 @@ from app.repositories.taiwan_market_daily_repository import (
     taiwan_margin_short_daily_repository,
 )
 from app.services.http_client import HttpFetchError
-from app.services.market_clock import MARKET_TIMEZONES, is_trading_day
+from app.services.taiwan_daily_finality import (
+    FinalityStatus,
+    check_missed_finality,
+    final_after_local_time,
+    latest_final_trading_day,
+)
 from app.services.taiwan_history_scan import (
     candidate_start_date,
     iter_candidate_weekdays,
@@ -49,9 +54,6 @@ _REQUIRED_DAY_FEEDS: tuple[tuple[DatasetKind, TWBoard], ...] = tuple(
     for dataset in ("institutional", "margin_short")
     for market in _MARKETS
 )
-# Lunar New Year closures can span more than a week. Match the institutional
-# lookback so a holiday does not get stuck waiting for a date that never trades.
-_TRADING_DAY_LOOKBACK = 21
 
 PayloadFetcher = Callable[[date], object]
 NowProvider = Callable[[], datetime]
@@ -126,6 +128,7 @@ class TaiwanMarketDataRefreshService:
         self._stop_event = Event()
         self._thread: Thread | None = None
         self._last_scheduler_local_date: date | None = None
+        self.last_finality_status: tuple[FinalityStatus, ...] = ()
 
     @staticmethod
     def _day_result(
@@ -156,7 +159,6 @@ class TaiwanMarketDataRefreshService:
         self,
         poll_seconds: int,
         *,
-        refresh_hour: int,
         recent_days: int,
     ) -> None:
         if (
@@ -177,7 +179,7 @@ class TaiwanMarketDataRefreshService:
             self._stop_event.clear()
             self._thread = Thread(
                 target=self._run_sampler,
-                args=(poll_seconds, refresh_hour, recent_days),
+                args=(poll_seconds, recent_days),
                 name="taiwan-market-data-refresh",
                 daemon=True,
             )
@@ -187,7 +189,7 @@ class TaiwanMarketDataRefreshService:
                 extra={
                     "event": "taiwan_market_data.sampler.started",
                     "poll_seconds": poll_seconds,
-                    "refresh_hour": refresh_hour,
+                    "final_after_local": final_after_local_time().strftime("%H:%M"),
                     "recent_days": recent_days,
                 },
             )
@@ -283,6 +285,7 @@ class TaiwanMarketDataRefreshService:
             if market == "TPEx"
             else self._twse_institutional_fetcher
         )
+        fetched_at = self._now_provider()
         try:
             payload = fetcher(current_date)
         except HttpFetchError as exc:
@@ -321,6 +324,7 @@ class TaiwanMarketDataRefreshService:
                 market=market,
                 source=source,
                 records=records,
+                fetched_at=fetched_at,
             )
         except Exception as exc:  # noqa: BLE001 - continue job on single-day failure
             logger.exception(
@@ -423,6 +427,7 @@ class TaiwanMarketDataRefreshService:
             borrowed_fetcher = self._twse_borrowed_short_fetcher
             payload_kind = "twse"
 
+        fetched_at = self._now_provider()
         margin_payload, margin_error, margin_status = self._fetch_optional_core_payload(
             margin_fetcher,
             current_date,
@@ -486,6 +491,7 @@ class TaiwanMarketDataRefreshService:
                 market=market,
                 source=source,
                 records=records,
+                fetched_at=fetched_at,
             )
         except Exception as exc:  # noqa: BLE001 - continue job on single-day failure
             logger.exception(
@@ -513,7 +519,23 @@ class TaiwanMarketDataRefreshService:
             rows_updated=stats.updated,
         )
 
-    def _run_sampler(self, poll_seconds: int, refresh_hour: int, recent_days: int) -> None:
+    def check_finality(self, now: datetime) -> list[FinalityStatus]:
+        """Warn when the latest alertable trading day is not final for every feed (#396)."""
+        repositories = {
+            "institutional": self._institutional_repository,
+            "margin_short": self._margin_short_repository,
+        }
+        statuses = check_missed_finality(
+            now,
+            has_final_rows=lambda dataset, market, trade_date: repositories[
+                dataset
+            ].has_final_rows(market=market, trade_date=trade_date),
+            feeds=_REQUIRED_DAY_FEEDS,
+        )
+        self.last_finality_status = tuple(statuses)
+        return statuses
+
+    def _run_sampler(self, poll_seconds: int, recent_days: int) -> None:
         from app.core.config import settings
         from app.jobs.health import JOB_TICK_INCOMPLETE, run_guarded_tick
         from app.services.job_leader_lock import (
@@ -535,18 +557,26 @@ class TaiwanMarketDataRefreshService:
                 )
                 if token is None:
                     return JOB_TICK_INCOMPLETE
+                now = self._now_provider()
                 try:
-                    now = self._now_provider()
+                    return _leader_tick(token, now)
+                finally:
+                    self.check_finality(self._now_provider())
+
+            def _leader_tick(token: str, now: datetime) -> object:
+                try:
                     local_now = now.astimezone(local_tz)
-                    local_hour = local_now.hour
                     local_day = local_now.date()
-                    if local_hour < refresh_hour:
+                    # Rows fetched before the cutoff are not final (#396), so the
+                    # daily run waits for it instead of a fixed publish hour.
+                    final_after = final_after_local_time()
+                    if local_now.time() < final_after:
                         logger.info(
-                            "Taiwan market data refresh skipped before local publish hour",
+                            "Taiwan market data refresh skipped before finality cutoff",
                             extra={
-                                "event": "taiwan_market_data.scheduler.skipped_before_hour",
-                                "local_hour": local_hour,
-                                "refresh_hour": refresh_hour,
+                                "event": "taiwan_market_data.scheduler.skipped_before_cutoff",
+                                "local_time": local_now.strftime("%H:%M"),
+                                "final_after_local": final_after.strftime("%H:%M"),
                                 "timezone": timezone_name,
                             },
                         )
@@ -571,7 +601,8 @@ class TaiwanMarketDataRefreshService:
                         trigger="scheduler",
                         recent_days=recent_days,
                     )
-                    if self._current_trading_day_stored(summary, local_day):
+                    target_day = latest_final_trading_day(now)
+                    if self._current_trading_day_stored(summary, target_day):
                         self._last_scheduler_local_date = local_day
                         remember_daily_job(
                             "taiwan-market-data-refresh",
@@ -583,6 +614,7 @@ class TaiwanMarketDataRefreshService:
                         extra={
                             "event": "taiwan_market_data.scheduler.retry_same_day",
                             "local_date": local_day.isoformat(),
+                            "target_trading_day": target_day.isoformat(),
                             "timezone": timezone_name,
                             "rows_upserted": summary.rows_upserted,
                             "error_count": summary.error_count,
@@ -599,24 +631,12 @@ class TaiwanMarketDataRefreshService:
                 event="taiwan_market_data.scheduler.failed",
                 tick=lambda: run_leader_tick("taiwan-market-data-refresh", _tick),
             )
-            # Only a leadership skip retries soon. "Before publish hour" and "already
-            # ran today" are incomplete too, but keep the normal poll (#292).
+            # Only a leadership skip retries soon. "Before finality cutoff" and
+            # "already ran today" are incomplete too, but keep the normal poll (#292).
             if self._stop_event.wait(
                 next_tick_wait_seconds("taiwan-market-data-refresh", poll_seconds)
             ):
                 return
-
-    @staticmethod
-    def _latest_taiwan_trading_day(local_day: date) -> date:
-        """Latest TW session on or before ``local_day``, including exchange holidays."""
-        target = local_day
-        tz = MARKET_TIMEZONES["TW"]
-        for _ in range(_TRADING_DAY_LOOKBACK):
-            probe = datetime.combine(target, time(12, 0), tzinfo=tz)
-            if is_trading_day("TW", probe):
-                return target
-            target -= timedelta(days=1)
-        return target
 
     @staticmethod
     def _feed_stored_for_date(result: DatasetDayResult, target_text: str) -> bool:
@@ -630,12 +650,14 @@ class TaiwanMarketDataRefreshService:
     @staticmethod
     def _current_trading_day_stored(
         summary: TaiwanMarketDataRefreshSummary,
-        local_day: date,
+        target_day: date,
     ) -> bool:
-        """True when every required feed persisted the latest TW trading day (#266)."""
-        target_text = TaiwanMarketDataRefreshService._latest_taiwan_trading_day(
-            local_day
-        ).isoformat()
+        """True when every required feed persisted ``target_day`` (#266).
+
+        The scheduler passes the latest FINAL trading day (#396); the run fetched
+        it after the cutoff, so stored rows for it are final.
+        """
+        target_text = target_day.isoformat()
         for dataset, market in _REQUIRED_DAY_FEEDS:
             matched = next(
                 (
