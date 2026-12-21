@@ -712,7 +712,7 @@ def test_sampler_runs_after_finality_cutoff_and_targets_previous_trading_day(
 
     def fake_refresh(**kwargs):
         calls.append(kwargs["trigger"])
-        # Friday is not final until Monday 08:00; Thursday is the target.
+        # Friday is not final until Saturday 08:00; Thursday is the target.
         return _stored_summary(local_day=date(2026, 7, 9))
 
     monkeypatch.setattr(service, "refresh_recent", fake_refresh)
@@ -790,13 +790,13 @@ def test_sampler_retries_same_day_when_trading_day_not_stored(monkeypatch) -> No
 def test_sampler_marks_holiday_done_from_latest_final_trading_day(monkeypatch) -> None:
     """A weekday holiday must not poll all day waiting for a date that never trades.
 
-    Monday is a holiday, so Friday is final only from Tuesday 08:00; on the
-    holiday itself the latest final day is Thursday.
+    Monday is a holiday; Friday has been final since Saturday 08:00, so it is
+    the latest final day on the holiday.
     """
     calls: list[str] = []
     reset_job_health_for_tests()
     holiday = date(2026, 7, 13)  # Monday
-    thursday = date(2026, 7, 9)
+    friday = date(2026, 7, 10)
     _stub_tw_holidays(monkeypatch, frozenset({holiday}))
     late = datetime(2026, 7, 13, 12, 0, tzinfo=UTC)  # 20:00 Asia/Taipei
     service = TaiwanMarketDataRefreshService(
@@ -807,7 +807,7 @@ def test_sampler_marks_holiday_done_from_latest_final_trading_day(monkeypatch) -
 
     def fake_refresh(**kwargs):
         calls.append(kwargs["trigger"])
-        return _stored_summary(local_day=thursday)
+        return _stored_summary(local_day=friday)
 
     monkeypatch.setattr(service, "refresh_recent", fake_refresh)
 
@@ -883,15 +883,15 @@ def test_sampler_retries_holiday_until_previous_trading_day_is_stored(monkeypatc
     )
 
 
-def test_sampler_after_holiday_targets_friday_from_tuesday_cutoff(monkeypatch) -> None:
+def test_sampler_on_saturday_morning_targets_friday(monkeypatch) -> None:
     calls: list[str] = []
     reset_job_health_for_tests()
-    _stub_tw_holidays(monkeypatch, frozenset({date(2026, 7, 13)}))
-    tuesday_morning = datetime(2026, 7, 14, 0, 30, tzinfo=UTC)  # Tue 08:30 Taipei
+    _stub_tw_holidays(monkeypatch)
+    saturday_morning = datetime(2026, 7, 11, 0, 15, tzinfo=UTC)  # Sat 08:15 Taipei
     service = TaiwanMarketDataRefreshService(
         institutional_repository=FakeInstitutionalRepo(),
         margin_short_repository=FakeMarginRepo(),
-        now_provider=lambda: tuesday_morning,
+        now_provider=lambda: saturday_morning,
     )
     monkeypatch.setattr(
         service,
@@ -914,7 +914,39 @@ def test_sampler_after_holiday_targets_friday_from_tuesday_cutoff(monkeypatch) -
     service._run_sampler(poll_seconds=1, recent_days=7)
 
     assert calls == ["scheduler"]
-    assert service._last_scheduler_local_date == date(2026, 7, 14)
+    assert service._last_scheduler_local_date == date(2026, 7, 11)
+
+
+def test_sampler_on_saturday_retries_when_only_thursday_is_stored(monkeypatch) -> None:
+    calls: list[str] = []
+    reset_job_health_for_tests()
+    _stub_tw_holidays(monkeypatch)
+    saturday_morning = datetime(2026, 7, 11, 0, 15, tzinfo=UTC)  # Sat 08:15 Taipei
+    service = TaiwanMarketDataRefreshService(
+        institutional_repository=FakeInstitutionalRepo(),
+        margin_short_repository=FakeMarginRepo(),
+        now_provider=lambda: saturday_morning,
+    )
+
+    def fake_refresh(**kwargs):
+        calls.append(kwargs["trigger"])
+        return _stored_summary(local_day=date(2026, 7, 9))
+
+    monkeypatch.setattr(service, "refresh_recent", fake_refresh)
+
+    wait_state = {"count": 0}
+
+    def fake_wait(timeout=None):
+        if timeout == 0:
+            wait_state["count"] += 1
+            return wait_state["count"] > 2
+        return False if wait_state["count"] <= 2 else True
+
+    monkeypatch.setattr(service._stop_event, "wait", fake_wait)
+    service._run_sampler(poll_seconds=1, recent_days=7)
+
+    assert calls == ["scheduler", "scheduler"]
+    assert service._last_scheduler_local_date is None
 
 
 def test_refresh_stamps_each_upsert_with_fetch_time() -> None:

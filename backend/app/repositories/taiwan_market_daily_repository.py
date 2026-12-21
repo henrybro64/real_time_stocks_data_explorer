@@ -11,7 +11,7 @@ from app.db.models import (
     TaiwanMarginShortDaily,
     TaiwanMarginShortDailyRevision,
 )
-from app.services.taiwan_daily_finality import FinalityFilter, finality_cutoff
+from app.services.taiwan_daily_finality import FinalityFilter, finality_cutoff, is_final
 from app.services.tw_institutional_service import TaiwanInstitutionalInvestorRecord
 from app.services.tw_margin_short_service import TaiwanMarginShortRecord
 
@@ -173,16 +173,23 @@ class TaiwanInstitutionalDailyRepository(
         symbol: str,
         trade_date: date,
     ) -> TaiwanInstitutionalDaily | None:
-        """Read one verified store row (shares). Used by First-Pass reconciliation."""
+        """Read one FINAL store row (shares); None when missing or not yet final (#396).
+
+        Used by First-Pass reconciliation, which must never compare against a
+        preliminary day-T row.
+        """
         session_factory = self._session_factory()
         with session_factory() as session:
-            return session.execute(
+            row = session.execute(
                 select(TaiwanInstitutionalDaily).where(
                     TaiwanInstitutionalDaily.market == market,
                     TaiwanInstitutionalDaily.symbol == symbol,
                     TaiwanInstitutionalDaily.date == trade_date,
                 )
             ).scalars().first()
+        if row is None or not is_final(row.date, row.source_fetched_at):
+            return None
+        return row
 
     def upsert_records(
         self,

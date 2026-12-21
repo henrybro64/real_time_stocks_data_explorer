@@ -29,7 +29,7 @@ How market data is fetched, cached, and exposed, and what the app does when it i
 | Background refresher | **Scheduled** | Refreshes the union of all users' watchlist and portfolio symbols, plus symbols requested by reads. |
 | Price history / charts | **Request-driven, uncached** | Each chart request goes to the provider (Yahoo, or TWSE/TPEx monthly files for Taiwan daily bars). During a session the daily chart merges a "forming" candle from the live quote. |
 | Rankings | **Snapshot-backed** | See [Rankings](#rankings). |
-| Taiwan 法人 / 資券 history | **Scheduled + stored** | Daily refresh after `TAIWAN_DAILY_FINAL_AFTER_NEXT_TRADING_DAY_LOCAL` (08:00 Asia/Taipei) into Postgres. Day T is final only when fetched at/after that time on the next trading day; readers serve final days only, so before the cutoff the latest day is T−1 (#396). Detail pages read the store; when it is empty or stale they fetch only the recent window of final days live and persist it (#105). |
+| Taiwan 法人 / 資券 history | **Scheduled + stored** | Daily refresh after `TAIWAN_DAILY_FINAL_AFTER_NEXT_DAY_LOCAL` (08:00 Asia/Taipei) into Postgres. Day T is final only when fetched at/after that time on calendar day T+1; readers serve final days only, so before the cutoff the latest day is T−1 (#396). Detail pages read the store; when it is empty or stale they fetch only the recent window of final days live and persist it (#105). |
 | `/api/stream` WebSocket | Push of cache-first quotes every 3 s | Implemented, but the frontend does not use it; it polls instead. |
 
 ## Quote cache and refresher

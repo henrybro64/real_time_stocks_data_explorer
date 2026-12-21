@@ -379,7 +379,7 @@ class TaiwanMarginShortService:
             )
             self._close_fetch_enabled = True
             # Only FINAL days are servable (#396); day T stays hidden until its
-            # next trading day cutoff, and a live probe never starts after it.
+            # T+1 cutoff, and a live probe never starts after it.
             start_date = min(candidate_start_date(now), latest_final_trading_day(now))
             store = self._resolve_store()
             store_ready = store is not None and store.is_available()

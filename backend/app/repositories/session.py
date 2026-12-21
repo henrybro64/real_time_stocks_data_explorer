@@ -81,6 +81,9 @@ def _plan_provenance(
     """One SELECT per chunk; hashes are compared in Python, not per-row SQL."""
     fields = provenance.value_fields
     pairs = [(payload["symbol"], payload["date"]) for payload in payloads]
+    # Unlocked read: a concurrent writer of the same row could make a revision's
+    # old values slightly stale. Acceptable because the worker is the only
+    # regular writer (once a day) and the page fallback persists final rows only.
     rows = session.execute(
         select(
             model.id,

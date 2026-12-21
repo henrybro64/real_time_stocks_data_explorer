@@ -164,7 +164,7 @@ class TaiwanInstitutionalInvestorsService:
                 unknown_market_error=_UNKNOWN_TW_MARKET_ERROR,
             )
             # Only FINAL days are servable (#396); day T stays hidden until its
-            # next trading day cutoff, and a live probe never starts after it.
+            # T+1 cutoff, and a live probe never starts after it.
             start_date = min(candidate_start_date(now), latest_final_trading_day(now))
             stored = self._load_stored_history(
                 market=market,

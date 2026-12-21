@@ -122,9 +122,9 @@ class Settings(BaseSettings):
     taiwan_market_data_refresh_poll_seconds: int = Field(default=3600, ge=300)
     taiwan_market_data_timezone: str = Field(default="Asia/Taipei")
     # Daily institutional / margin rows for trading day T are final only when
-    # fetched at/after this local time (Asia/Taipei, HH:MM) on the next TW
-    # trading day after T (#396). The refresh worker also waits for it.
-    taiwan_daily_final_after_next_trading_day_local: str = Field(
+    # fetched at/after this local time (Asia/Taipei, HH:MM) on calendar day
+    # T+1 (#396). The refresh worker also waits for it.
+    taiwan_daily_final_after_next_day_local: str = Field(
         default="08:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$"
     )
     # Day T still not final by this local time on T's next trading day logs a

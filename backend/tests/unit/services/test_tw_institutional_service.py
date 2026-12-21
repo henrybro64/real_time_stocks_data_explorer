@@ -895,10 +895,9 @@ def test_service_uses_bounded_live_fallback_when_store_empty() -> None:
 def test_service_live_fallback_probes_prior_weekday_when_recent_days_is_one_on_weekend(
     monkeypatch,
 ) -> None:
-    """RECENT_DAYS is a weekday count; weekend starts reach the latest FINAL day.
+    """RECENT_DAYS is a weekday count; weekend starts must still reach Friday.
 
-    Friday is not final until Monday 08:00 (#396), so on Sunday the single
-    weekday probe is Thursday and Friday is never fetched.
+    Friday is final from Saturday 08:00 (#396), so on Sunday it is the probe.
     """
     from app.core.config import settings
 
@@ -934,15 +933,15 @@ def test_service_live_fallback_probes_prior_weekday_when_recent_days_is_one_on_w
     service = TaiwanInstitutionalInvestorsService(
         quote_source=FakeQuoteSource(stock),
         twse_fetcher=tracking_fetcher,
-        # Sunday 01:00 UTC = Sunday 09:00 Taipei → latest final day Thursday.
+        # Sunday 01:00 UTC = Sunday 09:00 Taipei → latest final day Friday.
         now_provider=lambda: datetime(2026, 7, 12, 1, 0, tzinfo=UTC),
         store=FakeInstitutionalStore(),
     )
 
     result = service.get_institutional_investors("TW:2330", days=90)
 
-    assert fetched == [date(2026, 7, 9)]
-    assert result.latest_date == "2026-07-09"
+    assert fetched == [date(2026, 7, 10)]
+    assert result.latest_date == "2026-07-10"
 
 
 def test_service_merges_stale_store_with_bounded_live_and_dedupes_dates() -> None:

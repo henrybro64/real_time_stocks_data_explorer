@@ -260,7 +260,7 @@ def test_margin_page_serves_previous_day_before_cutoff_and_day_t_after() -> None
     assert calls == []
 
 
-def test_friday_rows_stay_hidden_over_the_weekend() -> None:
+def test_friday_evening_rows_stay_hidden_until_saturday_cutoff_refetch() -> None:
     repo = seeded_margin_repo()
     repo.upsert_records(
         market="TWSE",
@@ -276,23 +276,26 @@ def test_friday_rows_stay_hidden_over_the_weekend() -> None:
         fetched_at=friday_evening,
     )
 
+    saturday_early = datetime(2026, 7, 10, 23, 59, tzinfo=UTC)  # Sat 07:59 Taipei
+    early = margin_service(repo, saturday_early).get_margin_short("TW:2330", days=30)
+    assert early.latest_date == "2026-07-09"
+
+    # After the cutoff the Friday-evening fetch is still preliminary.
     sunday = datetime(2026, 7, 12, 4, 0, tzinfo=UTC)
     weekend = margin_service(repo, sunday).get_margin_short("TW:2330", days=30)
     assert weekend.latest_date == "2026-07-09"
 
-    monday_refetch = datetime(2026, 7, 13, 0, 15, tzinfo=UTC)  # Mon 08:15 Taipei
+    saturday_refetch = datetime(2026, 7, 11, 0, 15, tzinfo=UTC)  # Sat 08:15 Taipei
     repo.upsert_records(
         market="TWSE",
         source="TWSE official margin data",
         records=[margin_record(FRIDAY, 334.0)],
-        fetched_at=monday_refetch,
+        fetched_at=saturday_refetch,
     )
-    monday = margin_service(repo, datetime(2026, 7, 13, 1, 0, tzinfo=UTC)).get_margin_short(
-        "TW:2330", days=30
-    )
-    assert monday.latest_date == "2026-07-10"
-    assert monday.summary is not None
-    assert monday.summary.margin_balance_lots == pytest.approx(334.0)
+    after = margin_service(repo, sunday).get_margin_short("TW:2330", days=30)
+    assert after.latest_date == "2026-07-10"
+    assert after.summary is not None
+    assert after.summary.margin_balance_lots == pytest.approx(334.0)
 
 
 def test_page_live_fallback_cannot_make_day_t_final_early() -> None:

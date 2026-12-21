@@ -2,17 +2,20 @@
 
 TWSE/TPEx publish day-T chip data the evening of T and may still revise it
 overnight. A stored day-T row is *final* only when it was fetched at/after
-``taiwan_daily_final_after_next_trading_day_local`` (default 08:00 Asia/Taipei)
-on the next TW trading day after T. Readers must never serve non-final rows;
-before the cutoff the latest servable day is T-1.
+``taiwan_daily_final_after_next_day_local`` (default 08:00 Asia/Taipei) on
+calendar day T+1, which is never later than the next session's 09:00 open.
+Finality does not depend on the holiday calendar. Readers must never serve
+non-final rows; before the cutoff the latest servable day is T-1.
 
 Legacy rule: rows with no ``source_fetched_at`` were written before #396 and
 outside the rolling refresh window at migration time (see migration
 ``20261221_0030``). They are treated as final.
 
-The trading calendar is ``market_clock.is_trading_day("TW", ...)`` (cached or
-persisted holiday calendar, no network). With no known calendar every weekday
-counts as a trading day, so a weekday holiday would end finality one day early.
+Which days are trading days (for ``latest_final_trading_day`` and the
+missed-finality alert, which is anchored to the next *trading* day) comes from
+``market_clock.is_trading_day("TW", ...)`` (cached or persisted holiday
+calendar, no network). With no known calendar every weekday counts as a
+trading day.
 """
 
 from __future__ import annotations
@@ -38,7 +41,7 @@ def _parse_local_time(raw: str) -> time:
 
 
 def final_after_local_time() -> time:
-    return _parse_local_time(settings.taiwan_daily_final_after_next_trading_day_local)
+    return _parse_local_time(settings.taiwan_daily_final_after_next_day_local)
 
 
 def alert_after_local_time() -> time:
@@ -69,13 +72,16 @@ def latest_trading_day_on_or_before(day: date) -> date:
 
 
 def finality_cutoff(trade_date: date) -> datetime:
-    """Instant (UTC) from which a fetch of ``trade_date`` counts as final."""
-    local = datetime.combine(next_trading_day(trade_date), final_after_local_time(), tzinfo=TAIPEI)
+    """Instant (UTC) from which a fetch of ``trade_date`` counts as final (calendar T+1)."""
+    local = datetime.combine(trade_date + timedelta(days=1), final_after_local_time(), tzinfo=TAIPEI)
     return local.astimezone(UTC)
 
 
 def finality_alert_at(trade_date: date) -> datetime:
-    """Instant (UTC) after which a still non-final ``trade_date`` is a missed finality."""
+    """Instant (UTC) after which a still non-final ``trade_date`` is a missed finality.
+
+    Anchored to the next *trading* day, when missing data actually matters.
+    """
     local = datetime.combine(next_trading_day(trade_date), alert_after_local_time(), tzinfo=TAIPEI)
     return local.astimezone(UTC)
 

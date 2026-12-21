@@ -308,3 +308,33 @@ def test_has_final_rows_reflects_fetch_time() -> None:
     repo.upsert_records(market="TWSE", source="twse", records=[_inst()], fetched_at=FINAL_FETCH)
     assert repo.has_final_rows(market="TWSE", trade_date=trade_day) is True
     assert repo.has_final_rows(market="TPEx", trade_date=trade_day) is False
+
+
+def test_get_day_returns_none_for_non_final_row_and_row_once_final() -> None:
+    _engine, factory, repo = _institutional_repo()
+    trade_day = date(2026, 7, 9)
+    assert repo.get_day(market="TWSE", symbol="2330", trade_date=trade_day) is None
+
+    repo.upsert_records(
+        market="TWSE", source="twse", records=[_inst(foreign=100)], fetched_at=PRELIMINARY_FETCH
+    )
+    assert repo.get_day(market="TWSE", symbol="2330", trade_date=trade_day) is None
+
+    repo.upsert_records(
+        market="TWSE", source="twse", records=[_inst(foreign=150)], fetched_at=FINAL_FETCH
+    )
+    row = repo.get_day(market="TWSE", symbol="2330", trade_date=trade_day)
+    assert row is not None and row.foreign_net_shares == 150
+
+
+def test_get_day_treats_legacy_row_without_fetch_time_as_final() -> None:
+    _engine, factory, repo = _institutional_repo()
+    repo.upsert_records(
+        market="TWSE", source="twse", records=[_inst()], fetched_at=PRELIMINARY_FETCH
+    )
+    with factory() as session:
+        row = session.execute(select(TaiwanInstitutionalDaily)).scalar_one()
+        row.source_fetched_at = None
+        session.commit()
+
+    assert repo.get_day(market="TWSE", symbol="2330", trade_date=date(2026, 7, 9)) is not None

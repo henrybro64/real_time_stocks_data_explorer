@@ -7,7 +7,7 @@ Legacy rule (documented assumption): rows older than the rolling refresh window
 at migration time keep ``source_fetched_at`` NULL and are treated as final by
 ``app.services.taiwan_daily_finality.is_final``. The pre-#396 worker rewrote the
 last ``taiwan_market_data_refresh_recent_days`` weekdays every evening, so older
-rows were overwritten after their next trading day 08:00 cutoff, but this cannot
+rows were overwritten after their T+1 08:00 cutoff, but this cannot
 be proven per row because ``updated_at`` was not maintained on ON CONFLICT.
 
 Rows inside the window get ``source_fetched_at = created_at``: their current
