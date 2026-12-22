@@ -1,13 +1,22 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any, Generic, TypeVar
 
-from app.db.models import TaiwanInstitutionalDaily, TaiwanMarginShortDaily
+from sqlalchemy import or_, select
+
+from app.db.models import (
+    TaiwanInstitutionalDaily,
+    TaiwanInstitutionalDailyRevision,
+    TaiwanMarginShortDaily,
+    TaiwanMarginShortDailyRevision,
+)
+from app.services.taiwan_daily_finality import FinalityFilter, finality_cutoff, is_final
 from app.services.tw_institutional_service import TaiwanInstitutionalInvestorRecord
 from app.services.tw_margin_short_service import TaiwanMarginShortRecord
 
 from .session import (
+    DailyProvenance,
     DailyUpsertStats,
     SessionBoundRepository,
     list_market_symbol_history,
@@ -28,6 +37,14 @@ __all__ = [
     "taiwan_institutional_daily_repository",
     "taiwan_margin_short_daily_repository",
 ]
+
+
+def _utc(value: datetime | None) -> datetime:
+    if value is None:
+        return datetime.now(UTC)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def _copy_record_fields(
@@ -53,6 +70,8 @@ def _copy_record_fields(
 
 class _TaiwanDailyRepository(SessionBoundRepository, Generic[ModelT, RecordT]):
     model: type[ModelT]
+    revision_model: type
+    _FIELDS: tuple[str, ...]
 
     def list_history(
         self,
@@ -69,6 +88,28 @@ class _TaiwanDailyRepository(SessionBoundRepository, Generic[ModelT, RecordT]):
             limit=limit,
         )
 
+    def has_final_rows(self, *, market: str, trade_date: date) -> bool:
+        """True when any stored row for ``trade_date`` is final (#396)."""
+        model = self.model
+        cutoff = finality_cutoff(trade_date)
+        with self._session_factory()() as session:
+            row = session.execute(
+                select(model.id)
+                .where(
+                    model.market == market,
+                    model.date == trade_date,
+                    or_(
+                        model.source_fetched_at.is_(None),
+                        model.source_fetched_at >= cutoff,
+                    ),
+                )
+                .limit(1)
+            ).first()
+        return row is not None
+
+    def _value_fields(self) -> tuple[str, ...]:
+        return tuple(field for field in self._FIELDS if field != "name")
+
     def _upsert(
         self,
         *,
@@ -76,9 +117,11 @@ class _TaiwanDailyRepository(SessionBoundRepository, Generic[ModelT, RecordT]):
         source: str,
         records: list[RecordT],
         build_row,
-        fields: tuple[str, ...],
+        fetched_at: datetime | None,
         preserve_existing_when_null: frozenset[str] | None = None,
     ) -> DailyUpsertStats:
+        fields = self._FIELDS
+
         def apply_update(existing: ModelT, record: RecordT, row_source: str) -> None:
             _copy_record_fields(
                 existing,
@@ -88,6 +131,7 @@ class _TaiwanDailyRepository(SessionBoundRepository, Generic[ModelT, RecordT]):
                 preserve_existing_when_null=preserve_existing_when_null,
             )
 
+        fetched = _utc(fetched_at)
         return upsert_market_symbol_date_rows(
             self._session_factory(),
             model=self.model,
@@ -97,6 +141,13 @@ class _TaiwanDailyRepository(SessionBoundRepository, Generic[ModelT, RecordT]):
             build_row=build_row,
             apply_update=apply_update,
             preserve_existing_when_null=preserve_existing_when_null,
+            provenance=DailyProvenance(
+                value_fields=self._value_fields(),
+                revision_model=self.revision_model,
+                fetched_at=fetched,
+                written_at=datetime.now(UTC),
+                is_final=FinalityFilter(),
+            ),
         )
 
 
@@ -104,6 +155,7 @@ class TaiwanInstitutionalDailyRepository(
     _TaiwanDailyRepository[TaiwanInstitutionalDaily, TaiwanInstitutionalInvestorRecord]
 ):
     model = TaiwanInstitutionalDaily
+    revision_model = TaiwanInstitutionalDailyRevision
     _FIELDS = (
         "name",
         "foreign_net_shares",
@@ -121,18 +173,23 @@ class TaiwanInstitutionalDailyRepository(
         symbol: str,
         trade_date: date,
     ) -> TaiwanInstitutionalDaily | None:
-        """Read one verified store row (shares). Used by First-Pass reconciliation."""
-        from sqlalchemy import select
+        """Read one FINAL store row (shares); None when missing or not yet final (#396).
 
+        Used by First-Pass reconciliation, which must never compare against a
+        preliminary day-T row.
+        """
         session_factory = self._session_factory()
         with session_factory() as session:
-            return session.execute(
+            row = session.execute(
                 select(TaiwanInstitutionalDaily).where(
                     TaiwanInstitutionalDaily.market == market,
                     TaiwanInstitutionalDaily.symbol == symbol,
                     TaiwanInstitutionalDaily.date == trade_date,
                 )
             ).scalars().first()
+        if row is None or not is_final(row.date, row.source_fetched_at):
+            return None
+        return row
 
     def upsert_records(
         self,
@@ -140,7 +197,10 @@ class TaiwanInstitutionalDailyRepository(
         market: str,
         source: str,
         records: list[TaiwanInstitutionalInvestorRecord],
+        fetched_at: datetime | None = None,
     ) -> DailyUpsertStats:
+        """Upsert one fetch. ``fetched_at`` is when ``records`` were fetched (default now)."""
+
         def build_row(record: TaiwanInstitutionalInvestorRecord, trade_date: date):
             return TaiwanInstitutionalDaily(
                 market=market,
@@ -161,7 +221,7 @@ class TaiwanInstitutionalDailyRepository(
             source=source,
             records=records,
             build_row=build_row,
-            fields=self._FIELDS,
+            fetched_at=fetched_at,
         )
 
 
@@ -169,6 +229,7 @@ class TaiwanMarginShortDailyRepository(
     _TaiwanDailyRepository[TaiwanMarginShortDaily, TaiwanMarginShortRecord]
 ):
     model = TaiwanMarginShortDaily
+    revision_model = TaiwanMarginShortDailyRevision
     _FIELDS = (
         "name",
         "close_price",
@@ -188,7 +249,10 @@ class TaiwanMarginShortDailyRepository(
         market: str,
         source: str,
         records: list[TaiwanMarginShortRecord],
+        fetched_at: datetime | None = None,
     ) -> DailyUpsertStats:
+        """Upsert one fetch. ``fetched_at`` is when ``records`` were fetched (default now)."""
+
         def build_row(record: TaiwanMarginShortRecord, trade_date: date):
             return TaiwanMarginShortDaily(
                 market=market,
@@ -211,7 +275,7 @@ class TaiwanMarginShortDailyRepository(
             source=source,
             records=records,
             build_row=build_row,
-            fields=self._FIELDS,
+            fetched_at=fetched_at,
             preserve_existing_when_null=self._PRESERVE_WHEN_NULL,
         )
 

@@ -258,8 +258,8 @@ def current_rankings_snapshot_bucket(market: str, now: datetime | None = None) -
 
 # End-of-day TW institutional files (T86 / TPEx dailyTrade) become the applicable
 # rankings cache key at 18:00 Asia/Taipei. Keep this as the single cutoff used by
-# snapshot lookup, persist, and item timestamps. Separate from
-# settings.taiwan_market_data_refresh_hour, which gates the detail-page store job.
+# snapshot lookup, persist, and item timestamps. Separate from the detail-page
+# store finality cutoff in app.services.taiwan_daily_finality (#396).
 TW_DAILY_PUBLISH_TIME = time(18, 0)
 # Lunar New Year closures can exceed the generic 10-day trading-day lookback.
 TW_INSTITUTIONAL_DAILY_LOOKBACK_DAYS = 21

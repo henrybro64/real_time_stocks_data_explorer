@@ -84,7 +84,6 @@ def test_start_enabled_background_jobs_starts_enabled_samplers(monkeypatch) -> N
     monkeypatch.setattr(settings, "rankings_refresh_seconds", 333)
     monkeypatch.setattr(settings, "taiwan_market_data_refresh_enabled", True)
     monkeypatch.setattr(settings, "taiwan_market_data_refresh_poll_seconds", 444)
-    monkeypatch.setattr(settings, "taiwan_market_data_refresh_hour", 18)
     monkeypatch.setattr(settings, "taiwan_market_data_refresh_recent_days", 7)
     monkeypatch.setattr(settings, "quote_refresher_enabled", True)
     monkeypatch.setattr(settings, "reference_refresh_enabled", True)
@@ -143,7 +142,7 @@ def test_start_enabled_background_jobs_starts_enabled_samplers(monkeypatch) -> N
         "portfolio": [111],
         "alert": [222],
         "rankings": [333],
-        "taiwan": [(444, {"refresh_hour": 18, "recent_days": 7})],
+        "taiwan": [(444, {"recent_days": 7})],
         "quotes": [True],
         "reference": [666],
         "archive": [555],

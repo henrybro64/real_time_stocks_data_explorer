@@ -12,6 +12,7 @@ from app.repositories.taiwan_market_daily_repository import (
 from app.services.http_client import HttpFetchError
 from app.jobs.health import get_background_jobs_health, reset_job_health_for_tests
 from app.services.job_leader_lock import clear_daily_job_markers_for_tests
+from app.services.taiwan_daily_finality import latest_trading_day_on_or_before
 from app.services.taiwan_market_data_refresh_service import (
     DatasetDayResult,
     TaiwanMarketDataRefreshService,
@@ -30,28 +31,31 @@ class FakeInstitutionalRepo:
     def __init__(self) -> None:
         self.available = True
         self.calls: list[tuple[str, str, int]] = []
+        self.fetched_at: list[datetime | None] = []
+        self.final_days: set[tuple[str, date]] | None = None
 
     def is_available(self) -> bool:
         return self.available
 
-    def upsert_records(self, *, market, source, records):
+    def upsert_records(self, *, market, source, records, fetched_at=None):
         self.calls.append((market, source, len(records)))
+        self.fetched_at.append(fetched_at)
         return DailyUpsertStats(inserted=len(records), updated=0)
 
+    def has_final_rows(self, *, market, trade_date):
+        return self.final_days is None or (market, trade_date) in self.final_days
 
-class FakeMarginRepo:
+
+class FakeMarginRepo(FakeInstitutionalRepo):
     def __init__(self) -> None:
-        self.available = True
-        self.calls: list[tuple[str, str, int]] = []
+        super().__init__()
         self.records: list[object] = []
 
-    def is_available(self) -> bool:
-        return self.available
-
-    def upsert_records(self, *, market, source, records):
-        self.calls.append((market, source, len(records)))
+    def upsert_records(self, *, market, source, records, fetched_at=None):
         self.records = list(records)
-        return DailyUpsertStats(inserted=len(records), updated=0)
+        return super().upsert_records(
+            market=market, source=source, records=records, fetched_at=fetched_at
+        )
 
 
 def _twse_institutional_payload(symbol: str = "2330") -> dict:
@@ -546,7 +550,7 @@ def test_refresh_continues_when_optional_close_fetch_fails() -> None:
 
 def test_refresh_continues_when_upsert_raises() -> None:
     class FailingInstitutionalRepo(FakeInstitutionalRepo):
-        def upsert_records(self, *, market, source, records):
+        def upsert_records(self, *, market, source, records, fetched_at=None):
             raise RuntimeError("upsert boom")
 
     institutional_repo = FailingInstitutionalRepo()
@@ -589,14 +593,15 @@ def test_sampler_skips_when_database_unavailable() -> None:
         institutional_repository=institutional_repo,
         margin_short_repository=FakeMarginRepo(),
     )
-    service.start_background_sampler(60, refresh_hour=18, recent_days=7)
+    service.start_background_sampler(60, recent_days=7)
     assert service._thread is None
 
 
-def test_sampler_skips_before_refresh_hour(monkeypatch) -> None:
+def test_sampler_skips_before_finality_cutoff(monkeypatch) -> None:
     calls: list[str] = []
     reset_job_health_for_tests()
-    early = datetime(2026, 7, 10, 2, 0, tzinfo=UTC)  # 10:00 Asia/Taipei
+    _stub_tw_holidays(monkeypatch)
+    early = datetime(2026, 7, 9, 23, 30, tzinfo=UTC)  # Fri 07:30 Asia/Taipei
     service = TaiwanMarketDataRefreshService(
         institutional_repository=FakeInstitutionalRepo(),
         margin_short_repository=FakeMarginRepo(),
@@ -619,9 +624,9 @@ def test_sampler_skips_before_refresh_hour(monkeypatch) -> None:
         return True
 
     monkeypatch.setattr(service._stop_event, "wait", fake_wait)
-    service._run_sampler(poll_seconds=1, refresh_hour=18, recent_days=7)
+    service._run_sampler(poll_seconds=1, recent_days=7)
 
-    assert early.astimezone(ZoneInfo("Asia/Taipei")).hour < 18
+    assert early.astimezone(ZoneInfo("Asia/Taipei")).hour < 8
     assert calls == []
     assert (
         get_background_jobs_health()
@@ -680,9 +685,9 @@ def test_latest_trading_day_skips_weekend_and_weekday_holiday(monkeypatch) -> No
     friday = date(2026, 7, 10)
     _stub_tw_holidays(monkeypatch, frozenset({date(2026, 7, 13)}))
 
-    assert TaiwanMarketDataRefreshService._latest_taiwan_trading_day(friday) == friday
-    assert TaiwanMarketDataRefreshService._latest_taiwan_trading_day(date(2026, 7, 11)) == friday
-    assert TaiwanMarketDataRefreshService._latest_taiwan_trading_day(date(2026, 7, 13)) == friday
+    assert latest_trading_day_on_or_before(friday) == friday
+    assert latest_trading_day_on_or_before(date(2026, 7, 11)) == friday
+    assert latest_trading_day_on_or_before(date(2026, 7, 13)) == friday
 
 
 def _stub_tw_holidays(monkeypatch, holidays: frozenset[date] = frozenset()) -> None:
@@ -692,11 +697,13 @@ def _stub_tw_holidays(monkeypatch, holidays: frozenset[date] = frozenset()) -> N
     )
 
 
-def test_sampler_runs_after_refresh_hour(monkeypatch) -> None:
+def test_sampler_runs_after_finality_cutoff_and_targets_previous_trading_day(
+    monkeypatch,
+) -> None:
     calls: list[str] = []
     reset_job_health_for_tests()
     _stub_tw_holidays(monkeypatch)
-    late = datetime(2026, 7, 10, 12, 0, tzinfo=UTC)  # 20:00 Asia/Taipei
+    late = datetime(2026, 7, 10, 1, 0, tzinfo=UTC)  # Fri 09:00 Asia/Taipei
     service = TaiwanMarketDataRefreshService(
         institutional_repository=FakeInstitutionalRepo(),
         margin_short_repository=FakeMarginRepo(),
@@ -705,7 +712,8 @@ def test_sampler_runs_after_refresh_hour(monkeypatch) -> None:
 
     def fake_refresh(**kwargs):
         calls.append(kwargs["trigger"])
-        return _stored_summary(local_day=date(2026, 7, 10))
+        # Friday is not final until Saturday 08:00; Thursday is the target.
+        return _stored_summary(local_day=date(2026, 7, 9))
 
     monkeypatch.setattr(service, "refresh_recent", fake_refresh)
 
@@ -720,7 +728,7 @@ def test_sampler_runs_after_refresh_hour(monkeypatch) -> None:
         return True
 
     monkeypatch.setattr(service._stop_event, "wait", fake_wait)
-    service._run_sampler(poll_seconds=1, refresh_hour=18, recent_days=7)
+    service._run_sampler(poll_seconds=1, recent_days=7)
 
     assert calls == ["scheduler"]
     assert service._last_scheduler_local_date == date(2026, 7, 10)
@@ -770,7 +778,7 @@ def test_sampler_retries_same_day_when_trading_day_not_stored(monkeypatch) -> No
         return False if wait_state["count"] <= 2 else True
 
     monkeypatch.setattr(service._stop_event, "wait", fake_wait)
-    service._run_sampler(poll_seconds=1, refresh_hour=18, recent_days=7)
+    service._run_sampler(poll_seconds=1, recent_days=7)
 
     assert calls == ["scheduler", "scheduler"]
     assert service._last_scheduler_local_date is None
@@ -779,8 +787,12 @@ def test_sampler_retries_same_day_when_trading_day_not_stored(monkeypatch) -> No
     assert health.get("last_error_at") is None
 
 
-def test_sampler_marks_holiday_done_from_previous_trading_day(monkeypatch) -> None:
-    """A weekday holiday must not poll all day waiting for a date that never trades."""
+def test_sampler_marks_holiday_done_from_latest_final_trading_day(monkeypatch) -> None:
+    """A weekday holiday must not poll all day waiting for a date that never trades.
+
+    Monday is a holiday; Friday has been final since Saturday 08:00, so it is
+    the latest final day on the holiday.
+    """
     calls: list[str] = []
     reset_job_health_for_tests()
     holiday = date(2026, 7, 13)  # Monday
@@ -808,7 +820,7 @@ def test_sampler_marks_holiday_done_from_previous_trading_day(monkeypatch) -> No
         return False if wait_state["count"] <= 2 else True
 
     monkeypatch.setattr(service._stop_event, "wait", fake_wait)
-    service._run_sampler(poll_seconds=1, refresh_hour=18, recent_days=7)
+    service._run_sampler(poll_seconds=1, recent_days=7)
 
     assert calls == ["scheduler"]
     assert service._last_scheduler_local_date == holiday
@@ -859,7 +871,7 @@ def test_sampler_retries_holiday_until_previous_trading_day_is_stored(monkeypatc
         return False if wait_state["count"] <= 2 else True
 
     monkeypatch.setattr(service._stop_event, "wait", fake_wait)
-    service._run_sampler(poll_seconds=1, refresh_hour=18, recent_days=7)
+    service._run_sampler(poll_seconds=1, recent_days=7)
 
     assert calls == ["scheduler", "scheduler"]
     assert service._last_scheduler_local_date is None
@@ -871,31 +883,56 @@ def test_sampler_retries_holiday_until_previous_trading_day_is_stored(monkeypatc
     )
 
 
-def test_sampler_accepts_previous_session_once_holiday_calendar_recovers(monkeypatch) -> None:
+def test_sampler_on_saturday_morning_targets_friday(monkeypatch) -> None:
     calls: list[str] = []
     reset_job_health_for_tests()
-    holiday = date(2026, 7, 13)
-    friday = date(2026, 7, 10)
-    lookups = {"count": 0}
-
-    def _holidays(year: int) -> frozenset[date]:
-        lookups["count"] += 1
-        if lookups["count"] == 1:
-            return frozenset()
-        return frozenset({holiday}) if year == 2026 else frozenset()
-
-    monkeypatch.setattr("app.services.market_clock._tw_market_holidays", _holidays)
-    late = datetime(2026, 7, 13, 12, 0, tzinfo=UTC)
+    _stub_tw_holidays(monkeypatch)
+    saturday_morning = datetime(2026, 7, 11, 0, 15, tzinfo=UTC)  # Sat 08:15 Taipei
     service = TaiwanMarketDataRefreshService(
         institutional_repository=FakeInstitutionalRepo(),
         margin_short_repository=FakeMarginRepo(),
-        now_provider=lambda: late,
+        now_provider=lambda: saturday_morning,
     )
     monkeypatch.setattr(
         service,
         "refresh_recent",
-        lambda **kwargs: calls.append(kwargs["trigger"]) or _stored_summary(local_day=friday),
+        lambda **kwargs: calls.append(kwargs["trigger"])
+        or _stored_summary(local_day=date(2026, 7, 10)),
     )
+
+    wait_state = {"entered": False}
+
+    def fake_wait(timeout=None):
+        if timeout == 0:
+            if wait_state["entered"]:
+                return True
+            wait_state["entered"] = True
+            return False
+        return True
+
+    monkeypatch.setattr(service._stop_event, "wait", fake_wait)
+    service._run_sampler(poll_seconds=1, recent_days=7)
+
+    assert calls == ["scheduler"]
+    assert service._last_scheduler_local_date == date(2026, 7, 11)
+
+
+def test_sampler_on_saturday_retries_when_only_thursday_is_stored(monkeypatch) -> None:
+    calls: list[str] = []
+    reset_job_health_for_tests()
+    _stub_tw_holidays(monkeypatch)
+    saturday_morning = datetime(2026, 7, 11, 0, 15, tzinfo=UTC)  # Sat 08:15 Taipei
+    service = TaiwanMarketDataRefreshService(
+        institutional_repository=FakeInstitutionalRepo(),
+        margin_short_repository=FakeMarginRepo(),
+        now_provider=lambda: saturday_morning,
+    )
+
+    def fake_refresh(**kwargs):
+        calls.append(kwargs["trigger"])
+        return _stored_summary(local_day=date(2026, 7, 9))
+
+    monkeypatch.setattr(service, "refresh_recent", fake_refresh)
 
     wait_state = {"count": 0}
 
@@ -906,14 +943,163 @@ def test_sampler_accepts_previous_session_once_holiday_calendar_recovers(monkeyp
         return False if wait_state["count"] <= 2 else True
 
     monkeypatch.setattr(service._stop_event, "wait", fake_wait)
-    service._run_sampler(poll_seconds=1, refresh_hour=18, recent_days=7)
+    service._run_sampler(poll_seconds=1, recent_days=7)
 
     assert calls == ["scheduler", "scheduler"]
-    assert service._last_scheduler_local_date == holiday
-    assert (
-        get_background_jobs_health()["taiwan-market-data-refresh"]["last_success_at"]
-        is not None
+    assert service._last_scheduler_local_date is None
+
+
+def test_refresh_extends_window_to_include_finality_target_after_long_holiday(
+    monkeypatch,
+) -> None:
+    """A holiday closure longer than recent_days must still probe the finality target."""
+    # Closure: Mon Jul 13 .. Fri Jul 17 (5 weekdays), recent_days=3.
+    # On Mon Jul 20 08:30 Taipei, target_day is Fri Jul 10 (6 weekdays back).
+    holidays = frozenset({date(2026, 7, d) for d in range(13, 18)})
+    _stub_tw_holidays(monkeypatch, holidays)
+    probed: list[date] = []
+    reopening = datetime(2026, 7, 20, 0, 30, tzinfo=UTC)  # Mon 08:30 Taipei
+
+    def _inst_fetcher(day: date):
+        probed.append(day)
+        return {"stat": "OK", "date": day.strftime("%Y%m%d"), "data": []}
+
+    service = TaiwanMarketDataRefreshService(
+        institutional_repository=FakeInstitutionalRepo(),
+        margin_short_repository=FakeMarginRepo(),
+        now_provider=lambda: reopening,
+        twse_institutional_fetcher=_inst_fetcher,
+        tpex_institutional_fetcher=lambda _d: {"tables": []},
+        twse_margin_fetcher=lambda _d: {"tables": []},
+        twse_borrowed_short_fetcher=lambda _d: {"data": []},
+        twse_close_fetcher=lambda _d: {"tables": []},
+        tpex_margin_fetcher=lambda _d: {"tables": []},
+        tpex_borrowed_short_fetcher=lambda _d: {"aaData": []},
     )
+
+    service.refresh_recent(
+        trigger="scheduler",
+        recent_days=3,
+        must_include_date=date(2026, 7, 10),
+    )
+
+    assert date(2026, 7, 10) in probed
+
+
+def test_refresh_stamps_each_upsert_with_fetch_time() -> None:
+    fixed_now = datetime(2026, 7, 10, 1, 0, tzinfo=UTC)
+    institutional_repo = FakeInstitutionalRepo()
+    margin_repo = FakeMarginRepo()
+    service = _service(
+        institutional_repo=institutional_repo,
+        margin_repo=margin_repo,
+        now=fixed_now,
+    )
+
+    service.refresh(days=1, trigger="fetched-at")
+
+    assert institutional_repo.fetched_at
+    assert margin_repo.fetched_at
+    assert set(institutional_repo.fetched_at) == {fixed_now}
+    assert set(margin_repo.fetched_at) == {fixed_now}
+
+
+def test_missed_finality_warning_fires_when_day_not_final_by_alert_time(
+    monkeypatch, caplog
+) -> None:
+    _stub_tw_holidays(monkeypatch)
+    monday = date(2026, 7, 13)
+    institutional_repo = FakeInstitutionalRepo()
+    margin_repo = FakeMarginRepo()
+    # Monday's institutional rows are final; margin rows were never refetched.
+    institutional_repo.final_days = {("TWSE", monday), ("TPEx", monday)}
+    margin_repo.final_days = set()
+    service = TaiwanMarketDataRefreshService(
+        institutional_repository=institutional_repo,
+        margin_short_repository=margin_repo,
+    )
+
+    caplog.set_level("WARNING", logger="app.services.taiwan_daily_finality")
+    before_alert = service.check_finality(datetime(2026, 7, 14, 0, 30, tzinfo=UTC))  # 08:30
+    assert {status.trade_date for status in before_alert} == {"2026-07-10"}
+    assert all(status.final is False for status in before_alert if status.dataset == "margin_short")
+
+    caplog.clear()
+    statuses = service.check_finality(datetime(2026, 7, 14, 1, 0, tzinfo=UTC))  # Tue 09:00
+    by_feed = {(status.dataset, status.market): status for status in statuses}
+    assert {status.trade_date for status in statuses} == {"2026-07-13"}
+    assert by_feed[("institutional", "TWSE")].final is True
+    assert by_feed[("margin_short", "TWSE")].final is False
+    assert by_feed[("margin_short", "TPEx")].final is False
+    missed = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "taiwan_market_data.finality.missed"
+    ]
+    assert {(record.dataset, record.market) for record in missed} == {
+        ("margin_short", "TWSE"),
+        ("margin_short", "TPEx"),
+    }
+    assert all(record.trade_date == "2026-07-13" for record in missed)
+    assert service.last_finality_status == tuple(statuses)
+
+
+def test_missed_finality_check_failure_is_reported_not_silent(monkeypatch, caplog) -> None:
+    _stub_tw_holidays(monkeypatch)
+
+    class BrokenRepo(FakeInstitutionalRepo):
+        def has_final_rows(self, *, market, trade_date):
+            raise RuntimeError("db down")
+
+    service = TaiwanMarketDataRefreshService(
+        institutional_repository=BrokenRepo(),
+        margin_short_repository=FakeMarginRepo(),
+    )
+    caplog.set_level("WARNING", logger="app.services.taiwan_daily_finality")
+    statuses = service.check_finality(datetime(2026, 7, 14, 1, 0, tzinfo=UTC))
+
+    broken = [status for status in statuses if status.dataset == "institutional"]
+    assert broken and all(not status.final and status.error == "RuntimeError" for status in broken)
+    assert any(
+        getattr(record, "event", None) == "taiwan_market_data.finality.missed"
+        for record in caplog.records
+    )
+
+
+def test_sampler_tick_runs_missed_finality_check(monkeypatch) -> None:
+    _stub_tw_holidays(monkeypatch)
+    reset_job_health_for_tests()
+    margin_repo = FakeMarginRepo()
+    margin_repo.final_days = set()
+    early = datetime(2026, 7, 14, 1, 0, tzinfo=UTC)  # Tue 09:00 Taipei
+    service = TaiwanMarketDataRefreshService(
+        institutional_repository=FakeInstitutionalRepo(),
+        margin_short_repository=margin_repo,
+        now_provider=lambda: early,
+    )
+    monkeypatch.setattr(
+        service,
+        "refresh_recent",
+        lambda **kwargs: _stored_summary(local_day=date(2026, 7, 13)),
+    )
+    wait_state = {"entered": False}
+
+    def fake_wait(timeout=None):
+        if timeout == 0:
+            if wait_state["entered"]:
+                return True
+            wait_state["entered"] = True
+            return False
+        return True
+
+    monkeypatch.setattr(service._stop_event, "wait", fake_wait)
+    service._run_sampler(poll_seconds=1, recent_days=7)
+
+    assert service.last_finality_status
+    assert {
+        status.market for status in service.last_finality_status
+        if status.dataset == "margin_short" and not status.final
+    } == {"TWSE", "TPEx"}
 
 
 def test_sampler_skips_second_run_same_local_day(monkeypatch) -> None:
@@ -942,6 +1128,6 @@ def test_sampler_skips_second_run_same_local_day(monkeypatch) -> None:
         return True
 
     monkeypatch.setattr(service._stop_event, "wait", fake_wait)
-    service._run_sampler(poll_seconds=1, refresh_hour=18, recent_days=7)
+    service._run_sampler(poll_seconds=1, recent_days=7)
 
     assert calls == []
