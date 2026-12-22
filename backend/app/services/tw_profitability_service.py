@@ -448,17 +448,7 @@ def _normalize_period_row_list(
 def _normalize_yfinance_statement(
     statement: Mapping[Any, Mapping[Any, Any]],
 ) -> dict[str, dict[str, float | None]]:
-    period_ends: set[str] = set()
-    labeled_rows: dict[str, Mapping[Any, Any]] = {}
-    for raw_label, series in statement.items():
-        label = str(raw_label).strip()
-        if not isinstance(series, Mapping):
-            continue
-        labeled_rows[label] = series
-        for period in series:
-            normalized = _period_end_key(period)
-            if normalized is not None:
-                period_ends.add(normalized)
+    labeled_rows, period_ends = _collect_statement_rows(statement)
 
     columns = {
         period: {
@@ -471,6 +461,35 @@ def _normalize_yfinance_statement(
         for period in period_ends
     }
 
+    for field, (_priority, series) in _select_best_series(labeled_rows).items():
+        for period, value in series.items():
+            period_end = _period_end_key(period)
+            if period_end is None or period_end not in columns:
+                continue
+            columns[period_end][field] = _as_float(value)
+    return columns
+
+
+def _collect_statement_rows(
+    statement: Mapping[Any, Mapping[Any, Any]],
+) -> tuple[dict[str, Mapping[Any, Any]], set[str]]:
+    period_ends: set[str] = set()
+    labeled_rows: dict[str, Mapping[Any, Any]] = {}
+    for raw_label, series in statement.items():
+        label = str(raw_label).strip()
+        if not isinstance(series, Mapping):
+            continue
+        labeled_rows[label] = series
+        for period in series:
+            normalized = _period_end_key(period)
+            if normalized is not None:
+                period_ends.add(normalized)
+    return labeled_rows, period_ends
+
+
+def _select_best_series(
+    labeled_rows: dict[str, Mapping[Any, Any]],
+) -> dict[str, tuple[int, Mapping[Any, Any]]]:
     # Prefer earlier aliases in each label tuple (e.g. Operating Income over EBIT).
     best_series: dict[str, tuple[int, Mapping[Any, Any]]] = {}
     for label, series in labeled_rows.items():
@@ -481,14 +500,7 @@ def _normalize_yfinance_statement(
         current = best_series.get(field)
         if current is None or priority < current[0]:
             best_series[field] = (priority, series)
-
-    for field, (_priority, series) in best_series.items():
-        for period, value in series.items():
-            period_end = _period_end_key(period)
-            if period_end is None or period_end not in columns:
-                continue
-            columns[period_end][field] = _as_float(value)
-    return columns
+    return best_series
 
 
 def convert_ytd_to_quarterly(

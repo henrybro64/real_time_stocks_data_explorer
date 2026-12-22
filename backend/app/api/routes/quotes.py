@@ -33,7 +33,11 @@ router = APIRouter(
 )
 
 
-@router.get("", response_model=list[QuoteEnvelope])
+@router.get(
+    "",
+    response_model=list[QuoteEnvelope],
+    responses={422: {"description": "Invalid stock id or too many ids"}},
+)
 def get_quotes(ids: str = Query(...)) -> list[QuoteEnvelope]:
     raw_ids = [item.strip() for item in ids.split(",") if item.strip()]
     try:
@@ -56,6 +60,7 @@ def get_quotes(ids: str = Query(...)) -> list[QuoteEnvelope]:
     "/{stock_id}",
     responses={
         404: {"description": "Stock not found"},
+        422: {"description": "Invalid stock id format"},
         502: {"description": "Quote provider unavailable"},
     },
 )

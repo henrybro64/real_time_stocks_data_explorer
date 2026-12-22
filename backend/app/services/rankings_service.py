@@ -152,6 +152,23 @@ def _quote_path_freshness(
     return "Market closed; volume change uses the previous quote snapshot baseline."
 
 
+def _pre_ranked_freshness(
+    ranking_type: RankingType,
+    market_open: bool,
+    change_freshness_open: str | None,
+    change_freshness_closed: str | None,
+) -> str:
+    if ranking_type == RankingType.volume:
+        if market_open:
+            return "Market open; volume rankings come from Yahoo Finance and refresh every few minutes."
+        return "Market closed; volume rankings come from Yahoo Finance's latest snapshot."
+    if change_freshness_open is not None and change_freshness_closed is not None:
+        return change_freshness_open if market_open else change_freshness_closed
+    if market_open:
+        return "Market open; price-move rankings come from Yahoo Finance and refresh every few minutes."
+    return "Market closed; price-move rankings come from Yahoo Finance's latest snapshot."
+
+
 def _us_universe_quote_source(us_universe: UsUniverse | None) -> str:
     if us_universe == "DJIA":
         return _DJIA_QUOTE_SOURCE
@@ -179,6 +196,23 @@ def _synthetic_us_stock(symbol: str) -> StockRecord:
         currency="USD",
         timezone="America/New_York",
     )
+
+
+def _effective_tw_board(
+    market: RankingMarket,
+    tw_board: TwRankingBoard | None,
+    ranking_type: RankingType,
+) -> TwRankingBoard | None:
+    if market != "TW":
+        return None
+    if tw_board is None:
+        return "TWSE"
+    if tw_board == "all" and ranking_type not in {
+        RankingType.limit_up,
+        RankingType.limit_down,
+    }:
+        return "TWSE"
+    return tw_board
 
 
 def _effective_ranking_limit(limit: int, us_universe: UsUniverse | None) -> int:
@@ -349,14 +383,7 @@ class RankingsService:
         started_at = perf_counter()
         current = now or datetime.now(timezone.utc)
         normalized_type = RankingType(ranking_type)
-        effective_tw_board: TwRankingBoard | None = tw_board if market == "TW" else None
-        if market == "TW" and effective_tw_board is None:
-            effective_tw_board = "TWSE"
-        if effective_tw_board == "all" and normalized_type not in {
-            RankingType.limit_up,
-            RankingType.limit_down,
-        }:
-            effective_tw_board = "TWSE"
+        effective_tw_board = _effective_tw_board(market, tw_board, normalized_type)
         effective_us_universe: UsUniverse | None = us_universe if market == "US" else None
         effective_limit = _effective_ranking_limit(limit, effective_us_universe)
         if normalized_type in {RankingType.limit_up, RankingType.limit_down}:
@@ -532,79 +559,15 @@ class RankingsService:
         allow_hardcoded_fallback: bool = True,
     ) -> RankingResponse:
         market_open = is_market_open(market, now)
-        scoped_us_universe = us_universe is not None
+        pre_ranked = self._try_build_pre_ranked_quote_ranking(
+            market, ranking_type, limit, now, tw_board, us_universe, market_open
+        )
+        if pre_ranked is not None:
+            return pre_ranked
 
-        if (
-            market == "US"
-            and not scoped_us_universe
-            and ranking_type in {RankingType.change_up, RankingType.change_down}
-        ):
-            sp500_ranking = self._try_build_us_sp500_price_movers(
-                ranking_type, limit, now, market_open
-            )
-            if sp500_ranking is not None and sp500_ranking.items:
-                return sp500_ranking
-
-        if ranking_type in _PRE_RANKED_TYPES and not scoped_us_universe:
-            external_envelopes = self._external_source.fetch(
-                market=market,
-                ranking_type=ranking_type,
-                limit=limit,
-                now=now,
-                tw_board=tw_board if market == "TW" else None,
-            )
-            if external_envelopes:
-                return self._build_pre_ranked_response(
-                    market=market,
-                    ranking_type=ranking_type,
-                    envelopes=external_envelopes,
-                    market_open=market_open,
-                    now=now,
-                    source_type=RankingSourceType.free_unofficial,
-                    us_rankings_scope="yahoo" if market == "US" else None,
-                    tw_board=tw_board if market == "TW" else None,
-                    us_universe=us_universe,
-                )
-
-        candidates: list[_RankingCandidate] = []
-        baseline_missing = False
-
-        for stock, quote in self._get_quote_rankings_snapshot(market, tw_board, us_universe):
-            volume_delta_percent: float | None = None
-            if ranking_type in {RankingType.volume_up, RankingType.volume_down}:
-                baseline_volume = self._volume_baselines.get(stock.id)
-                if (
-                    quote.volume is not None
-                    and baseline_volume is not None
-                    and baseline_volume > 0
-                ):
-                    volume_delta_percent = round(
-                        ((quote.volume - baseline_volume) / baseline_volume) * 100,
-                        2,
-                    )
-                else:
-                    baseline_missing = True
-
-            if quote.volume is not None:
-                self._volume_baselines.set(stock.id, quote.volume)
-
-            candidates.append(
-                _RankingCandidate(
-                    stock=stock_to_response(stock),
-                    last_price=quote.last_price,
-                    change_percent=quote.change_percent,
-                    volume=quote.volume,
-                    volume_delta_percent=volume_delta_percent,
-                    net_buy_sell_shares=None,
-                    pe_ratio=None,
-                    pe_ratio_type=None,
-                    pe_ratio_source=None,
-                    valuation_as_of=None,
-                    valuation_warning=None,
-                    timestamp=quote.timestamp,
-                )
-            )
-
+        candidates, baseline_missing = self._collect_quote_candidates(
+            market, ranking_type, tw_board, us_universe
+        )
         candidates = self._filter_quote_candidates_for_ranking_type(candidates, ranking_type)
         ranked_candidates = self._sort_quote_candidates(candidates, ranking_type)[:limit]
         items = [
@@ -639,6 +602,98 @@ class RankingsService:
             tw_scope,
             us_universe=us_universe,
         )
+
+    def _try_build_pre_ranked_quote_ranking(
+        self,
+        market: RankingMarket,
+        ranking_type: RankingType,
+        limit: int,
+        now: datetime,
+        tw_board: TwBoard | None,
+        us_universe: UsUniverse | None,
+        market_open: bool,
+    ) -> RankingResponse | None:
+        scoped_us_universe = us_universe is not None
+
+        if (
+            market == "US"
+            and not scoped_us_universe
+            and ranking_type in {RankingType.change_up, RankingType.change_down}
+        ):
+            sp500_ranking = self._try_build_us_sp500_price_movers(
+                ranking_type, limit, now, market_open
+            )
+            if sp500_ranking is not None and sp500_ranking.items:
+                return sp500_ranking
+
+        if ranking_type not in _PRE_RANKED_TYPES or scoped_us_universe:
+            return None
+        market_tw_board = tw_board if market == "TW" else None
+        external_envelopes = self._external_source.fetch(
+            market=market,
+            ranking_type=ranking_type,
+            limit=limit,
+            now=now,
+            tw_board=market_tw_board,
+        )
+        if not external_envelopes:
+            return None
+        return self._build_pre_ranked_response(
+            market=market,
+            ranking_type=ranking_type,
+            envelopes=external_envelopes,
+            market_open=market_open,
+            now=now,
+            source_type=RankingSourceType.free_unofficial,
+            us_rankings_scope="yahoo" if market == "US" else None,
+            tw_board=market_tw_board,
+            us_universe=us_universe,
+        )
+
+    def _collect_quote_candidates(
+        self,
+        market: RankingMarket,
+        ranking_type: RankingType,
+        tw_board: TwBoard | None,
+        us_universe: UsUniverse | None,
+    ) -> tuple[list[_RankingCandidate], bool]:
+        candidates: list[_RankingCandidate] = []
+        baseline_missing = False
+        tracks_volume_delta = ranking_type in {RankingType.volume_up, RankingType.volume_down}
+
+        for stock, quote in self._get_quote_rankings_snapshot(market, tw_board, us_universe):
+            volume_delta_percent: float | None = None
+            if tracks_volume_delta:
+                volume_delta_percent = self._volume_delta_percent(stock.id, quote.volume)
+                if volume_delta_percent is None:
+                    baseline_missing = True
+
+            if quote.volume is not None:
+                self._volume_baselines.set(stock.id, quote.volume)
+
+            candidates.append(
+                _RankingCandidate(
+                    stock=stock_to_response(stock),
+                    last_price=quote.last_price,
+                    change_percent=quote.change_percent,
+                    volume=quote.volume,
+                    volume_delta_percent=volume_delta_percent,
+                    net_buy_sell_shares=None,
+                    pe_ratio=None,
+                    pe_ratio_type=None,
+                    pe_ratio_source=None,
+                    valuation_as_of=None,
+                    valuation_warning=None,
+                    timestamp=quote.timestamp,
+                )
+            )
+        return candidates, baseline_missing
+
+    def _volume_delta_percent(self, stock_id: str, volume: int | None) -> float | None:
+        baseline_volume = self._volume_baselines.get(stock_id)
+        if volume is None or baseline_volume is None or baseline_volume <= 0:
+            return None
+        return round(((volume - baseline_volume) / baseline_volume) * 100, 2)
 
     def _build_valuation_ranking(
         self,
@@ -849,20 +904,7 @@ class RankingsService:
         resolved_stocks = {stock.id: stock for stock in stocks}
         quotes_by_id: dict[str, QuoteRecord] = {}
 
-        peek = getattr(self.quote_source, "peek_cached_quotes", None)
-        if callable(peek):
-            try:
-                for item in peek(ids):
-                    quote = _fresh_cached_enrichment_quote(item)
-                    if quote is None:
-                        continue
-                    quotes_by_id[item.stock.id] = quote
-                    resolved_stocks[item.stock.id] = item.stock
-            except Exception:  # noqa: BLE001 - rankings must still try live path
-                logger.exception(
-                    "US quote fallback cache peek failed",
-                    extra={"event": "rankings.us_quote_fallback.cache_peek_failed"},
-                )
+        self._apply_fresh_cached_us_quotes(ids, quotes_by_id, resolved_stocks)
 
         missing = [stock_id for stock_id in ids if stock_id not in quotes_by_id]
         if missing:
@@ -877,6 +919,28 @@ class RankingsService:
             for stock_id in ids
             if stock_id in quotes_by_id and stock_id in resolved_stocks
         ]
+
+    def _apply_fresh_cached_us_quotes(
+        self,
+        ids: list[str],
+        quotes_by_id: dict[str, QuoteRecord],
+        resolved_stocks: dict[str, StockRecord],
+    ) -> None:
+        peek = getattr(self.quote_source, "peek_cached_quotes", None)
+        if not callable(peek):
+            return
+        try:
+            for item in peek(ids):
+                quote = _fresh_cached_enrichment_quote(item)
+                if quote is None:
+                    continue
+                quotes_by_id[item.stock.id] = quote
+                resolved_stocks[item.stock.id] = item.stock
+        except Exception:  # noqa: BLE001 - rankings must still try live path
+            logger.exception(
+                "US quote fallback cache peek failed",
+                extra={"event": "rankings.us_quote_fallback.cache_peek_failed"},
+            )
 
     def _try_build_us_sp500_price_movers(
         self,
@@ -896,31 +960,8 @@ class RankingsService:
         envelopes: list[tuple[StockRecord, QuoteRecord]] = [
             (s, quotes_by_id[s.id]) for s in stocks if s.id in quotes_by_id
         ]
-        filtered: list[tuple[StockRecord, QuoteRecord]] = []
-        for st, q in envelopes:
-            if q.change_percent is None:
-                continue
-            if ranking_type == RankingType.change_up and q.change_percent > 0:
-                filtered.append((st, q))
-            elif ranking_type == RankingType.change_down and q.change_percent < 0:
-                filtered.append((st, q))
-
-        if ranking_type == RankingType.change_up:
-            filtered.sort(
-                key=lambda t: (
-                    -(t[1].change_percent or -10**9),
-                    -(t[1].volume or -1),
-                    t[0].symbol,
-                ),
-            )
-        else:
-            filtered.sort(
-                key=lambda t: (
-                    t[1].change_percent if t[1].change_percent is not None else 10**9,
-                    -(t[1].volume or -1),
-                    t[0].symbol,
-                ),
-            )
+        filtered = _filter_price_mover_envelopes(envelopes, ranking_type)
+        _sort_price_mover_envelopes(filtered, ranking_type)
 
         envelopes_ranked = filtered[:limit]
         if not envelopes_ranked:
@@ -989,21 +1030,12 @@ class RankingsService:
             for index, candidate in enumerate(candidates, start=1)
         ]
 
-        if ranking_type == RankingType.volume:
-            freshness = (
-                "Market open; volume rankings come from Yahoo Finance and refresh every few minutes."
-                if market_open
-                else "Market closed; volume rankings come from Yahoo Finance's latest snapshot."
-            )
-        else:
-            if change_freshness_open is not None and change_freshness_closed is not None:
-                freshness = change_freshness_open if market_open else change_freshness_closed
-            else:
-                freshness = (
-                    "Market open; price-move rankings come from Yahoo Finance and refresh every few minutes."
-                    if market_open
-                    else "Market closed; price-move rankings come from Yahoo Finance's latest snapshot."
-                )
+        freshness = _pre_ranked_freshness(
+            ranking_type,
+            market_open,
+            change_freshness_open,
+            change_freshness_closed,
+        )
 
         return _unofficial_ranking_response(
             market, ranking_type, tw_board, items, now, market_open,
@@ -1392,19 +1424,7 @@ class RankingsService:
         if code_index is None or net_buy_sell_index is None:
             return {}
 
-        parsed: dict[str, int] = {}
-        for row in rows:
-            if not isinstance(row, list):
-                continue
-            if code_index >= len(row) or net_buy_sell_index >= len(row):
-                continue
-            raw_symbol = str(row[code_index]).strip()
-            raw_net_value = str(row[net_buy_sell_index]).strip()
-            net_value = _parse_int(raw_net_value)
-            if not raw_symbol or net_value is None:
-                continue
-            parsed[f"TW:{raw_symbol}"] = net_value
-        return parsed
+        return _parse_institutional_net_rows(rows, code_index, net_buy_sell_index)
 
     def _fetch_tpex_institutional_rows(
         self,
@@ -1441,16 +1461,7 @@ class RankingsService:
         if not isinstance(tables, list):
             return None
 
-        table = next(
-            (
-                row
-                for row in tables
-                if isinstance(row, dict)
-                and isinstance(row.get("fields"), list)
-                and isinstance(row.get("data"), list)
-            ),
-            None,
-        )
+        table = _first_tpex_institutional_table(tables)
         if table is None:
             return None
 
@@ -1468,18 +1479,7 @@ class RankingsService:
         if net_buy_sell_index is None:
             return None
 
-        parsed: dict[str, int] = {}
-        for row in rows:
-            if not isinstance(row, list):
-                continue
-            if code_index >= len(row) or net_buy_sell_index >= len(row):
-                continue
-            raw_symbol = str(row[code_index]).strip()
-            raw_net_value = str(row[net_buy_sell_index]).strip()
-            net_value = _parse_int(raw_net_value)
-            if not raw_symbol or net_value is None:
-                continue
-            parsed[f"TW:{raw_symbol}"] = net_value
+        parsed = _parse_institutional_net_rows(rows, code_index, net_buy_sell_index)
 
         resolved_date = (
             _parse_roc_date(str(table.get("date", "")))
@@ -1526,62 +1526,8 @@ class RankingsService:
         candidates: list[_RankingCandidate],
         ranking_type: RankingType,
     ) -> list[_RankingCandidate]:
-        if ranking_type == RankingType.volume:
-            return sorted(
-                candidates,
-                key=lambda item: (
-                    item.volume is None,
-                    -(item.volume or -1),
-                    item.stock.symbol,
-                ),
-            )
-        if ranking_type == RankingType.change_up:
-            return sorted(
-                candidates,
-                key=lambda item: (
-                    item.change_percent is None,
-                    -(
-                        item.change_percent
-                        if item.change_percent is not None
-                        else -10**9
-                    ),
-                    -(item.volume or -1),
-                    item.stock.symbol,
-                ),
-            )
-        if ranking_type == RankingType.change_down:
-            return sorted(
-                candidates,
-                key=lambda item: (
-                    item.change_percent is None,
-                    item.change_percent if item.change_percent is not None else 10**9,
-                    -(item.volume or -1),
-                    item.stock.symbol,
-                ),
-            )
-        if ranking_type == RankingType.volume_up:
-            return sorted(
-                candidates,
-                key=lambda item: (
-                    item.volume_delta_percent is None,
-                    -(
-                        item.volume_delta_percent
-                        if item.volume_delta_percent is not None
-                        else -10**9
-                    ),
-                    -(item.volume or -1),
-                    item.stock.symbol,
-                ),
-            )
-        return sorted(
-            candidates,
-            key=lambda item: (
-                item.volume_delta_percent is None,
-                item.volume_delta_percent if item.volume_delta_percent is not None else 10**9,
-                -(item.volume or -1),
-                item.stock.symbol,
-            ),
-        )
+        sort_key = _QUOTE_CANDIDATE_SORT_KEYS.get(ranking_type, _volume_down_sort_key)
+        return sorted(candidates, key=sort_key)
 
     @staticmethod
     def _sort_valuation_candidates(candidates: list[_RankingCandidate]) -> list[_RankingCandidate]:
@@ -1631,6 +1577,136 @@ def _fresh_cached_enrichment_quote(item: object) -> QuoteRecord | None:
     if not isinstance(quote, QuoteRecord):
         return None
     return quote
+
+
+def _volume_sort_key(item: _RankingCandidate) -> tuple[object, ...]:
+    return (
+        item.volume is None,
+        -(item.volume or -1),
+        item.stock.symbol,
+    )
+
+
+def _change_up_sort_key(item: _RankingCandidate) -> tuple[object, ...]:
+    return (
+        item.change_percent is None,
+        -(
+            item.change_percent
+            if item.change_percent is not None
+            else -10**9
+        ),
+        -(item.volume or -1),
+        item.stock.symbol,
+    )
+
+
+def _change_down_sort_key(item: _RankingCandidate) -> tuple[object, ...]:
+    return (
+        item.change_percent is None,
+        item.change_percent if item.change_percent is not None else 10**9,
+        -(item.volume or -1),
+        item.stock.symbol,
+    )
+
+
+def _volume_up_sort_key(item: _RankingCandidate) -> tuple[object, ...]:
+    return (
+        item.volume_delta_percent is None,
+        -(
+            item.volume_delta_percent
+            if item.volume_delta_percent is not None
+            else -10**9
+        ),
+        -(item.volume or -1),
+        item.stock.symbol,
+    )
+
+
+def _volume_down_sort_key(item: _RankingCandidate) -> tuple[object, ...]:
+    return (
+        item.volume_delta_percent is None,
+        item.volume_delta_percent if item.volume_delta_percent is not None else 10**9,
+        -(item.volume or -1),
+        item.stock.symbol,
+    )
+
+
+_QUOTE_CANDIDATE_SORT_KEYS: dict[RankingType, Callable[[_RankingCandidate], tuple[object, ...]]] = {
+    RankingType.volume: _volume_sort_key,
+    RankingType.change_up: _change_up_sort_key,
+    RankingType.change_down: _change_down_sort_key,
+    RankingType.volume_up: _volume_up_sort_key,
+}
+
+
+def _first_tpex_institutional_table(tables: list[object]) -> dict | None:
+    return next(
+        (
+            row
+            for row in tables
+            if isinstance(row, dict)
+            and isinstance(row.get("fields"), list)
+            and isinstance(row.get("data"), list)
+        ),
+        None,
+    )
+
+
+def _parse_institutional_net_rows(
+    rows: list[object],
+    code_index: int,
+    net_buy_sell_index: int,
+) -> dict[str, int]:
+    parsed: dict[str, int] = {}
+    for row in rows:
+        if not isinstance(row, list):
+            continue
+        if code_index >= len(row) or net_buy_sell_index >= len(row):
+            continue
+        raw_symbol = str(row[code_index]).strip()
+        raw_net_value = str(row[net_buy_sell_index]).strip()
+        net_value = _parse_int(raw_net_value)
+        if not raw_symbol or net_value is None:
+            continue
+        parsed[f"TW:{raw_symbol}"] = net_value
+    return parsed
+
+
+def _filter_price_mover_envelopes(
+    envelopes: list[tuple[StockRecord, QuoteRecord]],
+    ranking_type: RankingType,
+) -> list[tuple[StockRecord, QuoteRecord]]:
+    filtered: list[tuple[StockRecord, QuoteRecord]] = []
+    for st, q in envelopes:
+        if q.change_percent is None:
+            continue
+        if ranking_type == RankingType.change_up and q.change_percent > 0:
+            filtered.append((st, q))
+        elif ranking_type == RankingType.change_down and q.change_percent < 0:
+            filtered.append((st, q))
+    return filtered
+
+
+def _sort_price_mover_envelopes(
+    envelopes: list[tuple[StockRecord, QuoteRecord]],
+    ranking_type: RankingType,
+) -> None:
+    if ranking_type == RankingType.change_up:
+        envelopes.sort(
+            key=lambda t: (
+                -(t[1].change_percent or -10**9),
+                -(t[1].volume or -1),
+                t[0].symbol,
+            ),
+        )
+        return
+    envelopes.sort(
+        key=lambda t: (
+            t[1].change_percent if t[1].change_percent is not None else 10**9,
+            -(t[1].volume or -1),
+            t[0].symbol,
+        ),
+    )
 
 
 def _ranking_item(rank: int, candidate: _RankingCandidate) -> RankingItem:

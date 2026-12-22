@@ -178,76 +178,21 @@ def get_stock_analysis(
 
     try:
         if refresh:
-            # Reserve a server-key slot before the provider call (#273).
-            from app.services.user_quota_service import server_ai_provider_configured
-
-            spend_server_key = (
-                provider_override is None and server_ai_provider_configured()
-            )
-            if spend_server_key:
-                from app.api.http_quota import raise_quota_http
-                from app.services.rate_limit_service import RateLimitExceededError
-                from app.services.user_quota_service import consume_server_ai_budget
-
-                try:
-                    # Reserve before the provider so overlapping refreshes cannot
-                    # all pass a non-consuming check (#273).
-                    consume_server_ai_budget(user_id)
-                except RateLimitExceededError as exc:
-                    raise_quota_http(exc)
-            try:
-                result = stock_analysis_service.analyze_stock(
-                    stock_id,
-                    provider_override=provider_override,
-                    run_ai=True,
-                    language=normalized_language,
-                    include_news=True,
-                )
-            except Exception:
-                if spend_server_key:
-                    from app.services.user_quota_service import refund_server_ai_budget
-
-                    refund_server_ai_budget(user_id)
-                raise
-            if spend_server_key and not result.ai_analysis:
-                from app.services.user_quota_service import refund_server_ai_budget
-
-                refund_server_ai_budget(user_id)
-            if result.ai_analysis:
-                now = datetime.now(timezone.utc)
-                set_cached_stock_analysis(
-                    user_id,
-                    stock_id,
-                    bucket,
-                    normalized_language,
-                    analyzed_at=now,
-                    ai_provider=result.ai_provider,
-                    ai_model=result.ai_model,
-                    ai_analysis=result.ai_analysis,
-                    citations=result.citations,
-                    search_results=result.search_results,
-                    recent_news_context=result.computed_data.recent_news_context,
-                )
-                result = replace(result, analyzed_at=now)
-        else:
-            # Do not fetch live news on cache reads — that would mix a cached
-            # narrative with newer headlines. News is restored from the cache
-            # snapshot when a narrative exists.
-            result = stock_analysis_service.analyze_stock(
+            result = _refresh_stock_analysis(
                 stock_id,
-                provider_override=provider_override,
-                run_ai=False,
-                language=normalized_language,
-                include_news=False,
-            )
-            cached = get_cached_stock_analysis(
                 user_id,
-                stock_id,
+                provider_override,
                 bucket,
                 normalized_language,
             )
-            if cached is not None:
-                result = _merge_cached_ai_into_result(result, cached)
+        else:
+            result = _read_stock_analysis(
+                stock_id,
+                user_id,
+                provider_override,
+                bucket,
+                normalized_language,
+            )
     except ValueError as exc:
         if str(exc) == "Stock not found":
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -255,6 +200,101 @@ def get_stock_analysis(
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return _stock_analysis_schema(result)
+
+
+def _reserve_server_ai_budget(
+    user_id: str,
+    provider_override: AIProvider | None,
+) -> bool:
+    # Reserve a server-key slot before the provider call (#273).
+    from app.services.user_quota_service import server_ai_provider_configured
+
+    spend_server_key = provider_override is None and server_ai_provider_configured()
+    if spend_server_key:
+        from app.api.http_quota import raise_quota_http
+        from app.services.rate_limit_service import RateLimitExceededError
+        from app.services.user_quota_service import consume_server_ai_budget
+
+        try:
+            # Reserve before the provider so overlapping refreshes cannot
+            # all pass a non-consuming check (#273).
+            consume_server_ai_budget(user_id)
+        except RateLimitExceededError as exc:
+            raise_quota_http(exc)
+    return spend_server_key
+
+
+def _refresh_stock_analysis(
+    stock_id: str,
+    user_id: str,
+    provider_override: AIProvider | None,
+    bucket: str,
+    normalized_language: str,
+) -> StockAnalysisResult:
+    spend_server_key = _reserve_server_ai_budget(user_id, provider_override)
+    try:
+        result = stock_analysis_service.analyze_stock(
+            stock_id,
+            provider_override=provider_override,
+            run_ai=True,
+            language=normalized_language,
+            include_news=True,
+        )
+    except Exception:
+        if spend_server_key:
+            from app.services.user_quota_service import refund_server_ai_budget
+
+            refund_server_ai_budget(user_id)
+        raise
+    if spend_server_key and not result.ai_analysis:
+        from app.services.user_quota_service import refund_server_ai_budget
+
+        refund_server_ai_budget(user_id)
+    if result.ai_analysis:
+        now = datetime.now(timezone.utc)
+        set_cached_stock_analysis(
+            user_id,
+            stock_id,
+            bucket,
+            normalized_language,
+            analyzed_at=now,
+            ai_provider=result.ai_provider,
+            ai_model=result.ai_model,
+            ai_analysis=result.ai_analysis,
+            citations=result.citations,
+            search_results=result.search_results,
+            recent_news_context=result.computed_data.recent_news_context,
+        )
+        result = cast(StockAnalysisResult, replace(result, analyzed_at=now))
+    return result
+
+
+def _read_stock_analysis(
+    stock_id: str,
+    user_id: str,
+    provider_override: AIProvider | None,
+    bucket: str,
+    normalized_language: str,
+) -> StockAnalysisResult:
+    # Do not fetch live news on cache reads — that would mix a cached
+    # narrative with newer headlines. News is restored from the cache
+    # snapshot when a narrative exists.
+    result = stock_analysis_service.analyze_stock(
+        stock_id,
+        provider_override=provider_override,
+        run_ai=False,
+        language=normalized_language,
+        include_news=False,
+    )
+    cached = get_cached_stock_analysis(
+        user_id,
+        stock_id,
+        bucket,
+        normalized_language,
+    )
+    if cached is not None:
+        result = _merge_cached_ai_into_result(result, cached)
+    return result
 
 
 @router.get("/{stock_id}/news")

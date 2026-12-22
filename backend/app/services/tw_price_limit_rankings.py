@@ -269,7 +269,7 @@ class TwPriceLimitRankingsSource:
     def _fetch_classified(self, now: datetime) -> _ClassifiedUniverse:
         try:
             symbols, symbol_partial = self._symbols_by_board()
-        except (HttpFetchError, TimeoutError, ValueError, OSError) as exc:
+        except (HttpFetchError, ValueError, OSError) as exc:
             logger.warning(
                 "Taiwan price-limit symbol list was unavailable",
                 extra={"event": "rankings.tw_price_limit.symbols_unavailable", "error": str(exc)},
@@ -349,9 +349,7 @@ class TwPriceLimitRankingsSource:
                 if mis_circuit_is_open() and pending:
                     timed_out = True
                     break
-                while pending and len(inflight) < workers and monotonic() < deadline:
-                    batch = pending.pop(0)
-                    inflight[pool.submit(self._fetch_batch_paced, batch, now)] = None
+                self._submit_pending(pool, pending, inflight, workers, deadline, now)
                 if not inflight:
                     break
                 remaining = deadline - monotonic()
@@ -366,17 +364,14 @@ class TwPriceLimitRankingsSource:
                 if not done:
                     timed_out = True
                     break
-                for future in done:
-                    del inflight[future]
-                    try:
-                        batch_quotes, batch_unclassified = future.result()
-                    except (HttpFetchError, TimeoutError, ValueError, OSError):
-                        failures += 1
-                        continue
-                    unclassified += batch_unclassified
-                    if not batch_quotes and batch_unclassified == 0:
-                        empty_successes += 1
-                    quotes.extend(batch_quotes)
+                done_failures, done_empty, done_unclassified = _collect_done_batches(
+                    done,
+                    inflight,
+                    quotes,
+                )
+                failures += done_failures
+                empty_successes += done_empty
+                unclassified += done_unclassified
         finally:
             for future in inflight:
                 future.cancel()
@@ -386,6 +381,19 @@ class TwPriceLimitRankingsSource:
             failures += unfinished
             timed_out = True
         return quotes, failures, empty_successes, unclassified, timed_out
+
+    def _submit_pending(
+        self,
+        pool: ThreadPoolExecutor,
+        pending: list[list[tuple[Literal["TWSE", "TPEx"], str]]],
+        inflight: dict[Future[tuple[list[TwLimitRankingQuote], int]], None],
+        workers: int,
+        deadline: float,
+        now: datetime,
+    ) -> None:
+        while pending and len(inflight) < workers and monotonic() < deadline:
+            batch = pending.pop(0)
+            inflight[pool.submit(self._fetch_batch_paced, batch, now)] = None
 
     def _fetch_batch_paced(
         self,
@@ -558,6 +566,28 @@ def _dedupe_quotes(quotes: list[TwLimitRankingQuote]) -> list[TwLimitRankingQuot
     return list(by_symbol.values())
 
 
+def _collect_done_batches(
+    done: set[Future[tuple[list[TwLimitRankingQuote], int]]],
+    inflight: dict[Future[tuple[list[TwLimitRankingQuote], int]], None],
+    quotes: list[TwLimitRankingQuote],
+) -> tuple[int, int, int]:
+    failures = 0
+    empty_successes = 0
+    unclassified = 0
+    for future in done:
+        del inflight[future]
+        try:
+            batch_quotes, batch_unclassified = future.result()
+        except (HttpFetchError, ValueError, OSError):
+            failures += 1
+            continue
+        unclassified += batch_unclassified
+        if not batch_quotes and batch_unclassified == 0:
+            empty_successes += 1
+        quotes.extend(batch_quotes)
+    return failures, empty_successes, unclassified
+
+
 def _quote_from_mis_row(
     row: dict[str, Any],
     requested: dict[str, Literal["TWSE", "TPEx"]],
@@ -699,7 +729,7 @@ def _load_symbol_side(
             resource_id=resource_id,
         )
         return _symbols_from_rows(payload, field), False
-    except (HttpFetchError, TimeoutError, ValueError, OSError):
+    except (HttpFetchError, ValueError, OSError):
         logger.warning(
             "Taiwan price-limit symbol list failed for one board",
             extra={
@@ -731,7 +761,7 @@ def _default_mis_fetcher(ex_chs: list[str]) -> list[dict[str, Any]]:
         raise TimeoutError("TWSE MIS circuit is open")
     try:
         payload = _fetch_mis_payload(ex_chs)
-    except (HttpFetchError, TimeoutError, ValueError, OSError):
+    except (HttpFetchError, ValueError, OSError):
         note_mis_transport_failure("tw_price_limit")
         raise
     note_mis_transport_success()

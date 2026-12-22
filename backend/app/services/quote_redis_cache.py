@@ -18,7 +18,7 @@ import logging
 import random
 import threading
 import time
-from typing import Any, Callable, Literal, TypeVar
+from typing import Any, Callable, Literal, TypeVar, cast
 from uuid import uuid4
 
 from app.core.config import settings
@@ -524,7 +524,7 @@ def _with_live_market_open(
     try:
         quote_time = datetime.fromisoformat(quote.timestamp)
     except ValueError:
-        return replace(quote, is_market_open=False)
+        return cast(QuoteRecord, replace(quote, is_market_open=False))
     # Holiday calendars are preloaded before this runs under the cache lock.
     live = quote_session_is_live(
         market,
@@ -534,7 +534,7 @@ def _with_live_market_open(
     )
     if live == quote.is_market_open:
         return quote
-    return replace(quote, is_market_open=live)
+    return cast(QuoteRecord, replace(quote, is_market_open=live))
 
 
 def _parse_cached_at(raw: object, *, fallback: datetime) -> datetime:

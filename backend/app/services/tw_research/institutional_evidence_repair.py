@@ -233,6 +233,37 @@ def _institutional_value(record: Mapping[str, Any]) -> list[dict[str, Any]] | No
     return [dict(item) for item in value if isinstance(item, dict)]
 
 
+def _masked_session_point(
+    point: dict[str, Any],
+    *,
+    stock_id: str,
+    allowlisted: set[tuple[str, str, str]],
+) -> dict[str, Any]:
+    date = str(point.get("date") or "")
+    masked_point = dict(point)
+    for lot_key in list(masked_point.keys()):
+        if (stock_id, date, lot_key) in allowlisted:
+            masked_point[lot_key] = "__ALLOWLISTED__"
+    return masked_point
+
+
+def _mask_allowlisted_lots(
+    side: dict[str, Any],
+    *,
+    stock_id: str,
+    allowlisted: set[tuple[str, str, str]],
+) -> None:
+    value = _institutional_value(side)
+    if value is None:
+        return
+    fields = side.setdefault("fields", {})
+    institutional = fields.setdefault(INSTITUTIONAL_FIELD, {})
+    institutional["value"] = [
+        _masked_session_point(point, stock_id=stock_id, allowlisted=allowlisted)
+        for point in value
+    ]
+
+
 def detect_symbol_snapshot_drift(
     *,
     snapshot_records: Sequence[Mapping[str, Any]],
@@ -256,20 +287,7 @@ def detect_symbol_snapshot_drift(
         snap_cmp = copy.deepcopy(snap)
         sym_cmp = copy.deepcopy(symbol)
         for side in (snap_cmp, sym_cmp):
-            value = _institutional_value(side)
-            if value is None:
-                continue
-            fields = side.setdefault("fields", {})
-            institutional = fields.setdefault(INSTITUTIONAL_FIELD, {})
-            masked: list[dict[str, Any]] = []
-            for point in value:
-                date = str(point.get("date") or "")
-                masked_point = dict(point)
-                for lot_key in list(masked_point.keys()):
-                    if (stock_id, date, lot_key) in allowlisted:
-                        masked_point[lot_key] = "__ALLOWLISTED__"
-                masked.append(masked_point)
-            institutional["value"] = masked
+            _mask_allowlisted_lots(side, stock_id=stock_id, allowlisted=allowlisted)
         if stable_json(snap_cmp) != stable_json(sym_cmp):
             drift.append(
                 {
@@ -289,6 +307,81 @@ def _share_key_for_lot(lot_key: str) -> str:
     }[lot_key]
 
 
+def _skipped_target_plan(
+    *,
+    stock_id: str,
+    target: InstitutionalRepairTarget,
+    market: str,
+    symbol: str,
+    symbol_updated_at: str,
+    reason: str,
+    before_lots: dict[str, float] | None = None,
+) -> BoundTargetPlan:
+    return BoundTargetPlan(
+        stock_id=stock_id,
+        date=target.date,
+        market=market,
+        symbol=symbol,
+        lot_keys=target.lot_keys,
+        symbol_updated_at=symbol_updated_at,
+        before_lots={} if before_lots is None else before_lots,
+        store_shares={},
+        after_lots={},
+        skipped_reason=reason,
+    )
+
+
+def _institutional_mapping(record: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    fields = record.get("fields") if isinstance(record.get("fields"), Mapping) else {}
+    institutional = fields.get(INSTITUTIONAL_FIELD) if isinstance(fields, Mapping) else None
+    return institutional if isinstance(institutional, Mapping) else None
+
+
+def _session_point_for_target(
+    institutional: Mapping[str, Any] | None,
+    *,
+    date: str,
+) -> tuple[dict[str, Any] | None, str]:
+    if institutional is None:
+        return None, "institutional_field_missing"
+    if str(institutional.get("status") or "") != "ok":
+        return None, "institutional_status_not_ok"
+    point = find_session_point(institutional.get("value"), date=date)
+    if point is None:
+        return None, "session_date_missing"
+    return point, ""
+
+
+def _numeric_before_lots(
+    point: Mapping[str, Any],
+    lot_keys: Sequence[str],
+) -> tuple[dict[str, float], str | None]:
+    before_lots: dict[str, float] = {}
+    for lot_key in lot_keys:
+        raw = point.get(lot_key)
+        if not isinstance(raw, (int, float)):
+            return {}, lot_key
+        before_lots[lot_key] = float(raw)
+    return before_lots, None
+
+
+def _store_shares_for_lots(
+    store_row: StoreInstitutionalShares,
+    lot_keys: Sequence[str],
+) -> dict[str, int]:
+    return {
+        _share_key_for_lot(key): int(
+            {
+                "foreignNetLots": store_row.foreign_net_shares,
+                "trustNetLots": store_row.investment_trust_net_shares,
+                "dealerNetLots": store_row.dealer_net_shares,
+                "totalNetLots": store_row.total_net_shares,
+            }[key]
+        )
+        for key in lot_keys
+    }
+
+
 def _validate_target_against_record(
     *,
     target: InstitutionalRepairTarget,
@@ -299,121 +392,62 @@ def _validate_target_against_record(
 ) -> BoundTargetPlan:
     stock_id = str(target.stock_id).upper()
     if stock_id not in universe:
-        return BoundTargetPlan(
+        return _skipped_target_plan(
             stock_id=stock_id,
-            date=target.date,
+            target=target,
             market="",
             symbol=symbol_from_stock_id(stock_id),
-            lot_keys=target.lot_keys,
             symbol_updated_at=symbol_updated_at,
-            before_lots={},
-            store_shares={},
-            after_lots={},
-            skipped_reason="stock_not_in_universe",
+            reason="stock_not_in_universe",
         )
     symbol = str(target.symbol or record.get("symbol") or symbol_from_stock_id(stock_id))
     try:
         market = resolve_market_from_payload(record, fallback=target.market)
     except ValueError as exc:
-        return BoundTargetPlan(
+        return _skipped_target_plan(
             stock_id=stock_id,
-            date=target.date,
+            target=target,
             market=str(target.market or ""),
             symbol=symbol,
-            lot_keys=target.lot_keys,
             symbol_updated_at=symbol_updated_at,
-            before_lots={},
-            store_shares={},
-            after_lots={},
-            skipped_reason=str(exc),
+            reason=str(exc),
         )
-    fields = record.get("fields") if isinstance(record.get("fields"), Mapping) else {}
-    institutional = fields.get(INSTITUTIONAL_FIELD) if isinstance(fields, Mapping) else None
-    if not isinstance(institutional, Mapping):
-        return BoundTargetPlan(
+    institutional = _institutional_mapping(record)
+    point, skip_reason = _session_point_for_target(institutional, date=target.date)
+    if point is None or institutional is None:
+        return _skipped_target_plan(
             stock_id=stock_id,
-            date=target.date,
+            target=target,
             market=market,
             symbol=symbol,
-            lot_keys=target.lot_keys,
             symbol_updated_at=symbol_updated_at,
-            before_lots={},
-            store_shares={},
-            after_lots={},
-            skipped_reason="institutional_field_missing",
+            reason=skip_reason,
         )
-    if str(institutional.get("status") or "") != "ok":
-        return BoundTargetPlan(
+    before_lots, bad_lot_key = _numeric_before_lots(point, target.lot_keys)
+    if bad_lot_key is not None:
+        return _skipped_target_plan(
             stock_id=stock_id,
-            date=target.date,
+            target=target,
             market=market,
             symbol=symbol,
-            lot_keys=target.lot_keys,
             symbol_updated_at=symbol_updated_at,
-            before_lots={},
-            store_shares={},
-            after_lots={},
-            skipped_reason="institutional_status_not_ok",
+            reason=f"lot_key_not_numeric:{bad_lot_key}",
         )
-    point = find_session_point(institutional.get("value"), date=target.date)
-    if point is None:
-        return BoundTargetPlan(
-            stock_id=stock_id,
-            date=target.date,
-            market=market,
-            symbol=symbol,
-            lot_keys=target.lot_keys,
-            symbol_updated_at=symbol_updated_at,
-            before_lots={},
-            store_shares={},
-            after_lots={},
-            skipped_reason="session_date_missing",
-        )
-    before_lots: dict[str, float] = {}
-    for lot_key in target.lot_keys:
-        raw = point.get(lot_key)
-        if not isinstance(raw, (int, float)):
-            return BoundTargetPlan(
-                stock_id=stock_id,
-                date=target.date,
-                market=market,
-                symbol=symbol,
-                lot_keys=target.lot_keys,
-                symbol_updated_at=symbol_updated_at,
-                before_lots={},
-                store_shares={},
-                after_lots={},
-                skipped_reason=f"lot_key_not_numeric:{lot_key}",
-            )
-        before_lots[lot_key] = float(raw)
 
     store_row = load_store_day(market, symbol, target.date)
     if store_row is None:
-        return BoundTargetPlan(
+        return _skipped_target_plan(
             stock_id=stock_id,
-            date=target.date,
+            target=target,
             market=market,
             symbol=symbol,
-            lot_keys=target.lot_keys,
             symbol_updated_at=symbol_updated_at,
+            reason="store_row_missing",
             before_lots=before_lots,
-            store_shares={},
-            after_lots={},
-            skipped_reason="store_row_missing",
         )
     expected = institutional_point_from_shares(store_row, symbol=symbol)
     after_lots = {key: float(expected[key]) for key in target.lot_keys}
-    store_shares = {
-        _share_key_for_lot(key): int(
-            {
-                "foreignNetLots": store_row.foreign_net_shares,
-                "trustNetLots": store_row.investment_trust_net_shares,
-                "dealerNetLots": store_row.dealer_net_shares,
-                "totalNetLots": store_row.total_net_shares,
-            }[key]
-        )
-        for key in target.lot_keys
-    }
+    store_shares = _store_shares_for_lots(store_row, target.lot_keys)
     captured = institutional.get("captured_at") or institutional.get("capturedAt")
     return BoundTargetPlan(
         stock_id=stock_id,
@@ -596,6 +630,64 @@ def build_finalize_shaped_snapshot_payload(
     }
 
 
+def _load_symbol_rows(
+    *,
+    job_id: str,
+    universe: set[str],
+    get_symbol_row: Callable[[str, str], dict[str, Any] | None],
+) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    symbol_payloads: dict[str, dict[str, Any]] = {}
+    symbol_updated: dict[str, str] = {}
+    for stock_id in universe:
+        row = get_symbol_row(job_id, stock_id)
+        if row is None:
+            continue
+        symbol_payloads[stock_id] = dict(row.get("payload") or {})
+        symbol_updated[stock_id] = str(row.get("updated_at") or "")
+    return symbol_payloads, symbol_updated
+
+
+def _skipped_entry(stock_id: str, date: str, reason: str) -> dict[str, Any]:
+    return {"stockId": stock_id, "date": date, "reason": reason}
+
+
+def _bind_plan_target(
+    *,
+    target: InstitutionalRepairTarget,
+    snap_by_id: Mapping[str, dict[str, Any]],
+    symbol_payloads: Mapping[str, dict[str, Any]],
+    symbol_updated: Mapping[str, str],
+    universe: set[str],
+    load_store_day: StoreDayLoader,
+) -> tuple[BoundTargetPlan | None, dict[str, Any] | None]:
+    stock_id = target.stock_id.upper()
+    record = snap_by_id.get(stock_id) or symbol_payloads.get(stock_id) or {}
+    updated_at = symbol_updated.get(stock_id, "")
+    bound = _validate_target_against_record(
+        target=target,
+        record=record,
+        symbol_updated_at=updated_at,
+        universe=universe,
+        load_store_day=load_store_day,
+    )
+    if bound.skipped_reason:
+        return None, _skipped_entry(bound.stock_id, bound.date, bound.skipped_reason)
+    # Prefer before lots from the active snapshot record (authoritative).
+    snap_record = snap_by_id.get(stock_id)
+    if snap_record is None:
+        return bound, None
+    rebound = _validate_target_against_record(
+        target=target,
+        record=snap_record,
+        symbol_updated_at=updated_at,
+        universe=universe,
+        load_store_day=load_store_day,
+    )
+    if rebound.skipped_reason:
+        return None, _skipped_entry(stock_id, target.date, rebound.skipped_reason)
+    return rebound, None
+
+
 def build_repair_plan(
     *,
     job_id: str,
@@ -622,14 +714,11 @@ def build_repair_plan(
     deduped = dedupe_targets(targets)
     allowlisted = _allowlisted_paths(deduped)
 
-    symbol_payloads: dict[str, dict[str, Any]] = {}
-    symbol_updated: dict[str, str] = {}
-    for stock_id in universe:
-        row = get_symbol_row(job_id, stock_id)
-        if row is None:
-            continue
-        symbol_payloads[stock_id] = dict(row.get("payload") or {})
-        symbol_updated[stock_id] = str(row.get("updated_at") or "")
+    symbol_payloads, symbol_updated = _load_symbol_rows(
+        job_id=job_id,
+        universe=universe,
+        get_symbol_row=get_symbol_row,
+    )
 
     drift = detect_symbol_snapshot_drift(
         snapshot_records=snapshot_records,
@@ -641,46 +730,18 @@ def build_repair_plan(
     bound_targets: list[BoundTargetPlan] = []
     skipped: list[dict[str, Any]] = []
     for target in deduped:
-        stock_id = target.stock_id.upper()
-        record = snap_by_id.get(stock_id) or symbol_payloads.get(stock_id) or {}
-        updated_at = symbol_updated.get(stock_id, "")
-        bound = _validate_target_against_record(
+        bound, skip = _bind_plan_target(
             target=target,
-            record=record,
-            symbol_updated_at=updated_at,
+            snap_by_id=snap_by_id,
+            symbol_payloads=symbol_payloads,
+            symbol_updated=symbol_updated,
             universe=universe,
             load_store_day=load_store_day,
         )
-        if bound.skipped_reason:
-            skipped.append(
-                {
-                    "stockId": bound.stock_id,
-                    "date": bound.date,
-                    "reason": bound.skipped_reason,
-                }
-            )
-            continue
-        # Prefer before lots from the active snapshot record (authoritative).
-        snap_record = snap_by_id.get(stock_id)
-        if snap_record is not None:
-            rebound = _validate_target_against_record(
-                target=target,
-                record=snap_record,
-                symbol_updated_at=updated_at,
-                universe=universe,
-                load_store_day=load_store_day,
-            )
-            if rebound.skipped_reason:
-                skipped.append(
-                    {
-                        "stockId": stock_id,
-                        "date": target.date,
-                        "reason": rebound.skipped_reason,
-                    }
-                )
-                continue
-            bound = rebound
-        bound_targets.append(bound)
+        if skip is not None:
+            skipped.append(skip)
+        elif bound is not None:
+            bound_targets.append(bound)
 
     downstream = list_downstream(
         str(job.get("user_id") or ""),
@@ -714,6 +775,68 @@ def _share_maps_equal(left: Mapping[str, int], right: Mapping[str, int]) -> bool
     return all(int(left[key]) == int(right[key]) for key in left)
 
 
+def _snapshot_payload_records(snap: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [
+        dict(item)
+        for item in ((snap.get("payload") or {}).get("records") or [])
+        if isinstance(item, Mapping)
+    ]
+
+
+def _assert_plan_binding(
+    *,
+    plan: RepairPlanDocument,
+    job: Mapping[str, Any],
+    expected_snapshot_id: str,
+) -> None:
+    recomputed_sha = plan_document_sha256(plan.to_dict(include_sha=False))
+    if not plan.plan_sha256 or plan.plan_sha256 != recomputed_sha:
+        raise InstitutionalRepairError("plan_sha256_mismatch")
+    if str(job.get("active_snapshot_id")) != plan.active_snapshot_id:
+        raise InstitutionalRepairError("snapshot_mismatch", detail="active_changed")
+    if expected_snapshot_id != plan.active_snapshot_id:
+        raise InstitutionalRepairError("expected_snapshot_mismatch")
+
+
+def _verify_bound_target(
+    *,
+    bound: BoundTargetPlan,
+    job_id: str,
+    snap_by_id: Mapping[str, dict[str, Any]],
+    get_symbol_row: Callable[[str, str], dict[str, Any] | None],
+    load_store_day: StoreDayLoader,
+) -> None:
+    row = get_symbol_row(job_id, bound.stock_id)
+    if row is None:
+        raise InstitutionalRepairError("symbol_result_missing", detail=bound.stock_id)
+    if str(row.get("updated_at") or "") != bound.symbol_updated_at:
+        raise InstitutionalRepairError("updated_at_mismatch", detail=bound.stock_id)
+    record = snap_by_id.get(bound.stock_id)
+    if record is None:
+        raise InstitutionalRepairError("snapshot_record_missing", detail=bound.stock_id)
+    rebound = _validate_target_against_record(
+        target=InstitutionalRepairTarget(
+            stock_id=bound.stock_id,
+            date=bound.date,
+            lot_keys=bound.lot_keys,
+            market=bound.market,
+            symbol=bound.symbol,
+        ),
+        record=record,
+        symbol_updated_at=bound.symbol_updated_at,
+        universe={bound.stock_id},
+        load_store_day=load_store_day,
+    )
+    if rebound.skipped_reason:
+        raise InstitutionalRepairError("target_no_longer_valid", detail=rebound.skipped_reason)
+    if not _lot_maps_equal(rebound.before_lots, bound.before_lots):
+        raise InstitutionalRepairError("before_lots_mismatch", detail=bound.stock_id)
+    if not _share_maps_equal(rebound.store_shares, bound.store_shares):
+        raise InstitutionalRepairError("store_shares_mismatch", detail=bound.stock_id)
+    if not _lot_maps_equal(rebound.after_lots, bound.after_lots):
+        raise InstitutionalRepairError("after_lots_mismatch", detail=bound.stock_id)
+
+
 def verify_plan_still_matches(
     *,
     plan: RepairPlanDocument,
@@ -727,13 +850,7 @@ def verify_plan_still_matches(
 
     Returns the freshly computed drift list (never trusts ``plan.drift``).
     """
-    recomputed_sha = plan_document_sha256(plan.to_dict(include_sha=False))
-    if not plan.plan_sha256 or plan.plan_sha256 != recomputed_sha:
-        raise InstitutionalRepairError("plan_sha256_mismatch")
-    if str(job.get("active_snapshot_id")) != plan.active_snapshot_id:
-        raise InstitutionalRepairError("snapshot_mismatch", detail="active_changed")
-    if expected_snapshot_id != plan.active_snapshot_id:
-        raise InstitutionalRepairError("expected_snapshot_mismatch")
+    _assert_plan_binding(plan=plan, job=job, expected_snapshot_id=expected_snapshot_id)
     snap = get_snapshot(plan.active_snapshot_id, str(job.get("user_id") or "") or None)
     if snap is None:
         raise InstitutionalRepairError("active_snapshot_missing")
@@ -742,18 +859,13 @@ def verify_plan_still_matches(
     if plan.skipped:
         raise InstitutionalRepairError("plan_has_skipped_targets")
 
-    snap_records = [
-        dict(item)
-        for item in ((snap.get("payload") or {}).get("records") or [])
-        if isinstance(item, Mapping)
-    ]
+    snap_records = _snapshot_payload_records(snap)
     universe = {str(item).upper() for item in (job.get("stock_ids") or [])}
-    symbol_payloads: dict[str, dict[str, Any]] = {}
-    for stock_id in universe:
-        row = get_symbol_row(plan.job_id, stock_id)
-        if row is None:
-            continue
-        symbol_payloads[stock_id] = dict(row.get("payload") or {})
+    symbol_payloads, _ = _load_symbol_rows(
+        job_id=plan.job_id,
+        universe=universe,
+        get_symbol_row=get_symbol_row,
+    )
     live_drift = detect_symbol_snapshot_drift(
         snapshot_records=snap_records,
         symbol_payloads_by_id=symbol_payloads,
@@ -767,36 +879,255 @@ def verify_plan_still_matches(
 
     snap_by_id = {stock_id_of_record(item): item for item in snap_records}
     for bound in plan.targets:
-        row = get_symbol_row(plan.job_id, bound.stock_id)
-        if row is None:
-            raise InstitutionalRepairError("symbol_result_missing", detail=bound.stock_id)
-        if str(row.get("updated_at") or "") != bound.symbol_updated_at:
-            raise InstitutionalRepairError("updated_at_mismatch", detail=bound.stock_id)
-        record = snap_by_id.get(bound.stock_id)
-        if record is None:
-            raise InstitutionalRepairError("snapshot_record_missing", detail=bound.stock_id)
-        rebound = _validate_target_against_record(
-            target=InstitutionalRepairTarget(
-                stock_id=bound.stock_id,
-                date=bound.date,
-                lot_keys=bound.lot_keys,
-                market=bound.market,
-                symbol=bound.symbol,
-            ),
-            record=record,
-            symbol_updated_at=bound.symbol_updated_at,
-            universe={bound.stock_id},
+        _verify_bound_target(
+            bound=bound,
+            job_id=plan.job_id,
+            snap_by_id=snap_by_id,
+            get_symbol_row=get_symbol_row,
             load_store_day=load_store_day,
         )
-        if rebound.skipped_reason:
-            raise InstitutionalRepairError("target_no_longer_valid", detail=rebound.skipped_reason)
-        if not _lot_maps_equal(rebound.before_lots, bound.before_lots):
-            raise InstitutionalRepairError("before_lots_mismatch", detail=bound.stock_id)
-        if not _share_maps_equal(rebound.store_shares, bound.store_shares):
-            raise InstitutionalRepairError("store_shares_mismatch", detail=bound.stock_id)
-        if not _lot_maps_equal(rebound.after_lots, bound.after_lots):
-            raise InstitutionalRepairError("after_lots_mismatch", detail=bound.stock_id)
     return live_drift
+
+
+def _fresh_downstream_or_raise(
+    *,
+    report: dict[str, Any],
+    plan: RepairPlanDocument,
+    job: Mapping[str, Any],
+    list_downstream: Callable[[str, str, str], dict[str, Any]],
+    acknowledge_supersession: bool,
+) -> dict[str, Any]:
+    # Always re-list dependents at apply time (never reuse the dry-run list alone).
+    downstream = list_downstream(
+        str(job.get("user_id") or ""),
+        plan.active_snapshot_id,
+        plan.active_snapshot_digest,
+    )
+    report["downstream"] = downstream
+    if not downstream_equal(downstream, plan.downstream):
+        raise InstitutionalRepairError(
+            "downstream_changed",
+            detail="fresh dependents differ from plan.downstream",
+        )
+    has_downstream = any(
+        downstream.get(key)
+        for key in ("candidateSets", "researchRuns", "exportManifests")
+    )
+    if has_downstream and not acknowledge_supersession:
+        raise InstitutionalRepairError("acknowledge_supersession_required")
+    return downstream
+
+
+def _idempotent_report(
+    report: dict[str, Any],
+    plan: RepairPlanDocument,
+    *,
+    message: str,
+) -> dict[str, Any]:
+    report["idempotent"] = True
+    report["snapshotId"] = plan.active_snapshot_id
+    report["contentDigest"] = plan.active_snapshot_digest
+    report["newContentDigest"] = plan.active_snapshot_digest
+    report["message"] = message
+    return report
+
+
+def _call_apply_atomic(
+    apply_atomic: Callable[..., dict[str, Any]],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    try:
+        return apply_atomic(**kwargs)
+    except ValueError as exc:
+        if str(exc).startswith("downstream_changed"):
+            raise InstitutionalRepairError(
+                "downstream_changed",
+                detail=str(exc),
+            ) from exc
+        raise
+
+
+def _write_repaired_snapshot(
+    *,
+    report: dict[str, Any],
+    job_id: str,
+    plan: RepairPlanDocument,
+    job: Mapping[str, Any],
+    changed_targets: list[BoundTargetPlan],
+    stamp: str,
+    downstream: dict[str, Any],
+    get_snapshot: Callable[[str, str | None], dict[str, Any] | None],
+    get_symbol_row: Callable[[str, str], dict[str, Any] | None],
+    apply_atomic: Callable[..., dict[str, Any]] | None,
+) -> dict[str, Any]:
+    snap = get_snapshot(plan.active_snapshot_id, str(job.get("user_id") or "") or None)
+    assert snap is not None
+    patched_records = build_repaired_snapshot_records(
+        snapshot_records=_snapshot_payload_records(snap),
+        bound_targets=changed_targets,
+        repair_id=plan.repair_id,
+        repaired_at=stamp,
+    )
+    new_digest = records_digest(patched_records)
+    report["newContentDigest"] = new_digest
+    if new_digest == plan.active_snapshot_digest:
+        return _idempotent_report(report, plan, message="digest_unchanged_no_writes")
+
+    symbol_updates = build_symbol_updates_for_changed_targets(
+        job_id=job_id,
+        changed_targets=changed_targets,
+        get_symbol_row=get_symbol_row,
+        repair_id=plan.repair_id,
+        repaired_at=stamp,
+    )
+
+    new_snapshot_id = first_pass_snapshot_id(
+        user_id=str(job["user_id"]), content_digest=new_digest
+    )
+    wrapper = build_finalize_shaped_snapshot_payload(
+        job=job,
+        records=patched_records,
+        supersedes={
+            "snapshotId": plan.active_snapshot_id,
+            "contentDigest": plan.active_snapshot_digest,
+            "repairId": plan.repair_id,
+            "targets": [
+                {
+                    "stockId": item.stock_id,
+                    "date": item.date,
+                    "lotKeys": list(item.lot_keys),
+                }
+                for item in changed_targets
+            ],
+        },
+    )
+    if apply_atomic is None:
+        raise InstitutionalRepairError("apply_atomic_required")
+    applied = _call_apply_atomic(
+        apply_atomic,
+        job_id=job_id,
+        expected_active_snapshot_id=plan.active_snapshot_id,
+        repair_id=plan.repair_id,
+        symbol_updates=symbol_updates,
+        new_snapshot_id=new_snapshot_id,
+        new_content_digest=new_digest,
+        new_snapshot_payload=wrapper,
+        job_note=(
+            f"institutional_evidence_repair:{plan.repair_id}:"
+            f"{plan.active_snapshot_id}->{new_snapshot_id}"
+        ),
+        expected_downstream=downstream,
+    )
+    report["applied"] = True
+    report["snapshotId"] = applied.get("snapshot_id") or new_snapshot_id
+    report["contentDigest"] = new_digest
+    report["newContentDigest"] = new_digest
+    report["previousSnapshotId"] = plan.active_snapshot_id
+    report["repairId"] = plan.repair_id
+    report["atomic"] = applied
+    return report
+
+
+def _apply_institutional_repair(
+    *,
+    report: dict[str, Any],
+    job_id: str,
+    plan: RepairPlanDocument | None,
+    expected_snapshot_id: str | None,
+    get_job: Callable[[str], dict[str, Any] | None],
+    get_snapshot: Callable[[str, str | None], dict[str, Any] | None],
+    get_symbol_row: Callable[[str, str], dict[str, Any] | None],
+    load_store_day: StoreDayLoader,
+    list_downstream: Callable[[str, str, str], dict[str, Any]],
+    apply_atomic: Callable[..., dict[str, Any]] | None,
+    acknowledge_supersession: bool,
+    repaired_at: str | None,
+) -> dict[str, Any]:
+    if plan is None:
+        raise InstitutionalRepairError("plan_required")
+    if not expected_snapshot_id:
+        raise InstitutionalRepairError("expected_snapshot_id_required")
+    if plan.job_id != job_id:
+        raise InstitutionalRepairError("plan_job_mismatch")
+    job = assert_job_safe_for_repair(get_job(job_id))
+    report["drift"] = verify_plan_still_matches(
+        plan=plan,
+        job=job,
+        get_symbol_row=get_symbol_row,
+        get_snapshot=get_snapshot,
+        load_store_day=load_store_day,
+        expected_snapshot_id=expected_snapshot_id,
+    )
+    downstream = _fresh_downstream_or_raise(
+        report=report,
+        plan=plan,
+        job=job,
+        list_downstream=list_downstream,
+        acknowledge_supersession=acknowledge_supersession,
+    )
+
+    stamp = repaired_at or datetime.now(UTC).isoformat()
+    changed_targets = [
+        bound
+        for bound in plan.targets
+        if not _lot_maps_equal(bound.before_lots, bound.after_lots)
+    ]
+    unchanged_targets = [
+        bound
+        for bound in plan.targets
+        if _lot_maps_equal(bound.before_lots, bound.after_lots)
+    ]
+    report["unchanged"] = [
+        {"stockId": item.stock_id, "date": item.date, "lotKeys": list(item.lot_keys)}
+        for item in unchanged_targets
+    ]
+    if plan.targets and not changed_targets:
+        return _idempotent_report(report, plan, message="lots_already_match_no_writes")
+
+    return _write_repaired_snapshot(
+        report=report,
+        job_id=job_id,
+        plan=plan,
+        job=job,
+        changed_targets=changed_targets,
+        stamp=stamp,
+        downstream=downstream,
+        get_snapshot=get_snapshot,
+        get_symbol_row=get_symbol_row,
+        apply_atomic=apply_atomic,
+    )
+
+
+def _dry_run_institutional_repair(
+    *,
+    report: dict[str, Any],
+    job_id: str,
+    targets: Sequence[InstitutionalRepairTarget] | None,
+    get_job: Callable[[str], dict[str, Any] | None],
+    get_snapshot: Callable[[str, str | None], dict[str, Any] | None],
+    get_symbol_row: Callable[[str, str], dict[str, Any] | None],
+    load_store_day: StoreDayLoader,
+    list_downstream: Callable[[str, str, str], dict[str, Any]],
+) -> dict[str, Any]:
+    if targets is None:
+        raise InstitutionalRepairError("targets_required")
+    built = build_repair_plan(
+        job_id=job_id,
+        targets=targets,
+        get_job=get_job,
+        get_snapshot=get_snapshot,
+        get_symbol_row=get_symbol_row,
+        load_store_day=load_store_day,
+        list_downstream=list_downstream,
+    )
+    report["plan"] = built.to_dict()
+    report["activeSnapshotId"] = built.active_snapshot_id
+    report["activeSnapshotDigest"] = built.active_snapshot_digest
+    report["drift"] = built.drift
+    report["skipped"] = built.skipped
+    report["downstream"] = built.downstream
+    report["actionable"] = len(built.targets)
+    return report
 
 
 def execute_institutional_repair(
@@ -824,151 +1155,22 @@ def execute_institutional_repair(
     }
     try:
         if apply:
-            if plan is None:
-                raise InstitutionalRepairError("plan_required")
-            if not expected_snapshot_id:
-                raise InstitutionalRepairError("expected_snapshot_id_required")
-            if plan.job_id != job_id:
-                raise InstitutionalRepairError("plan_job_mismatch")
-            job = assert_job_safe_for_repair(get_job(job_id))
-            live_drift = verify_plan_still_matches(
-                plan=plan,
-                job=job,
-                get_symbol_row=get_symbol_row,
-                get_snapshot=get_snapshot,
-                load_store_day=load_store_day,
-                expected_snapshot_id=expected_snapshot_id,
-            )
-            report["drift"] = live_drift
-            # Always re-list dependents at apply time (never reuse the dry-run list alone).
-            downstream = list_downstream(
-                str(job.get("user_id") or ""),
-                plan.active_snapshot_id,
-                plan.active_snapshot_digest,
-            )
-            report["downstream"] = downstream
-            if not downstream_equal(downstream, plan.downstream):
-                raise InstitutionalRepairError(
-                    "downstream_changed",
-                    detail="fresh dependents differ from plan.downstream",
-                )
-            has_downstream = any(
-                downstream.get(key)
-                for key in ("candidateSets", "researchRuns", "exportManifests")
-            )
-            if has_downstream and not acknowledge_supersession:
-                raise InstitutionalRepairError("acknowledge_supersession_required")
-
-            stamp = repaired_at or datetime.now(UTC).isoformat()
-            changed_targets = [
-                bound
-                for bound in plan.targets
-                if not _lot_maps_equal(bound.before_lots, bound.after_lots)
-            ]
-            unchanged_targets = [
-                bound
-                for bound in plan.targets
-                if _lot_maps_equal(bound.before_lots, bound.after_lots)
-            ]
-            report["unchanged"] = [
-                {"stockId": item.stock_id, "date": item.date, "lotKeys": list(item.lot_keys)}
-                for item in unchanged_targets
-            ]
-            if plan.targets and not changed_targets:
-                report["idempotent"] = True
-                report["snapshotId"] = plan.active_snapshot_id
-                report["contentDigest"] = plan.active_snapshot_digest
-                report["newContentDigest"] = plan.active_snapshot_digest
-                report["message"] = "lots_already_match_no_writes"
-                return report
-
-            snap = get_snapshot(plan.active_snapshot_id, str(job.get("user_id") or "") or None)
-            assert snap is not None
-            snap_records = [
-                dict(item)
-                for item in ((snap.get("payload") or {}).get("records") or [])
-                if isinstance(item, Mapping)
-            ]
-            patched_records = build_repaired_snapshot_records(
-                snapshot_records=snap_records,
-                bound_targets=changed_targets,
-                repair_id=plan.repair_id,
-                repaired_at=stamp,
-            )
-            new_digest = records_digest(patched_records)
-            report["newContentDigest"] = new_digest
-            if new_digest == plan.active_snapshot_digest:
-                report["idempotent"] = True
-                report["snapshotId"] = plan.active_snapshot_id
-                report["contentDigest"] = plan.active_snapshot_digest
-                report["message"] = "digest_unchanged_no_writes"
-                return report
-
-            symbol_updates = build_symbol_updates_for_changed_targets(
+            return _apply_institutional_repair(
+                report=report,
                 job_id=job_id,
-                changed_targets=changed_targets,
+                plan=plan,
+                expected_snapshot_id=expected_snapshot_id,
+                get_job=get_job,
+                get_snapshot=get_snapshot,
                 get_symbol_row=get_symbol_row,
-                repair_id=plan.repair_id,
-                repaired_at=stamp,
+                load_store_day=load_store_day,
+                list_downstream=list_downstream,
+                apply_atomic=apply_atomic,
+                acknowledge_supersession=acknowledge_supersession,
+                repaired_at=repaired_at,
             )
-
-            new_snapshot_id = first_pass_snapshot_id(
-                user_id=str(job["user_id"]), content_digest=new_digest
-            )
-            wrapper = build_finalize_shaped_snapshot_payload(
-                job=job,
-                records=patched_records,
-                supersedes={
-                    "snapshotId": plan.active_snapshot_id,
-                    "contentDigest": plan.active_snapshot_digest,
-                    "repairId": plan.repair_id,
-                    "targets": [
-                        {
-                            "stockId": item.stock_id,
-                            "date": item.date,
-                            "lotKeys": list(item.lot_keys),
-                        }
-                        for item in changed_targets
-                    ],
-                },
-            )
-            if apply_atomic is None:
-                raise InstitutionalRepairError("apply_atomic_required")
-            try:
-                applied = apply_atomic(
-                    job_id=job_id,
-                    expected_active_snapshot_id=plan.active_snapshot_id,
-                    repair_id=plan.repair_id,
-                    symbol_updates=symbol_updates,
-                    new_snapshot_id=new_snapshot_id,
-                    new_content_digest=new_digest,
-                    new_snapshot_payload=wrapper,
-                    job_note=(
-                        f"institutional_evidence_repair:{plan.repair_id}:"
-                        f"{plan.active_snapshot_id}->{new_snapshot_id}"
-                    ),
-                    expected_downstream=downstream,
-                )
-            except ValueError as exc:
-                if str(exc).startswith("downstream_changed"):
-                    raise InstitutionalRepairError(
-                        "downstream_changed",
-                        detail=str(exc),
-                    ) from exc
-                raise
-            report["applied"] = True
-            report["snapshotId"] = applied.get("snapshot_id") or new_snapshot_id
-            report["contentDigest"] = new_digest
-            report["newContentDigest"] = new_digest
-            report["previousSnapshotId"] = plan.active_snapshot_id
-            report["repairId"] = plan.repair_id
-            report["atomic"] = applied
-            return report
-
-        # Dry-run
-        if targets is None:
-            raise InstitutionalRepairError("targets_required")
-        built = build_repair_plan(
+        return _dry_run_institutional_repair(
+            report=report,
             job_id=job_id,
             targets=targets,
             get_job=get_job,
@@ -977,14 +1179,6 @@ def execute_institutional_repair(
             load_store_day=load_store_day,
             list_downstream=list_downstream,
         )
-        report["plan"] = built.to_dict()
-        report["activeSnapshotId"] = built.active_snapshot_id
-        report["activeSnapshotDigest"] = built.active_snapshot_digest
-        report["drift"] = built.drift
-        report["skipped"] = built.skipped
-        report["downstream"] = built.downstream
-        report["actionable"] = len(built.targets)
-        return report
     except Exception as exc:  # noqa: BLE001 — always attach partial report
         report["error"] = {
             "type": type(exc).__name__,

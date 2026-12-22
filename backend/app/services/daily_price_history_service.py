@@ -137,9 +137,6 @@ class DailyPriceHistoryService:
         """
         candle_limit = limit if limit is not None else _RANGE_LIMITS.get(range_name, 90)
         stored, readable = self._load_stored(stock, max(candle_limit + 5, 40))
-        months_attempted = 0
-        upstream_bars_obtained = 0
-        persisted_upstream = False
         had_readable_postgres = bool(readable)
 
         if not readable:
@@ -157,39 +154,21 @@ class DailyPriceHistoryService:
             stored = self._fetch_legacy(stock, range_name, candle_limit, provider)
             months_attempted = 1
             upstream_bars_obtained = len(stored)
+            persisted_upstream = False
         else:
-            missing = self._missing_months(stock, stored, candle_limit)
-            if missing:
-                if max_month_fetches is not None:
-                    if max_month_fetches <= 0:
-                        missing = []
-                    else:
-                        missing = missing[:max_month_fetches]
-                if missing:
-                    fetched, failed = self._fetch_missing_months(
-                        stock,
-                        missing,
-                        range_name=range_name,
-                        limit=candle_limit,
-                        provider=provider,
-                    )
-                    months_attempted = len(missing)
-                    upstream_bars_obtained = len(fetched)
-                    if failed and not stored and not fetched:
-                        raise RuntimeError("Daily history temporarily unavailable")
-                    if fetched:
-                        if self._persist(stock, fetched):
-                            persisted_upstream = True
-                            reloaded, still_readable = self._load_stored(
-                                stock, max(candle_limit + 5, 40)
-                            )
-                            stored = (
-                                reloaded
-                                if still_readable and reloaded
-                                else _overlay(stored, fetched)
-                            )
-                        else:
-                            stored = _overlay(stored, fetched)
+            (
+                stored,
+                months_attempted,
+                upstream_bars_obtained,
+                persisted_upstream,
+            ) = self._backfill_missing_months(
+                stock,
+                stored,
+                range_name=range_name,
+                candle_limit=candle_limit,
+                provider=provider,
+                max_month_fetches=max_month_fetches,
+            )
 
         stats = HistoryFetchStats(
             months_attempted=months_attempted,
@@ -201,6 +180,39 @@ class DailyPriceHistoryService:
         if candle_limit > 0 and len(merged) > candle_limit:
             return merged[-candle_limit:], months_attempted, stats
         return merged, months_attempted, stats
+
+    def _backfill_missing_months(
+        self,
+        stock: StockRecord,
+        stored: list[CandleRecord],
+        *,
+        range_name: str,
+        candle_limit: int,
+        provider,
+        max_month_fetches: int | None,
+    ) -> tuple[list[CandleRecord], int, int, bool]:
+        """Returns ``(candles, months_attempted, upstream_bars_obtained, persisted_upstream)``."""
+        missing = _apply_month_budget(
+            self._missing_months(stock, stored, candle_limit), max_month_fetches
+        )
+        if not missing:
+            return stored, 0, 0, False
+        fetched, failed = self._fetch_missing_months(
+            stock,
+            missing,
+            range_name=range_name,
+            limit=candle_limit,
+            provider=provider,
+        )
+        if failed and not stored and not fetched:
+            raise RuntimeError("Daily history temporarily unavailable")
+        if not fetched:
+            return stored, len(missing), 0, False
+        if not self._persist(stock, fetched):
+            return _overlay(stored, fetched), len(missing), len(fetched), False
+        reloaded, still_readable = self._load_stored(stock, max(candle_limit + 5, 40))
+        merged = reloaded if still_readable and reloaded else _overlay(stored, fetched)
+        return merged, len(missing), len(fetched), True
 
     def peek_daily_history(
         self,
@@ -256,31 +268,58 @@ class DailyPriceHistoryService:
             )
             had_pg = had_readable_postgres
 
-        stored_sources: set[str] = set()
+        stored_sources = self._read_stored_sources(
+            stock,
+            first_bar_as_of=first_bar_as_of,
+            last_bar_as_of=last_bar_as_of,
+            limit=limit,
+        )
+        known = {source for source in stored_sources if source in _KNOWN_UPSTREAM_SOURCES}
+
+        # Storage location is independent of upstream provider identity.
+        if had_pg is True or (had_pg is None and bool(stored_sources)):
+            cache_location: str | None = _POSTGRES_CACHE_LOCATION
+        else:
+            cache_location = None
+
+        return HistoryProvenance(
+            source_provider=_resolve_source_provider(stock, known, obtained),
+            history_cache_location=cache_location,
+            history_origin=_resolve_history_origin(obtained, cache_location),
+        )
+
+    def _read_stored_sources(
+        self,
+        stock: StockRecord,
+        *,
+        first_bar_as_of: str | None,
+        last_bar_as_of: str | None,
+        limit: int,
+    ) -> set[str]:
         try:
-            if self._repo.is_available():
-                start = _parse_bar_date(first_bar_as_of)
-                end = _parse_bar_date(last_bar_as_of)
-                in_range = getattr(self._repo, "distinct_sources_in_range", None)
-                if start is not None and end is not None and callable(in_range):
-                    stored_sources = {
-                        source.lower()
-                        for source in in_range(
-                            market=stock.market,
-                            symbol=stock.symbol,
-                            start_date=start,
-                            end_date=end,
-                        )
-                    }
-                else:
-                    stored_sources = {
-                        source.lower()
-                        for source in self._repo.distinct_sources(
-                            market=stock.market,
-                            symbol=stock.symbol,
-                            limit=max(limit, 40),
-                        )
-                    }
+            if not self._repo.is_available():
+                return set()
+            start = _parse_bar_date(first_bar_as_of)
+            end = _parse_bar_date(last_bar_as_of)
+            in_range = getattr(self._repo, "distinct_sources_in_range", None)
+            if start is not None and end is not None and callable(in_range):
+                return {
+                    source.lower()
+                    for source in in_range(
+                        market=stock.market,
+                        symbol=stock.symbol,
+                        start_date=start,
+                        end_date=end,
+                    )
+                }
+            return {
+                source.lower()
+                for source in self._repo.distinct_sources(
+                    market=stock.market,
+                    symbol=stock.symbol,
+                    limit=max(limit, 40),
+                )
+            }
         except Exception as exc:  # noqa: BLE001 - provenance must not break scans
             logger.debug(
                 "Daily price bar source read failed; provenance stays unknown",
@@ -290,40 +329,7 @@ class DailyPriceHistoryService:
                     "error_type": type(exc).__name__,
                 },
             )
-            stored_sources = set()
-
-        known = {source for source in stored_sources if source in _KNOWN_UPSTREAM_SOURCES}
-
-        # Storage location is independent of upstream provider identity.
-        if had_pg is True or (had_pg is None and bool(stored_sources)):
-            cache_location: str | None = _POSTGRES_CACHE_LOCATION
-        else:
-            cache_location = None
-
-        source_provider: str | None
-        if len(known) == 1:
-            source_provider = next(iter(known))
-        elif len(known) > 1:
-            source_provider = None
-        elif obtained > 0:
-            source_provider = exchange_upstream_source(stock)
-        else:
-            source_provider = None
-
-        if obtained > 0 and cache_location:
-            origin: HistoryOrigin = "mixed"
-        elif obtained > 0:
-            origin = "upstream_fetch"
-        elif cache_location:
-            origin = "postgresql_cache"
-        else:
-            origin = "unknown"
-
-        return HistoryProvenance(
-            source_provider=source_provider,
-            history_cache_location=cache_location,
-            history_origin=origin,
-        )
+            return set()
 
     def refresh_closed_current_month(self, stock: StockRecord, provider) -> bool:
         """After the close, fill the last completed session's month for one symbol."""
@@ -446,7 +452,7 @@ class DailyPriceHistoryService:
         """The open month stays eligible until its latest bar reaches the last close."""
         token = month.strftime("%Y-%m")
         latest = _latest_bar_date(
-            [candle for candle in stored if candle.time[:7] == token]
+            [candle for candle in stored if candle.time.startswith(token)]
         )
         last_completed = _last_completed_session_date(stock, now)
         if last_completed is None or last_completed < month:
@@ -474,28 +480,7 @@ class DailyPriceHistoryService:
     ) -> tuple[list[CandleRecord], bool]:
         fetch_month = getattr(provider, "fetch_daily_month", None)
         if callable(fetch_month):
-            collected: list[CandleRecord] = []
-            failed = False
-            for month in missing:
-                _wait_for_host_slot(_host_for_stock(stock))
-                try:
-                    bars = fetch_month(stock, month) or []
-                except Exception as exc:  # noqa: BLE001
-                    logger.debug(
-                        "Daily month fetch failed",
-                        extra={
-                            "event": "daily_price_history.month.failed",
-                            "stock_id": stock.id,
-                            "month": month.isoformat(),
-                            "error_type": type(exc).__name__,
-                        },
-                    )
-                    self._cool_month(stock, month)
-                    failed = True
-                    continue
-                collected.extend(bars)
-                self._settle_month_fetch(stock, month, bars)
-            return collected, failed
+            return self._fetch_months_individually(stock, missing, fetch_month)
 
         _wait_for_host_slot(_host_for_stock(stock))
         try:
@@ -510,28 +495,66 @@ class DailyPriceHistoryService:
                     "error_type": type(exc).__name__,
                 },
             )
-            for month in missing:
-                self._cool_month(stock, month)
+            self._cool_months(stock, missing)
             return [], True
         # An empty range call is how Yahoo reports a temporary failure. Do not
         # record those months as fetched.
         if not bars:
-            for month in missing:
-                self._cool_month(stock, month)
+            self._cool_months(stock, missing)
             return [], True
+        self._settle_range_months(stock, missing, bars)
+        return bars, False
+
+    def _fetch_months_individually(
+        self,
+        stock: StockRecord,
+        missing: list[date],
+        fetch_month,
+    ) -> tuple[list[CandleRecord], bool]:
+        collected: list[CandleRecord] = []
+        failed = False
+        for month in missing:
+            _wait_for_host_slot(_host_for_stock(stock))
+            try:
+                bars = fetch_month(stock, month) or []
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "Daily month fetch failed",
+                    extra={
+                        "event": "daily_price_history.month.failed",
+                        "stock_id": stock.id,
+                        "month": month.isoformat(),
+                        "error_type": type(exc).__name__,
+                    },
+                )
+                self._cool_month(stock, month)
+                failed = True
+                continue
+            collected.extend(bars)
+            self._settle_month_fetch(stock, month, bars)
+        return collected, failed
+
+    def _settle_range_months(
+        self,
+        stock: StockRecord,
+        missing: list[date],
+        bars: list[CandleRecord],
+    ) -> None:
         now = datetime.now(ZoneInfo(stock.timezone))
         current_month = date(now.year, now.month, 1)
-        represented = {candle.time[:7] for candle in bars if len(candle.time) >= 7}
         for month in missing:
             token = month.strftime("%Y-%m")
-            month_bars = [candle for candle in bars if candle.time[:7] == token]
+            month_bars = [candle for candle in bars if candle.time.startswith(token)]
             if month_bars:
                 self._settle_month_fetch(stock, month, month_bars)
             elif month < current_month:
                 self._mark_month(stock, month, 0)
             else:
                 self._cool_month(stock, month)
-        return bars, False
+
+    def _cool_months(self, stock: StockRecord, months: list[date]) -> None:
+        for month in months:
+            self._cool_month(stock, month)
 
     def _fetch_one_month(
         self,
@@ -739,6 +762,32 @@ def _upsert_by_date(
     if replace_existing or not found:
         result.append(session)
     return sorted(result, key=lambda item: item.time)
+
+
+def _apply_month_budget(missing: list[date], max_month_fetches: int | None) -> list[date]:
+    if max_month_fetches is None:
+        return missing
+    if max_month_fetches <= 0:
+        return []
+    return missing[:max_month_fetches]
+
+
+def _resolve_source_provider(
+    stock: StockRecord, known: set[str], obtained: int
+) -> str | None:
+    if len(known) == 1:
+        return next(iter(known))
+    if not known and obtained > 0:
+        return exchange_upstream_source(stock)
+    return None
+
+
+def _resolve_history_origin(obtained: int, cache_location: str | None) -> HistoryOrigin:
+    if obtained > 0:
+        return "mixed" if cache_location else "upstream_fetch"
+    if cache_location:
+        return "postgresql_cache"
+    return "unknown"
 
 
 def _parse_bar_date(raw: str | None) -> date | None:

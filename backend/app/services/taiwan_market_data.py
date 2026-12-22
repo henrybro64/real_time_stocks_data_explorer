@@ -296,24 +296,14 @@ def resolve_taiwan_market(
         return "UNKNOWN"
 
     raw = symbol_or_stock_id.strip()
-    if ":" in raw:
-        market_prefix = raw.split(":", 1)[0].strip().upper()
-        if market_prefix and market_prefix != "TW":
-            return "UNKNOWN"
+    if _has_non_tw_market_prefix(raw):
+        return "UNKNOWN"
 
     stock_id = _as_tw_stock_id(raw)
     exact_matches: list[StockRecord] = []
 
     if known_stocks is not None:
-        exact_matches.extend(
-            stock
-            for stock in known_stocks
-            if stock.market == "TW"
-            and (
-                stock.id == stock_id
-                or normalize_taiwan_symbol(stock.symbol) == normalize_taiwan_symbol(raw)
-            )
-        )
+        exact_matches.extend(_known_tw_stock_matches(known_stocks, stock_id, raw))
         # Prefer already-provided metadata and avoid cold-cache remote catalog lookups.
         if exact_matches:
             return _resolve_from_matches(exact_matches)
@@ -326,6 +316,33 @@ def resolve_taiwan_market(
     if exact_matches:
         return _resolve_from_matches(exact_matches)
 
+    return _resolve_from_catalog(quote_lookup, raw)
+
+
+def _has_non_tw_market_prefix(raw: str) -> bool:
+    if ":" not in raw:
+        return False
+    market_prefix = raw.split(":", 1)[0].strip().upper()
+    return bool(market_prefix) and market_prefix != "TW"
+
+
+def _known_tw_stock_matches(
+    known_stocks: Iterable[StockRecord],
+    stock_id: str,
+    raw: str,
+) -> list[StockRecord]:
+    return [
+        stock
+        for stock in known_stocks
+        if stock.market == "TW"
+        and (
+            stock.id == stock_id
+            or normalize_taiwan_symbol(stock.symbol) == normalize_taiwan_symbol(raw)
+        )
+    ]
+
+
+def _resolve_from_catalog(quote_lookup: QuoteService, raw: str) -> TaiwanMarket:
     symbol = normalize_taiwan_symbol(raw)
     if symbol is None:
         return "UNKNOWN"
@@ -354,16 +371,24 @@ def normalize_taiwan_date(value: object) -> str | None:
 
     parts = [segment for segment in stripped.replace("-", "/").split("/") if segment]
     if len(parts) == 3 and all(part.isdigit() for part in parts):
-        try:
-            first = int(parts[0])
-            month = int(parts[1])
-            day = int(parts[2])
-            year = first + 1911 if first < 1911 else first
-            return date(year, month, day).isoformat()
-        except ValueError:
-            return None
+        return _taiwan_date_from_parts(parts)
 
     digits = "".join(ch for ch in stripped if ch.isdigit())
+    return _taiwan_date_from_digits(digits)
+
+
+def _taiwan_date_from_parts(parts: list[str]) -> str | None:
+    try:
+        first = int(parts[0])
+        month = int(parts[1])
+        day = int(parts[2])
+        year = first + 1911 if first < 1911 else first
+        return date(year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
+def _taiwan_date_from_digits(digits: str) -> str | None:
     if len(digits) == 8:
         try:
             return date(int(digits[0:4]), int(digits[4:6]), int(digits[6:8])).isoformat()

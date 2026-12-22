@@ -174,6 +174,114 @@ class StockAnalysisResult:
     language: str = DEFAULT_ANALYSIS_LANGUAGE
 
 
+@dataclass(frozen=True)
+class _AIAnalysisOutcome:
+    provider: str | None = None
+    model: str | None = None
+    analysis: str | None = None
+    citations: tuple[AnalysisCitation, ...] = ()
+    search_results: tuple[AnalysisSearchResult, ...] = ()
+
+
+def _looks_like_invalid_yfinance_ticker(
+    errors: list[str],
+    warnings: list[str],
+    info: dict[str, object],
+) -> bool:
+    return (
+        any(
+            error in errors
+            for error in (NO_HISTORY_ERROR, UNUSABLE_PRICE_HISTORY_ERROR)
+        )
+        and METADATA_LOAD_WARNING not in warnings
+        and not _has_meaningful_yfinance_info(info)
+    )
+
+
+def _build_ai_prompt_payload(
+    computed_data: ComputedStockAnalysisData,
+    *,
+    stock_id: str,
+    market: str,
+    language: str,
+    warnings: list[str],
+    errors: list[str],
+) -> dict[str, object]:
+    prompt_payload = computed_data.to_prompt_payload()
+    prompt_payload["stockId"] = stock_id
+    prompt_payload["market"] = market
+    prompt_payload["language"] = language
+    if warnings:
+        prompt_payload["warnings"] = list(warnings)
+    if errors:
+        prompt_payload["errors"] = list(errors)
+    return prompt_payload
+
+
+def _generate_ai_analysis(
+    provider: AIProvider,
+    prompt_payload: dict[str, object],
+    initial: _AIAnalysisOutcome,
+    *,
+    stock_id: str,
+    language: str,
+    news_context: AnalysisNewsContext | None,
+    warnings: list[str],
+) -> _AIAnalysisOutcome:
+    ai_provider = initial.provider
+    ai_model = initial.model
+    ai_analysis: str | None = None
+    citations: tuple[AnalysisCitation, ...] = ()
+    search_results: tuple[AnalysisSearchResult, ...] = ()
+    ai_started_at = perf_counter()
+    try:
+        gen_result = provider.generate_stock_analysis(prompt_payload)
+        ai_analysis = gen_result.content
+        citations = merge_news_citations(
+            gen_result.citations,
+            news_context,
+        )
+        search_results = gen_result.search_results
+        ai_provider = gen_result.provider
+        ai_model = gen_result.model
+        logger.info(
+            "AI stock analysis completed",
+            extra={
+                "event": "stock_analysis.ai.completed",
+                "stock_id": stock_id,
+                "provider": ai_provider,
+                "model": ai_model,
+                "language": language,
+                "duration_ms": elapsed_ms(ai_started_at),
+                "citation_count": len(citations),
+            },
+        )
+    except (AIProviderError, Exception) as exc:
+        logger.warning(
+            "AI stock analysis provider failed",
+            extra={
+                "event": "stock_analysis.ai.failed",
+                "stock_id": stock_id,
+                "provider": ai_provider,
+                "model": ai_model,
+                "language": language,
+                "duration_ms": elapsed_ms(ai_started_at),
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            },
+        )
+        warnings.append(
+            "AI analysis is temporarily unavailable, but computed stock metrics are still available.",
+        )
+    return _AIAnalysisOutcome(
+        provider=ai_provider,
+        model=ai_model,
+        analysis=ai_analysis,
+        citations=citations,
+        search_results=search_results,
+    )
+
+
 class StockAnalysisService:
     def __init__(
         self,
@@ -224,33 +332,13 @@ class StockAnalysisService:
         has_price_history = _has_usable_price_history(history)
         if not has_price_history and not history.empty:
             errors.append(UNUSABLE_PRICE_HISTORY_ERROR)
-        if (
-            any(
-                error in errors
-                for error in (NO_HISTORY_ERROR, UNUSABLE_PRICE_HISTORY_ERROR)
-            )
-            and METADATA_LOAD_WARNING not in warnings
-            and not _has_meaningful_yfinance_info(info)
-        ):
+        if _looks_like_invalid_yfinance_ticker(errors, warnings, info):
             errors.append(INVALID_YFINANCE_TICKER_ERROR)
-
-        ai_provider: str | None = None
-        ai_model: str | None = None
-        ai_analysis: str | None = None
-        citations: tuple[AnalysisCitation, ...] = ()
-        search_results: tuple[AnalysisSearchResult, ...] = ()
 
         provider: AIProvider | None = None
         provider_config_error: str | None = None
         if run_ai:
-            if provider_override is not None:
-                provider = provider_override
-            else:
-                try:
-                    provider = self._provider_factory()
-                except AIProviderConfigurationError as exc:
-                    provider_config_error = str(exc)
-                    provider = None
+            provider, provider_config_error = self._resolve_provider(provider_override)
 
         # News is only useful when a model will actually read it. Skip the
         # Google News round-trip when refresh cannot generate a narrative.
@@ -266,80 +354,30 @@ class StockAnalysisService:
             news_context=news_context,
         )
 
+        ai_outcome = _AIAnalysisOutcome()
         if run_ai:
-            if provider is None:
-                if provider_config_error is not None:
-                    warnings.append(provider_config_error)
-                else:
-                    warnings.append(
-                        "AI provider is not configured. Returning computed stock metrics only.",
-                    )
-            else:
-                ai_provider = getattr(provider, "provider_name", None)
-                ai_model = getattr(provider, "model_name", None)
-                if not has_price_history:
-                    warnings.append(
-                        SKIP_AI_MISSING_HISTORY_WARNING,
-                    )
-                else:
-                    prompt_payload = computed_data.to_prompt_payload()
-                    prompt_payload["stockId"] = stock_id
-                    prompt_payload["market"] = stock.market
-                    prompt_payload["language"] = normalized_language
-                    if warnings:
-                        prompt_payload["warnings"] = list(warnings)
-                    if errors:
-                        prompt_payload["errors"] = list(errors)
-                    ai_started_at = perf_counter()
-                    try:
-                        gen_result = provider.generate_stock_analysis(prompt_payload)
-                        ai_analysis = gen_result.content
-                        citations = merge_news_citations(
-                            gen_result.citations,
-                            news_context,
-                        )
-                        search_results = gen_result.search_results
-                        ai_provider = gen_result.provider
-                        ai_model = gen_result.model
-                        logger.info(
-                            "AI stock analysis completed",
-                            extra={
-                                "event": "stock_analysis.ai.completed",
-                                "stock_id": stock_id,
-                                "provider": ai_provider,
-                                "model": ai_model,
-                                "language": normalized_language,
-                                "duration_ms": elapsed_ms(ai_started_at),
-                                "citation_count": len(citations),
-                            },
-                        )
-                    except (AIProviderError, Exception) as exc:
-                        logger.warning(
-                            "AI stock analysis provider failed",
-                            extra={
-                                "event": "stock_analysis.ai.failed",
-                                "stock_id": stock_id,
-                                "provider": ai_provider,
-                                "model": ai_model,
-                                "language": normalized_language,
-                                "duration_ms": elapsed_ms(ai_started_at),
-                                "error_type": type(exc).__name__,
-                                "error": str(exc),
-                            },
-                        )
-                        warnings.append(
-                            "AI analysis is temporarily unavailable, but computed stock metrics are still available.",
-                        )
+            ai_outcome = self._run_ai_analysis(
+                provider,
+                provider_config_error,
+                computed_data,
+                stock,
+                stock_id,
+                normalized_language,
+                has_price_history=has_price_history,
+                news_context=news_context,
+                warnings=warnings,
+                errors=errors,
+            )
 
         result = StockAnalysisResult(
             stock_id=stock_id,
             ticker=ticker,
             computed_data=computed_data,
-            ai_provider=ai_provider,
-            ai_model=ai_model,
-            ai_analysis=ai_analysis,
-            citations=citations,
-            search_results=search_results,
+            ai_provider=ai_outcome.provider,
+            ai_model=ai_outcome.model,
+            ai_analysis=ai_outcome.analysis,
+            citations=ai_outcome.citations,
+            search_results=ai_outcome.search_results,
             warnings=tuple(dict.fromkeys(warnings)),
             errors=tuple(dict.fromkeys(errors)),
             language=normalized_language,
@@ -361,6 +399,64 @@ class StockAnalysisService:
             },
         )
         return result
+
+    def _resolve_provider(
+        self,
+        provider_override: AIProvider | None,
+    ) -> tuple[AIProvider | None, str | None]:
+        if provider_override is not None:
+            return provider_override, None
+        try:
+            return self._provider_factory(), None
+        except AIProviderConfigurationError as exc:
+            return None, str(exc)
+
+    def _run_ai_analysis(
+        self,
+        provider: AIProvider | None,
+        provider_config_error: str | None,
+        computed_data: ComputedStockAnalysisData,
+        stock: StockRecord,
+        stock_id: str,
+        language: str,
+        *,
+        has_price_history: bool,
+        news_context: AnalysisNewsContext | None,
+        warnings: list[str],
+        errors: list[str],
+    ) -> _AIAnalysisOutcome:
+        if provider is None:
+            if provider_config_error is not None:
+                warnings.append(provider_config_error)
+            else:
+                warnings.append(
+                    "AI provider is not configured. Returning computed stock metrics only.",
+                )
+            return _AIAnalysisOutcome()
+        ai_provider = getattr(provider, "provider_name", None)
+        ai_model = getattr(provider, "model_name", None)
+        if not has_price_history:
+            warnings.append(
+                SKIP_AI_MISSING_HISTORY_WARNING,
+            )
+            return _AIAnalysisOutcome(provider=ai_provider, model=ai_model)
+        prompt_payload = _build_ai_prompt_payload(
+            computed_data,
+            stock_id=stock_id,
+            market=stock.market,
+            language=language,
+            warnings=warnings,
+            errors=errors,
+        )
+        return _generate_ai_analysis(
+            provider,
+            prompt_payload,
+            _AIAnalysisOutcome(provider=ai_provider, model=ai_model),
+            stock_id=stock_id,
+            language=language,
+            news_context=news_context,
+            warnings=warnings,
+        )
 
     def _select_news(
         self,

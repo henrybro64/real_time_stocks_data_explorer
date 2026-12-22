@@ -153,13 +153,7 @@ def _parse_yahoo_timeseries_payload(payload: object) -> dict[str, dict[str, Any]
     for item in result:
         if not isinstance(item, dict):
             continue
-        meta = item.get("meta")
-        type_names = meta.get("type") if isinstance(meta, dict) else None
-        series_key = None
-        if isinstance(type_names, list) and type_names and isinstance(type_names[0], str):
-            series_key = type_names[0]
-        elif isinstance(type_names, str):
-            series_key = type_names
+        series_key = _timeseries_series_key(item)
         if series_key is None:
             continue
         row_label = _TIMESERIES_FIELD_MAP.get(series_key)
@@ -168,19 +162,33 @@ def _parse_yahoo_timeseries_payload(payload: object) -> dict[str, dict[str, Any]
         points = item.get(series_key)
         if not isinstance(points, list):
             continue
-        for point in points:
-            if not isinstance(point, dict):
-                continue
-            period_end = point.get("asOfDate")
-            if not isinstance(period_end, str) or len(period_end) < 10:
-                continue
-            reported = point.get("reportedValue")
-            raw = reported.get("raw") if isinstance(reported, dict) else None
-            statement[row_label][period_end[:10]] = raw
+        _apply_timeseries_points(statement[row_label], points)
 
     if not any(statement[label] for label in statement):
         return None
     return statement
+
+
+def _timeseries_series_key(item: dict[str, Any]) -> str | None:
+    meta = item.get("meta")
+    type_names = meta.get("type") if isinstance(meta, dict) else None
+    if isinstance(type_names, list) and type_names and isinstance(type_names[0], str):
+        return type_names[0]
+    if isinstance(type_names, str):
+        return type_names
+    return None
+
+
+def _apply_timeseries_points(row: dict[str, Any], points: list[Any]) -> None:
+    for point in points:
+        if not isinstance(point, dict):
+            continue
+        period_end = point.get("asOfDate")
+        if not isinstance(period_end, str) or len(period_end) < 10:
+            continue
+        reported = point.get("reportedValue")
+        raw = reported.get("raw") if isinstance(reported, dict) else None
+        row[period_end[:10]] = raw
 
 
 def _fetch_yfinance_statement_bounded(yahoo_symbol: str) -> dict[str, dict[str, Any]] | None:
