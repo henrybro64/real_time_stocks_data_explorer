@@ -916,17 +916,6 @@ class QuoteRefresherService:
                 self._in_flight = max(0, self._in_flight - 1)
             release_refresh_lock(stock_id, token)
 
-    def _renew_locks_until(
-        self,
-        locked_tokens: dict[str, str],
-        stop_event: threading.Event,
-    ) -> None:
-        interval = max(1.0, float(refresh_lock_seconds()) / 3.0)
-        while not stop_event.wait(interval):
-            for stock_id, token in locked_tokens.items():
-                if not renew_refresh_lock(stock_id, token):
-                    return
-
     def _space_symbol_requests(self, market: str) -> Callable[[str], None]:
         def _space(_provider: str) -> None:
             self._reserve_provider_slot(market)
