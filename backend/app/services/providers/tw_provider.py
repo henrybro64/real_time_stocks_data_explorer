@@ -433,9 +433,9 @@ def _numeric_ohlc_at(
 
 
 def _chart_volume_at(volumes: object, index: int) -> int:
-    volume_raw = (
-        volumes[index] if isinstance(volumes, list) and index < len(volumes) else None
-    )
+    if not isinstance(volumes, list) or index >= len(volumes):
+        return 0
+    volume_raw = volumes[index]
     return int(volume_raw) if isinstance(volume_raw, (int, float)) else 0
 
 

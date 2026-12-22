@@ -196,7 +196,7 @@ def ingest_board_monthly_revenue(
             resource_id=board,
             retry_rate_limits=False,
         )
-    except (HttpFetchError, TimeoutError, OSError) as exc:
+    except (HttpFetchError, OSError) as exc:
         return _ingest_fetch_failed(
             session,
             board=board,
