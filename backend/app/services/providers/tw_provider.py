@@ -7,7 +7,7 @@ import re
 import threading
 from typing import NoReturn
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from time import monotonic, perf_counter
 from urllib.parse import quote
@@ -26,7 +26,6 @@ from app.services.quote_batch import QuoteBatchInterrupted
 from app.models.quote import CandleRecord, PriceLimitStatus, QuoteRecord
 from app.models.stock import StockRecord
 from app.services.market_clock import (
-    is_market_open,
     is_trading_day,
     market_session_window,
     quote_session_is_live,
@@ -256,6 +255,11 @@ _BROWSER_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 )
+_MAC_BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+)
+_JSON_ACCEPT = "application/json,text/plain,*/*"
 _TWSE_NO_DATA_STAT_MARKERS = (
     "沒有符合條件",
     "查無資料",
@@ -265,7 +269,11 @@ _TWSE_NO_DATA_STAT_MARKERS = (
 
 def _yahoo_tw_symbol_candidates(stock: StockRecord) -> tuple[str, ...]:
     listing = _yahoo_listing_symbol(stock)
-    alternate = f"{stock.symbol.strip()}.TW" if listing.endswith(".TWO") else f"{stock.symbol.strip()}.TWO"
+    alternate = (
+        f"{stock.symbol.strip()}.TW"
+        if listing.endswith(".TWO")
+        else f"{stock.symbol.strip()}.TWO"
+    )
     return (listing, alternate)
 
 
@@ -287,6 +295,109 @@ def _last_daily_bar(
     timestamps = block.get("timestamp")
     if not isinstance(timestamps, list):
         return None
+    series = _chart_ohlcv_series(block)
+    if series is None:
+        return None
+    opens, highs, lows, closes, volumes = series
+    tz = ZoneInfo(timezone_name)
+    for index in range(len(closes) - 1, -1, -1):
+        if not _index_in_series(index, timestamps, opens, highs, lows):
+            continue
+        raw_ts = timestamps[index]
+        if not isinstance(raw_ts, (int, float)):
+            continue
+        if datetime.fromtimestamp(raw_ts, tz=tz).date() != session_date:
+            continue
+        values = _numeric_ohlc_at(index, opens, highs, lows, closes)
+        if values is None:
+            continue
+        open_value, high_value, low_value, close_value = values
+        return {
+            "open": float(open_value),
+            "high": float(high_value),
+            "low": float(low_value),
+            "close": float(close_value),
+            "volume": _chart_volume_at(volumes, index),
+        }
+    return None
+
+
+def _quote_from_yahoo_chart_payload(
+    stock: StockRecord, payload: object
+) -> QuoteRecord | None:
+    chart = payload.get("chart")
+    if not isinstance(chart, dict) or chart.get("error"):
+        return None
+    results = chart.get("result")
+    if not isinstance(results, list) or not results:
+        return None
+    block = results[0]
+    meta = block.get("meta")
+    if not isinstance(meta, dict):
+        return None
+
+    chart_price = chart_quote_price(block, meta, stock.timezone)
+    if chart_price is None:
+        # Needs the price, its market time, and the prior session's close.
+        return None
+    quote_time, (last_value, previous_value, change, change_percent) = chart_price
+
+    volume_raw = meta.get("regularMarketVolume")
+    volume = int(volume_raw) if isinstance(volume_raw, (int, float)) else None
+    session_bar = (
+        _last_daily_bar(
+            block,
+            session_date=quote_time.date(),
+            timezone_name=stock.timezone,
+        )
+        if isinstance(block, dict)
+        else None
+    )
+    high_raw = _meta_price_or_bar(meta, "regularMarketDayHigh", session_bar, "high")
+    low_raw = _meta_price_or_bar(meta, "regularMarketDayLow", session_bar, "low")
+    open_raw = _meta_price_or_bar(meta, "regularMarketOpen", session_bar, "open")
+    if volume is None and session_bar is not None:
+        volume = session_bar["volume"]
+
+    return QuoteRecord(
+        id=stock.id,
+        last_price=last_value,
+        change=change,
+        change_percent=change_percent,
+        previous_close=previous_value,
+        open=_rounded_price(open_raw),
+        high=_rounded_price(high_raw),
+        low=_rounded_price(low_raw),
+        volume=volume,
+        timestamp=quote_time.isoformat(),
+        is_market_open=quote_session_is_live(stock.market, quote_time),
+        # Yahoo chart meta has no official MIS u/w band. Do not copy a
+        # previous limit classification or infer one from change percent.
+        price_limit_status="unknown",
+        reference_price=None,
+        limit_up_price=None,
+        limit_down_price=None,
+    )
+
+
+def _meta_price_or_bar(
+    meta: dict,
+    meta_key: str,
+    session_bar: dict[str, float | int] | None,
+    bar_key: str,
+) -> object:
+    raw = meta.get(meta_key)
+    if not isinstance(raw, (int, float)) and session_bar is not None:
+        return session_bar[bar_key]
+    return raw
+
+
+def _rounded_price(raw: object) -> float | None:
+    return round(float(raw), 2) if isinstance(raw, (int, float)) else None
+
+
+def _chart_ohlcv_series(block: dict) -> tuple[list, list, list, list, object] | None:
+    """First Yahoo ``indicators.quote`` entry when its OHLC series are lists."""
     indicators = block.get("indicators")
     if not isinstance(indicators, dict):
         return None
@@ -301,39 +412,31 @@ def _last_daily_bar(
     volumes = first.get("volume")
     if not all(isinstance(series, list) for series in (opens, highs, lows, closes)):
         return None
-    tz = ZoneInfo(timezone_name)
-    for index in range(len(closes) - 1, -1, -1):
-        if (
-            index >= len(timestamps)
-            or index >= len(opens)
-            or index >= len(highs)
-            or index >= len(lows)
-        ):
-            continue
-        raw_ts = timestamps[index]
-        if not isinstance(raw_ts, (int, float)):
-            continue
-        if datetime.fromtimestamp(raw_ts, tz=tz).date() != session_date:
-            continue
-        open_value = opens[index]
-        high_value = highs[index]
-        low_value = lows[index]
-        close_value = closes[index]
-        if not all(
-            isinstance(value, (int, float))
-            for value in (open_value, high_value, low_value, close_value)
-        ):
-            continue
-        volume_raw = volumes[index] if isinstance(volumes, list) and index < len(volumes) else None
-        volume = int(volume_raw) if isinstance(volume_raw, (int, float)) else 0
-        return {
-            "open": float(open_value),
-            "high": float(high_value),
-            "low": float(low_value),
-            "close": float(close_value),
-            "volume": volume,
-        }
-    return None
+    return opens, highs, lows, closes, volumes
+
+
+def _index_in_series(index: int, *series: list) -> bool:
+    return all(index < len(values) for values in series)
+
+
+def _numeric_ohlc_at(
+    index: int,
+    opens: list,
+    highs: list,
+    lows: list,
+    closes: list,
+) -> tuple[int | float, int | float, int | float, int | float] | None:
+    values = (opens[index], highs[index], lows[index], closes[index])
+    if not all(isinstance(value, (int, float)) for value in values):
+        return None
+    return values
+
+
+def _chart_volume_at(volumes: object, index: int) -> int:
+    volume_raw = (
+        volumes[index] if isinstance(volumes, list) and index < len(volumes) else None
+    )
+    return int(volume_raw) if isinstance(volume_raw, (int, float)) else 0
 
 
 class TWProvider:
@@ -450,58 +553,15 @@ class TWProvider:
         out: dict[str, QuoteRecord] = {}
         for start in range(0, len(ordered), batch_size):
             chunk = ordered[start : start + batch_size]
-            ex_chs = [
-                f"{_quote_exchange_prefix(stock.exchange)}_{stock.symbol}.tw"
-                for stock in chunk
-            ]
-            try:
-                if before_chunk is not None:
-                    before_chunk()
-                payload = _load_json(
-                    _REALTIME_URL,
-                    {"ex_ch": "|".join(ex_chs), "json": "1", "delay": "0"},
-                    referer="https://mis.twse.com.tw/stock/index.jsp",
-                )
-            except ProviderRequestAborted as exc:
-                raise QuoteBatchInterrupted(
-                    quotes=out,
-                    deferred_ids=[stock.id for stock in ordered if stock.id not in out],
-                    timed_out=True,
-                ) from exc
-            except HttpFetchError as exc:
-                if exc.classification in {"rate_limited", "auth_denied"}:
-                    raise QuoteBatchInterrupted(
-                        quotes=out,
-                        deferred_ids=[
-                            stock.id for stock in ordered if stock.id not in out
-                        ],
-                        error=exc,
-                    ) from exc
-                if exc.classification == "network_failure":
-                    _note_mis_failure(classification=exc.classification)
-                continue
-            except (TimeoutError, ValueError):
-                _note_mis_failure(classification="network_failure")
+            loaded, payload = _load_mis_chunk(chunk, ordered, out, before_chunk)
+            if not loaded:
                 continue
 
             items = payload.get("msgArray") if isinstance(payload, dict) else None
-            if not items:
-                _note_mis_success()
-                continue
             _note_mis_success()
-            for index, item in enumerate(items):
-                if not isinstance(item, dict):
-                    continue
-                symbol = str(item.get("c") or "").strip()
-                stock = by_symbol.get(symbol)
-                # Single-symbol fixtures often omit ``c``; fall back by position.
-                if stock is None and len(chunk) == 1 and index == 0:
-                    stock = chunk[0]
-                if stock is None:
-                    continue
-                quote = _quote_from_mis_item(stock, item)
-                if quote is not None:
-                    out[stock.id] = quote
+            if not items:
+                continue
+            _ingest_mis_items(items, chunk, by_symbol, out)
         return out
 
     def _fetch_quote(self, stock: StockRecord) -> QuoteRecord | None:
@@ -530,7 +590,7 @@ class TWProvider:
     ) -> QuoteRecord | None:
         headers = {
             "User-Agent": _BROWSER_USER_AGENT,
-            "Accept": "application/json,text/plain,*/*",
+            "Accept": _JSON_ACCEPT,
         }
         for candidate in symbols:
             path_symbol = quote(candidate, safe="-.")
@@ -551,69 +611,9 @@ class TWProvider:
             except (TimeoutError, ValueError):
                 continue
 
-            chart = payload.get("chart")
-            if not isinstance(chart, dict) or chart.get("error"):
-                continue
-            results = chart.get("result")
-            if not isinstance(results, list) or not results:
-                continue
-            block = results[0]
-            meta = block.get("meta")
-            if not isinstance(meta, dict):
-                continue
-
-            chart_price = chart_quote_price(block, meta, stock.timezone)
-            if chart_price is None:
-                # Needs the price, its market time, and the prior session's close.
-                continue
-            quote_time, (last_value, previous_value, change, change_percent) = chart_price
-
-            volume_raw = meta.get("regularMarketVolume")
-            volume = int(volume_raw) if isinstance(volume_raw, (int, float)) else None
-            session_bar = (
-                _last_daily_bar(
-                    block,
-                    session_date=quote_time.date(),
-                    timezone_name=stock.timezone,
-                )
-                if isinstance(block, dict)
-                else None
-            )
-            high_raw = meta.get("regularMarketDayHigh")
-            if not isinstance(high_raw, (int, float)) and session_bar is not None:
-                high_raw = session_bar["high"]
-            low_raw = meta.get("regularMarketDayLow")
-            if not isinstance(low_raw, (int, float)) and session_bar is not None:
-                low_raw = session_bar["low"]
-            open_raw = meta.get("regularMarketOpen")
-            if not isinstance(open_raw, (int, float)) and session_bar is not None:
-                open_raw = session_bar["open"]
-            if volume is None and session_bar is not None:
-                volume = session_bar["volume"]
-
-            return QuoteRecord(
-                id=stock.id,
-                last_price=last_value,
-                change=change,
-                change_percent=change_percent,
-                previous_close=previous_value,
-                open=round(float(open_raw), 2) if isinstance(open_raw, (int, float)) else None,
-                high=round(float(high_raw), 2)
-                if isinstance(high_raw, (int, float))
-                else None,
-                low=round(float(low_raw), 2)
-                if isinstance(low_raw, (int, float))
-                else None,
-                volume=volume,
-                timestamp=quote_time.isoformat(),
-                is_market_open=quote_session_is_live(stock.market, quote_time),
-                # Yahoo chart meta has no official MIS u/w band. Do not copy a
-                # previous limit classification or infer one from change percent.
-                price_limit_status="unknown",
-                reference_price=None,
-                limit_up_price=None,
-                limit_down_price=None,
-            )
+            chart_quote = _quote_from_yahoo_chart_payload(stock, payload)
+            if chart_quote is not None:
+                return chart_quote
 
         return None
 
@@ -631,7 +631,7 @@ class TWProvider:
                 url,
                 headers={
                     "User-Agent": _BROWSER_USER_AGENT,
-                    "Accept": "application/json,text/plain,*/*",
+                    "Accept": _JSON_ACCEPT,
                 },
                 timeout_seconds=_REQUEST_TIMEOUT_SECONDS,
                 retries=2,
@@ -676,7 +676,9 @@ class TWProvider:
             source=source,
             volume_scale=volume_scale,
         )
-        trimmed = sorted(collected.candles_by_time.values(), key=lambda item: item.time)[-limit:]
+        trimmed = sorted(
+            collected.candles_by_time.values(), key=lambda item: item.time
+        )[-limit:]
         # Serve partial history when older months fail (#269). Only fail hard
         # when there is nothing usable to return.
         if collected.fetch_failures > 0 and not trimmed:
@@ -754,12 +756,16 @@ class TWProvider:
             soft_rejections=soft_rejections,
         )
 
-    def _fetch_month_rows(self, stock: StockRecord, month_date: date) -> list[list[object]]:
+    def _fetch_month_rows(
+        self, stock: StockRecord, month_date: date
+    ) -> list[list[object]]:
         if stock.exchange == "TWSE":
             return self._fetch_twse_month_rows(stock, month_date)
         return self._fetch_tpex_month_rows(stock, month_date)
 
-    def _fetch_twse_month_rows(self, stock: StockRecord, month_date: date) -> list[list[object]]:
+    def _fetch_twse_month_rows(
+        self, stock: StockRecord, month_date: date
+    ) -> list[list[object]]:
         payload = _load_json(
             _HISTORY_URL,
             {
@@ -792,7 +798,9 @@ class TWProvider:
             raise ValueError("TWSE history data field is not a list")
         return [row for row in rows if isinstance(row, list)]
 
-    def _fetch_tpex_month_rows(self, stock: StockRecord, month_date: date) -> list[list[object]]:
+    def _fetch_tpex_month_rows(
+        self, stock: StockRecord, month_date: date
+    ) -> list[list[object]]:
         from app.services.taiwan_market_data import fetch_tpex_data
 
         payload = fetch_tpex_data(
@@ -815,9 +823,7 @@ class TWProvider:
         if cached is None or cached_at is None:
             return False
         ttl = (
-            _CATALOG_FAILURE_RETRY
-            if self.__class__._catalog_degraded
-            else _CATALOG_TTL
+            _CATALOG_FAILURE_RETRY if self.__class__._catalog_degraded else _CATALOG_TTL
         )
         return now - cached_at < ttl
 
@@ -834,7 +840,10 @@ class TWProvider:
 
     def refresh_catalog(self) -> dict[str, StockRecord]:
         """Download the catalog, keep the previous one on failure, and persist it."""
-        from app.services.reference_data_store import CATALOG_TW_KEY, save_catalog_snapshot
+        from app.services.reference_data_store import (
+            CATALOG_TW_KEY,
+            save_catalog_snapshot,
+        )
 
         now = datetime.now(ZoneInfo("Asia/Taipei"))
         with self.__class__._catalog_lock:
@@ -847,13 +856,18 @@ class TWProvider:
         return catalog
 
     def _hydrate_or_seed_catalog(self, now: datetime) -> dict[str, StockRecord]:
-        from app.services.reference_data_store import CATALOG_TW_KEY, load_catalog_snapshot
+        from app.services.reference_data_store import (
+            CATALOG_TW_KEY,
+            load_catalog_snapshot,
+        )
 
         loaded = load_catalog_snapshot(CATALOG_TW_KEY)
         if loaded is not None:
             stocks, degraded, cached_at = loaded
             self.__class__._catalog_cache = stocks
-            self.__class__._catalog_cached_at = cached_at.astimezone(ZoneInfo("Asia/Taipei"))
+            self.__class__._catalog_cached_at = cached_at.astimezone(
+                ZoneInfo("Asia/Taipei")
+            )
             self.__class__._catalog_degraded = degraded
             return stocks
         catalog = dict(TW_STOCKS)
@@ -877,13 +891,7 @@ class TWProvider:
 
         if isinstance(payload, list):
             sources_ok += 1
-            for row in payload:
-                if not isinstance(row, dict):
-                    continue
-                stock = _stock_from_company_row(row)
-                if stock is not None:
-                    detailed_company_rows[stock.id] = stock
-                    catalog[stock.id] = stock
+            _ingest_company_rows(payload, catalog, detailed_company_rows)
 
         for html_url in (_ISIN_LISTED_URL, _ISIN_OTC_URL):
             try:
@@ -895,35 +903,118 @@ class TWProvider:
                 catalog[stock.id] = stock
 
         if sources_ok == 0:
-            if previous is not None:
-                logger.warning(
-                    "Taiwan catalog refresh failed; keeping previous good catalog",
-                    extra={
-                        "event": "tw.catalog.refresh.stale_keep",
-                        "previous_size": len(previous),
-                    },
-                )
-                self.__class__._catalog_cached_at = now
-                self.__class__._catalog_degraded = True
-                return previous
-            logger.warning(
-                "Taiwan catalog refresh failed; using built-in seed with short retry",
-                extra={
-                    "event": "tw.catalog.refresh.builtin_only",
-                    "seed_size": len(TW_STOCKS),
-                },
-            )
-            catalog = dict(TW_STOCKS)
-            self.__class__._catalog_cache = catalog
-            self.__class__._catalog_cached_at = now
-            self.__class__._catalog_degraded = True
-            return catalog
+            return self._catalog_after_failed_refresh(previous, now)
 
         self.__class__._catalog_cache = catalog
         self.__class__._catalog_cached_at = now
         # Partial loads keep known symbols but retry sooner than a full success.
         self.__class__._catalog_degraded = sources_ok < 3
         return catalog
+
+    def _catalog_after_failed_refresh(
+        self,
+        previous: dict[str, StockRecord] | None,
+        now: datetime,
+    ) -> dict[str, StockRecord]:
+        if previous is not None:
+            logger.warning(
+                "Taiwan catalog refresh failed; keeping previous good catalog",
+                extra={
+                    "event": "tw.catalog.refresh.stale_keep",
+                    "previous_size": len(previous),
+                },
+            )
+            self.__class__._catalog_cached_at = now
+            self.__class__._catalog_degraded = True
+            return previous
+        logger.warning(
+            "Taiwan catalog refresh failed; using built-in seed with short retry",
+            extra={
+                "event": "tw.catalog.refresh.builtin_only",
+                "seed_size": len(TW_STOCKS),
+            },
+        )
+        catalog = dict(TW_STOCKS)
+        self.__class__._catalog_cache = catalog
+        self.__class__._catalog_cached_at = now
+        self.__class__._catalog_degraded = True
+        return catalog
+
+
+def _ingest_company_rows(
+    payload: list,
+    catalog: dict[str, StockRecord],
+    detailed_company_rows: dict[str, StockRecord],
+) -> None:
+    for row in payload:
+        if not isinstance(row, dict):
+            continue
+        stock = _stock_from_company_row(row)
+        if stock is not None:
+            detailed_company_rows[stock.id] = stock
+            catalog[stock.id] = stock
+
+
+def _load_mis_chunk(
+    chunk: list[StockRecord],
+    ordered: list[StockRecord],
+    out: dict[str, QuoteRecord],
+    before_chunk: Callable[[], None] | None,
+) -> tuple[bool, object]:
+    """MIS payload for one chunk; ``(False, None)`` when the chunk should be skipped."""
+    ex_chs = [
+        f"{_quote_exchange_prefix(stock.exchange)}_{stock.symbol}.tw" for stock in chunk
+    ]
+    try:
+        if before_chunk is not None:
+            before_chunk()
+        payload = _load_json(
+            _REALTIME_URL,
+            {"ex_ch": "|".join(ex_chs), "json": "1", "delay": "0"},
+            referer="https://mis.twse.com.tw/stock/index.jsp",
+        )
+    except ProviderRequestAborted as exc:
+        raise QuoteBatchInterrupted(
+            quotes=out,
+            deferred_ids=[stock.id for stock in ordered if stock.id not in out],
+            timed_out=True,
+        ) from exc
+    except HttpFetchError as exc:
+        if exc.classification in {"rate_limited", "auth_denied"}:
+            raise QuoteBatchInterrupted(
+                quotes=out,
+                deferred_ids=[stock.id for stock in ordered if stock.id not in out],
+                error=exc,
+            ) from exc
+        if exc.classification == "network_failure":
+            _note_mis_failure(classification=exc.classification)
+        return False, None
+    except (TimeoutError, ValueError):
+        _note_mis_failure(classification="network_failure")
+        return False, None
+    return True, payload
+
+
+def _ingest_mis_items(
+    items: object,
+    chunk: list[StockRecord],
+    by_symbol: dict[str, StockRecord],
+    out: dict[str, QuoteRecord],
+) -> None:
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        symbol = str(item.get("c") or "").strip()
+        stock = by_symbol.get(symbol)
+        # Single-symbol fixtures often omit ``c``; fall back by position.
+        if stock is None and len(chunk) == 1 and index == 0:
+            stock = chunk[0]
+        if stock is None:
+            continue
+        quote = _quote_from_mis_item(stock, item)
+        if quote is not None:
+            out[stock.id] = quote
+
 
 def _mis_circuit_is_open() -> bool:
     with _mis_circuit_lock:
@@ -980,7 +1071,9 @@ def _yahoo_quote_backoff_active(stock_id: str) -> bool:
 
 def _start_yahoo_quote_backoff(stock_id: str) -> None:
     with _yahoo_quote_backoff_lock:
-        _yahoo_quote_backoff_until[stock_id] = monotonic() + _YAHOO_QUOTE_FAILURE_BACKOFF_SECONDS
+        _yahoo_quote_backoff_until[stock_id] = (
+            monotonic() + _YAHOO_QUOTE_FAILURE_BACKOFF_SECONDS
+        )
 
 
 def reset_mis_circuit_for_tests() -> None:
@@ -1012,10 +1105,7 @@ def _mis_cookie_header() -> str | None:
                 return _mis_session_cookie_header
 
         headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-            ),
+            "User-Agent": _MAC_BROWSER_USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
         }
@@ -1042,11 +1132,8 @@ def _mis_cookie_header() -> str | None:
 
 def _load_json(url: str, params: dict[str, str], referer: str | None = None) -> object:
     headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-        ),
-        "Accept": "application/json,text/plain,*/*",
+        "User-Agent": _MAC_BROWSER_USER_AGENT,
+        "Accept": _JSON_ACCEPT,
         "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
     }
     if referer:
@@ -1073,10 +1160,7 @@ def _load_json(url: str, params: dict[str, str], referer: str | None = None) -> 
 
 def _load_text(url: str) -> str:
     headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-        ),
+        "User-Agent": _MAC_BROWSER_USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     }
     return fetch_text(
@@ -1192,7 +1276,8 @@ def _quote_from_mis_item(stock: StockRecord, item: dict) -> QuoteRecord | None:
         last_trade is None
         or quote_timestamp is None
         or not _within_trading_session(stock, quote_timestamp)
-        or quote_timestamp > datetime.now(quote_timestamp.tzinfo) + _MIS_FUTURE_TOLERANCE
+        or quote_timestamp
+        > datetime.now(quote_timestamp.tzinfo) + _MIS_FUTURE_TOLERANCE
         or previous_close in (None, 0)
     ):
         logger.debug(
@@ -1490,7 +1575,13 @@ def _parse_daily_row(
     close_price = _parse_float(row[6])
     volume_raw = _parse_int(row[1])
 
-    if trade_date is None or None in {open_price, high_price, low_price, close_price, volume_raw}:
+    if trade_date is None or None in {
+        open_price,
+        high_price,
+        low_price,
+        close_price,
+        volume_raw,
+    }:
         return None
 
     volume = int(volume_raw) * max(volume_scale, 1)
@@ -1538,7 +1629,9 @@ def _stock_from_company_row(row: dict) -> StockRecord | None:
     )
 
 
-def _stocks_from_isin_html(html: str, detailed_company_rows: dict[str, StockRecord]) -> list[StockRecord]:
+def _stocks_from_isin_html(
+    html: str, detailed_company_rows: dict[str, StockRecord]
+) -> list[StockRecord]:
     pattern = re.compile(
         r"<tr><td bgcolor=#FAFAD2>([^<]+)</td>"
         r"<td bgcolor=#FAFAD2>[^<]*</td>"
@@ -1551,7 +1644,9 @@ def _stocks_from_isin_html(html: str, detailed_company_rows: dict[str, StockReco
 
     stocks: list[StockRecord] = []
     for code_and_name, market_label, cfi_code in pattern.findall(html):
-        stock = _stock_from_isin_row(code_and_name, market_label, cfi_code, detailed_company_rows)
+        stock = _stock_from_isin_row(
+            code_and_name, market_label, cfi_code, detailed_company_rows
+        )
         if stock is not None:
             stocks.append(stock)
     return stocks
@@ -1566,7 +1661,9 @@ def _stock_from_isin_row(
     normalized_market = market_label.strip()
     normalized_cfi = cfi_code.strip().upper()
     # Include both common shares (E*) and fund/ETF-style instruments (C*).
-    if normalized_market not in {"上市", "上櫃"} or not normalized_cfi.startswith(("E", "C")):
+    if normalized_market not in {"上市", "上櫃"} or not normalized_cfi.startswith(
+        ("E", "C")
+    ):
         return None
 
     parts = code_and_name.replace("&nbsp;", " ").split()
@@ -1611,27 +1708,19 @@ def _yahoo_chart_block(payload: object) -> dict | None:
     return results[0]
 
 
-def _candles_from_yahoo_chart(payload: object, stock: StockRecord) -> list[CandleRecord]:
+def _candles_from_yahoo_chart(
+    payload: object, stock: StockRecord
+) -> list[CandleRecord]:
     block = _yahoo_chart_block(payload)
     if block is None:
         return []
     timestamps = block.get("timestamp")
     if not isinstance(timestamps, list) or not timestamps:
         return []
-    indicators = block.get("indicators")
-    if not isinstance(indicators, dict):
+    series = _chart_ohlcv_series(block)
+    if series is None:
         return []
-    quotes = indicators.get("quote")
-    if not isinstance(quotes, list) or not quotes or not isinstance(quotes[0], dict):
-        return []
-    first = quotes[0]
-    opens = first.get("open")
-    highs = first.get("high")
-    lows = first.get("low")
-    closes = first.get("close")
-    volumes = first.get("volume")
-    if not all(isinstance(series, list) for series in (opens, highs, lows, closes)):
-        return []
+    opens, highs, lows, closes, volumes = series
     if not isinstance(volumes, list):
         volumes = [None] * len(timestamps)
 
@@ -1646,16 +1735,13 @@ def _candles_from_yahoo_chart(payload: object, stock: StockRecord) -> list[Candl
     for index, raw_ts in enumerate(timestamps):
         if not isinstance(raw_ts, (int, float)):
             continue
-        if index >= len(opens) or index >= len(highs) or index >= len(lows) or index >= len(closes):
+        if not _index_in_series(index, opens, highs, lows, closes):
             continue
-        open_value = opens[index]
-        high_value = highs[index]
-        low_value = lows[index]
-        close_value = closes[index]
-        if not all(isinstance(value, (int, float)) for value in (open_value, high_value, low_value, close_value)):
+        values = _numeric_ohlc_at(index, opens, highs, lows, closes)
+        if values is None:
             continue
-        volume_raw = volumes[index] if index < len(volumes) else None
-        volume = int(volume_raw) if isinstance(volume_raw, (int, float)) else 0
+        open_value, high_value, low_value, close_value = values
+        volume = _chart_volume_at(volumes, index)
         candles.append(
             CandleRecord(
                 time=datetime.fromtimestamp(raw_ts, tz=tz).isoformat(),

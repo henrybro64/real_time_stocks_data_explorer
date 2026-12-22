@@ -171,6 +171,88 @@ def _orphan_job_id_if_not_pending(
     return job_id
 
 
+def _raise_if_job_lease_active(lease_expires: object) -> None:
+    try:
+        parsed = _parse_iso_utc(str(lease_expires))
+    except ValueError:
+        return
+    if parsed > datetime.now(UTC):
+        raise ResearchRunConflict(
+            "first_pass_job_lease_active",
+            reason="first_pass_job_lease_active",
+        )
+
+
+def _check_standalone_job_adoptable(job: Mapping[str, Any], *, digest: str) -> None:
+    if job.get("deletion_state") or job.get("deletionState"):
+        raise ResearchRunConflict(
+            "first_pass_job_deletion_in_progress",
+            reason="first_pass_job_deletion_in_progress",
+        )
+    if job.get("archived_at") or job.get("archivedAt"):
+        raise ResearchRunConflict(
+            "first_pass_job_archived",
+            reason="first_pass_job_archived",
+        )
+    status = str(job.get("status") or "")
+    if status not in {"pending", "running", "deferred", "partial"}:
+        raise ResearchRunConflict(
+            "first_pass_job_not_eligible_status",
+            reason="first_pass_job_not_eligible_status",
+        )
+    lease_expires = job.get("reserve_expires_at") or job.get("reserveExpiresAt")
+    if lease_expires:
+        _raise_if_job_lease_active(lease_expires)
+    job_digest = str(job.get("universe_digest") or job.get("universeDigest") or "")
+    if job_digest != digest:
+        raise ResearchRunConflict(
+            "first_pass_job_universe_digest_mismatch",
+            reason="first_pass_job_universe_digest_mismatch",
+        )
+    _raise_if_job_nothing_pending(job)
+
+
+def _raise_if_job_nothing_pending(job: Mapping[str, Any]) -> None:
+    universe_size = int(
+        job.get("universe_size")
+        or job.get("universeSize")
+        or len(job.get("stock_ids") or job.get("stockIds") or [])
+        or 0
+    )
+    done = int(job.get("done_count") or job.get("doneCount") or job.get("cursor") or 0)
+    if universe_size > 0 and done >= universe_size:
+        raise ResearchRunConflict(
+            "first_pass_job_nothing_pending",
+            reason="first_pass_job_nothing_pending",
+        )
+
+
+def _check_existing_run_replaceable(existing: ResearchRun, *, job_id: str) -> None:
+    if str(existing.pending_first_pass_job_id or "") == str(job_id):
+        raise ResearchRunConflict(
+            "first_pass_job_already_attached",
+            reason="first_pass_job_already_attached",
+        )
+    phase = str(existing.phase or "")
+    run_status = str(existing.status or "")
+    has_pointers = bool(existing.candidate_set_id or existing.technical_scan_id)
+    gated_phase = phase in {
+        "awaiting_analyst_candidate_selection",
+        "awaiting_analyst_report_decision",
+        "complete_evidence_ready",
+    }
+    replaceable = (
+        run_status in {"failed", "cancelled", "budget_exhausted"}
+        and not has_pointers
+        and not gated_phase
+    )
+    if not replaceable:
+        raise ResearchRunConflict(
+            "research_run_retained",
+            reason="research_run_retained",
+        )
+
+
 class _ResearchRunRepository(Protocol):
     def is_available(self) -> bool: ...
 
@@ -485,26 +567,9 @@ class ResearchRunStore:
             )
 
         if self._test_memory is None and tw_research_repository.is_available():
-            try:
-                from sqlalchemy.exc import OperationalError
-
-                result = tw_research_repository.adopt_first_pass_job_into_run(
-                    user_id,
-                    job_id=str(job_id),
-                    expected_universe_digest=digest,
-                )
-            except ResearchRunConflict:
-                raise
-            except KeyError:
-                raise
-            except OperationalError:
-                # Deadlock / lock_not_available → route maps to 409 retry.
-                raise
-            except Exception as exc:  # noqa: BLE001
-                raise ResearchRunStoreUnavailable(
-                    "first_pass_job_store_unavailable"
-                ) from exc
-            return ResearchRun.from_persist_payload(result["run"])
+            return self._adopt_via_repository(
+                tw_research_repository, user_id, job_id=job_id, digest=digest
+            )
 
         # In-memory unit-test path (mirrors repository eligibility).
         loader = job_loader
@@ -519,84 +584,9 @@ class ResearchRunStore:
                 job_id
             ):
                 return existing
-            if job.get("deletion_state") or job.get("deletionState"):
-                raise ResearchRunConflict(
-                    "first_pass_job_deletion_in_progress",
-                    reason="first_pass_job_deletion_in_progress",
-                )
-            if job.get("archived_at") or job.get("archivedAt"):
-                raise ResearchRunConflict(
-                    "first_pass_job_archived",
-                    reason="first_pass_job_archived",
-                )
-            status = str(job.get("status") or "")
-            if status not in {"pending", "running", "deferred", "partial"}:
-                raise ResearchRunConflict(
-                    "first_pass_job_not_eligible_status",
-                    reason="first_pass_job_not_eligible_status",
-                )
-            lease_expires = job.get("reserve_expires_at") or job.get("reserveExpiresAt")
-            if lease_expires:
-                try:
-                    parsed = _parse_iso_utc(str(lease_expires))
-                    if parsed > datetime.now(UTC):
-                        raise ResearchRunConflict(
-                            "first_pass_job_lease_active",
-                            reason="first_pass_job_lease_active",
-                        )
-                except ValueError:
-                    pass
-            job_digest = str(
-                job.get("universe_digest") or job.get("universeDigest") or ""
-            )
-            if job_digest != digest:
-                raise ResearchRunConflict(
-                    "first_pass_job_universe_digest_mismatch",
-                    reason="first_pass_job_universe_digest_mismatch",
-                )
-            universe_size = int(
-                job.get("universe_size")
-                or job.get("universeSize")
-                or len(job.get("stock_ids") or job.get("stockIds") or [])
-                or 0
-            )
-            done = int(
-                job.get("done_count")
-                or job.get("doneCount")
-                or job.get("cursor")
-                or 0
-            )
-            if universe_size > 0 and done >= universe_size:
-                raise ResearchRunConflict(
-                    "first_pass_job_nothing_pending",
-                    reason="first_pass_job_nothing_pending",
-                )
+            _check_standalone_job_adoptable(job, digest=digest)
             if existing is not None:
-                if str(existing.pending_first_pass_job_id or "") == str(job_id):
-                    raise ResearchRunConflict(
-                        "first_pass_job_already_attached",
-                        reason="first_pass_job_already_attached",
-                    )
-                phase = str(existing.phase or "")
-                run_status = str(existing.status or "")
-                has_pointers = bool(
-                    existing.candidate_set_id or existing.technical_scan_id
-                )
-                gated_phase = phase in {
-                    "awaiting_analyst_candidate_selection",
-                    "awaiting_analyst_report_decision",
-                    "complete_evidence_ready",
-                }
-                replaceable = (
-                    run_status in {"failed", "cancelled", "budget_exhausted"}
-                    and not has_pointers
-                    and not gated_phase
-                )
-                if not replaceable:
-                    raise ResearchRunConflict(
-                        "research_run_retained",
-                        reason="research_run_retained",
-                    )
+                _check_existing_run_replaceable(existing, job_id=job_id)
             # Create/replace under the same lock (test memory).
             now = datetime.now(UTC).isoformat()
             carry = int(existing.revision or 0) if existing is not None else 0
@@ -636,6 +626,31 @@ class ResearchRunStore:
             )
             return self._persist_locked(run)
 
+    @staticmethod
+    def _adopt_via_repository(
+        repository: Any, user_id: str, *, job_id: str, digest: str
+    ) -> ResearchRun:
+        try:
+            from sqlalchemy.exc import OperationalError
+
+            result = repository.adopt_first_pass_job_into_run(
+                user_id,
+                job_id=str(job_id),
+                expected_universe_digest=digest,
+            )
+        except ResearchRunConflict:
+            raise
+        except KeyError:
+            raise
+        except OperationalError:
+            # Deadlock / lock_not_available → route maps to 409 retry.
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ResearchRunStoreUnavailable(
+                "first_pass_job_store_unavailable"
+            ) from exc
+        return ResearchRun.from_persist_payload(result["run"])
+
     def set_first_pass_drain_enabled(
         self,
         user_id: str,
@@ -653,51 +668,56 @@ class ResearchRunStore:
         with self._lock:
             run = self._require_locked(user_id)
             if not enabled:
-                run.schedule_enabled = False
-                phase2 = dict(run.dimensions.get("phase2Drain") or {})
-                phase2["enabled"] = False
-                run.dimensions["phase2Drain"] = phase2
-                run.append_note(
-                    "First-pass and Phase-2 drain paused by operator."
-                )
+                self._pause_drain_locked(run)
             else:
-                available, reason = first_pass_drain_availability(user_id)
-                if not available:
-                    raise ResearchRunConflict(
-                        str(reason),
-                        reason=str(reason),
-                    )
-                if run.phase == "phase1_first_pass":
-                    block = self._rearm_block_reason_locked(run)
-                    if block is not None:
-                        raise ResearchRunConflict(block, reason=block)
-                    run.schedule_enabled = True
-                    run.append_note("First-pass drain enabled.")
-                elif (
-                    run.phase == "phase2_technical"
-                    and run.technical_scan_id
-                    and str((run.gates or {}).get("candidateSelection") or "")
-                    == "approved"
-                    and str(run.status or "")
-                    not in {"failed", "budget_exhausted", "cancelled"}
-                ):
-                    phase2 = dict(run.dimensions.get("phase2Drain") or {})
-                    phase2["enabled"] = True
-                    run.dimensions["phase2Drain"] = phase2
-                    run.append_note("Phase-2 drain enabled.")
-                else:
-                    # Fail closed when neither Phase-1 nor Phase-2 can re-arm.
-                    block = self._rearm_block_reason_locked(run)
-                    raise ResearchRunConflict(
-                        block
-                        or "drain_resume_requires_active_phase1_or_phase2",
-                        reason=block
-                        or "drain_resume_requires_active_phase1_or_phase2",
-                    )
+                self._enable_drain_locked(run, user_id)
             for note in notes or []:
                 run.append_note(note)
             run.updated_at = datetime.now(UTC).isoformat()
             return self._persist_locked(run)
+
+    @staticmethod
+    def _pause_drain_locked(run: ResearchRun) -> None:
+        run.schedule_enabled = False
+        phase2 = dict(run.dimensions.get("phase2Drain") or {})
+        phase2["enabled"] = False
+        run.dimensions["phase2Drain"] = phase2
+        run.append_note("First-pass and Phase-2 drain paused by operator.")
+
+    @staticmethod
+    def _phase2_drain_rearmable(run: ResearchRun) -> bool:
+        return bool(
+            run.phase == "phase2_technical"
+            and run.technical_scan_id
+            and str((run.gates or {}).get("candidateSelection") or "") == "approved"
+            and str(run.status or "") not in {"failed", "budget_exhausted", "cancelled"}
+        )
+
+    def _enable_drain_locked(self, run: ResearchRun, user_id: str) -> None:
+        available, reason = first_pass_drain_availability(user_id)
+        if not available:
+            raise ResearchRunConflict(
+                str(reason),
+                reason=str(reason),
+            )
+        if run.phase == "phase1_first_pass":
+            block = self._rearm_block_reason_locked(run)
+            if block is not None:
+                raise ResearchRunConflict(block, reason=block)
+            run.schedule_enabled = True
+            run.append_note("First-pass drain enabled.")
+        elif self._phase2_drain_rearmable(run):
+            phase2 = dict(run.dimensions.get("phase2Drain") or {})
+            phase2["enabled"] = True
+            run.dimensions["phase2Drain"] = phase2
+            run.append_note("Phase-2 drain enabled.")
+        else:
+            # Fail closed when neither Phase-1 nor Phase-2 can re-arm.
+            block = self._rearm_block_reason_locked(run)
+            raise ResearchRunConflict(
+                block or "drain_resume_requires_active_phase1_or_phase2",
+                reason=block or "drain_resume_requires_active_phase1_or_phase2",
+            )
 
     def set_first_pass_job_lookup_for_tests(
         self,
@@ -1271,10 +1291,7 @@ class ResearchRunStore:
             run.revision = int(run.revision) + 1
             self._test_memory[run.user_id] = run
             return run
-        try:
-            saved = self._repo().upsert_research_run(run.as_persist_payload())
-        except ResearchRunConflict:
-            raise
+        saved = self._repo().upsert_research_run(run.as_persist_payload())
         return ResearchRun.from_persist_payload(saved)
 
     def _is_active_nonterminal(self, run: ResearchRun) -> bool:
@@ -1352,26 +1369,9 @@ class ResearchRunStore:
         last_error, last_error_class, next_retry_at = _job_error_fields(job)
         prior_progress = dict(run.dimensions.get("firstPassProgress") or {})
         prior_last_error = prior_progress.get("lastError")
-        counts = self._count_first_pass_symbols(run.first_pass_job_id)
-        if counts is not None:
-            # Real per-symbol counts from the durable table — job rows never
-            # carry ok/partial/failed tallies (#349 C3).
-            processed = int(counts.get("total") or 0)
-            ok_count = int(counts.get("ok") or 0)
-            partial_count = int(counts.get("partial") or 0)
-            failed_count = int(counts.get("failed") or 0)
-        else:
-            processed = int(
-                job.get("processed_count")
-                or job.get("processedCount")
-                or job.get("cursor")
-                or 0
-            )
-            ok_count = int(job.get("ok_count") or job.get("okCount") or 0)
-            partial_count = int(
-                job.get("partial_count") or job.get("partialCount") or 0
-            )
-            failed_count = int(job.get("failed_count") or job.get("failedCount") or 0)
+        processed, ok_count, partial_count, failed_count = (
+            self._first_pass_progress_counts(run.first_pass_job_id, job)
+        )
         run.dimensions["firstPassProgress"] = {
             "status": status,
             "processed": processed,
@@ -1384,33 +1384,43 @@ class ResearchRunStore:
             "lastErrorClass": last_error_class,
             "updatedAt": job.get("updated_at") or job.get("updatedAt"),
         }
+        self._apply_job_status_locked(
+            run,
+            status,
+            snapshot_id=snapshot_id,
+            last_error=last_error,
+            prior_last_error=prior_last_error,
+        )
+
+    def _apply_job_status_locked(
+        self,
+        run: ResearchRun,
+        status: str,
+        *,
+        snapshot_id: object,
+        last_error: str | None,
+        prior_last_error: object,
+    ) -> None:
         if status in {"running", "pending", "queued"}:
             run.phase = "phase1_first_pass"
             run.status = "running"
             run.dimensions["fundamentals"] = "in_progress"
             return
-        if status == "deferred" or map_recoverable_status(status) == WAITING_FOR_NEXT_WINDOW:
-            if status != "budget_exhausted":
-                run.phase = "phase1_first_pass"
-                run.status = WAITING_FOR_NEXT_WINDOW
-                run.dimensions["fundamentals"] = WAITING_FOR_NEXT_WINDOW
-                return
+        if (
+            status == "deferred"
+            or map_recoverable_status(status) == WAITING_FOR_NEXT_WINDOW
+        ) and status != "budget_exhausted":
+            run.phase = "phase1_first_pass"
+            run.status = WAITING_FOR_NEXT_WINDOW
+            run.dimensions["fundamentals"] = WAITING_FOR_NEXT_WINDOW
+            return
         if status == "budget_exhausted":
             run.phase = "phase1_first_pass"
             run.status = "budget_exhausted"
             run.dimensions["fundamentals"] = "budget_exhausted"
             return
         if status == "failed":
-            run.phase = "phase1_first_pass"
-            run.status = "failed"
-            run.dimensions["fundamentals"] = "failed"
-            if last_error and last_error != prior_last_error:
-                run.append_note(f"lastError:{last_error}")
-            # Systemic programming_error disarms drain.
-            if last_error and str(last_error).startswith(_SYSTEMIC_PROGRAMMING_ERROR_PREFIX):
-                run.schedule_enabled = False
-                if "first_pass_drain_disarmed_systemic_programming_error" not in run.notes:
-                    run.append_note("first_pass_drain_disarmed_systemic_programming_error")
+            self._apply_failed_job_locked(run, last_error, prior_last_error)
             return
         if status == "cancelled":
             run.phase = "phase1_first_pass"
@@ -1421,29 +1431,77 @@ class ResearchRunStore:
                 run.append_note("first_pass_job_cancelled")
             return
         if status in {"completed", "partial"} and snapshot_id:
-            run.phase = "awaiting_analyst_candidate_selection"
-            run.status = "gated"
-            new_snapshot_id = str(snapshot_id)
-            prior_snapshot_id = (
-                str(run.first_pass_snapshot_id) if run.first_pass_snapshot_id else None
-            )
-            if prior_snapshot_id and prior_snapshot_id != new_snapshot_id:
-                note = f"first_pass_snapshot_superseded:{prior_snapshot_id}->{new_snapshot_id}"
-                if note not in run.notes:
-                    run.append_note(note)
-            run.first_pass_snapshot_id = new_snapshot_id
-            # Stop auto-drain at the analyst candidate gate (#349).
-            run.schedule_enabled = False
-            run.dimensions["fundamentals"] = (
-                "partial" if status == "partial" else "complete_or_partial"
-            )
-            run.gates["candidateSelection"] = "awaiting_analyst"
+            self._apply_completed_job_snapshot_locked(run, status, str(snapshot_id))
             return
         if status in {"completed", "partial"}:
             run.phase = "phase1_first_pass"
             run.status = "running"
             run.dimensions["fundamentals"] = "in_progress"
 
+    def _first_pass_progress_counts(
+        self, job_id: str | None, job: Mapping[str, Any]
+    ) -> tuple[int, int, int, int]:
+        counts = self._count_first_pass_symbols(job_id)
+        if counts is not None:
+            # Real per-symbol counts from the durable table — job rows never
+            # carry ok/partial/failed tallies (#349 C3).
+            return (
+                int(counts.get("total") or 0),
+                int(counts.get("ok") or 0),
+                int(counts.get("partial") or 0),
+                int(counts.get("failed") or 0),
+            )
+        return (
+            int(
+                job.get("processed_count")
+                or job.get("processedCount")
+                or job.get("cursor")
+                or 0
+            ),
+            int(job.get("ok_count") or job.get("okCount") or 0),
+            int(job.get("partial_count") or job.get("partialCount") or 0),
+            int(job.get("failed_count") or job.get("failedCount") or 0),
+        )
+
+    @staticmethod
+    def _apply_failed_job_locked(
+        run: ResearchRun, last_error: str | None, prior_last_error: object
+    ) -> None:
+        run.phase = "phase1_first_pass"
+        run.status = "failed"
+        run.dimensions["fundamentals"] = "failed"
+        if last_error and last_error != prior_last_error:
+            run.append_note(f"lastError:{last_error}")
+        # Systemic programming_error disarms drain.
+        if last_error and str(last_error).startswith(
+            _SYSTEMIC_PROGRAMMING_ERROR_PREFIX
+        ):
+            run.schedule_enabled = False
+            if "first_pass_drain_disarmed_systemic_programming_error" not in run.notes:
+                run.append_note("first_pass_drain_disarmed_systemic_programming_error")
+
+    @staticmethod
+    def _apply_completed_job_snapshot_locked(
+        run: ResearchRun, status: str, new_snapshot_id: str
+    ) -> None:
+        run.phase = "awaiting_analyst_candidate_selection"
+        run.status = "gated"
+        prior_snapshot_id = (
+            str(run.first_pass_snapshot_id) if run.first_pass_snapshot_id else None
+        )
+        if prior_snapshot_id and prior_snapshot_id != new_snapshot_id:
+            note = (
+                f"first_pass_snapshot_superseded:{prior_snapshot_id}->{new_snapshot_id}"
+            )
+            if note not in run.notes:
+                run.append_note(note)
+        run.first_pass_snapshot_id = new_snapshot_id
+        # Stop auto-drain at the analyst candidate gate (#349).
+        run.schedule_enabled = False
+        run.dimensions["fundamentals"] = (
+            "partial" if status == "partial" else "complete_or_partial"
+        )
+        run.gates["candidateSelection"] = "awaiting_analyst"
 
     def _reconcile_from_scan_locked(self, run: ResearchRun) -> None:
         scan = self._load_scan(run.user_id, run.technical_scan_id)
@@ -1456,19 +1514,14 @@ class ResearchRunStore:
             run.dimensions["monthlyTechnical"] = "in_progress"
             return
         mapped = map_recoverable_status(status)
-        if status == "deferred" or mapped == WAITING_FOR_NEXT_WINDOW:
-            if status != "budget_exhausted" and status != "failed":
-                # Recoverable partial pauses → waiting; hard budget stays exhausted.
-                if status == "partial":
-                    # Spec: partial(recoverable) → waiting_for_next_window
-                    run.phase = "phase2_technical"
-                    run.status = WAITING_FOR_NEXT_WINDOW
-                    run.dimensions["monthlyTechnical"] = WAITING_FOR_NEXT_WINDOW
-                    return
-                run.phase = "phase2_technical"
-                run.status = WAITING_FOR_NEXT_WINDOW
-                run.dimensions["monthlyTechnical"] = WAITING_FOR_NEXT_WINDOW
-                return
+        # Recoverable partial pauses → waiting; hard budget stays exhausted.
+        if (
+            status == "deferred" or mapped == WAITING_FOR_NEXT_WINDOW
+        ) and status not in {"budget_exhausted", "failed"}:
+            run.phase = "phase2_technical"
+            run.status = WAITING_FOR_NEXT_WINDOW
+            run.dimensions["monthlyTechnical"] = WAITING_FOR_NEXT_WINDOW
+            return
         if status == "budget_exhausted":
             run.phase = "phase2_technical"
             run.status = "budget_exhausted"
@@ -1493,7 +1546,6 @@ class ResearchRunStore:
             run.dimensions["monthlyTechnical"] = "complete_or_partial"
             run.dimensions["dailyTechnical"] = "complete_or_not_run_by_design"
             run.gates["reportDecision"] = "awaiting_analyst"
-            return
 
     def _claim_job_slot_memory(
         self,
@@ -1654,25 +1706,31 @@ class ResearchRunStore:
         return row
 
 
+def _last_error_from_job_notes(job: dict[str, Any], default: Any) -> Any:
+    notes = list(job.get("notes") or [])
+    for note in reversed(notes):
+        text = str(note or "")
+        if text.startswith("error:"):
+            return text[len("error:") :]
+        if text.startswith(_SYSTEMIC_PROGRAMMING_ERROR_PREFIX):
+            return text
+    return default
+
+
+def _error_class_from_last_error(last_error: object) -> str:
+    if str(last_error).startswith(_SYSTEMIC_PROGRAMMING_ERROR_PREFIX):
+        return "programming_error"
+    return str(last_error).split(":", 1)[0]
+
+
 def _job_error_fields(job: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
     last_error = job.get("last_error") or job.get("lastError")
     if not last_error:
-        notes = list(job.get("notes") or [])
-        for note in reversed(notes):
-            text = str(note or "")
-            if text.startswith("error:"):
-                last_error = text[len("error:") :]
-                break
-            if text.startswith(_SYSTEMIC_PROGRAMMING_ERROR_PREFIX):
-                last_error = text
-                break
+        last_error = _last_error_from_job_notes(job, last_error)
     last_error_class = job.get("last_error_class") or job.get("lastErrorClass")
     next_retry_at = job.get("next_retry_at") or job.get("nextRetryAt")
     if not last_error_class and last_error:
-        if str(last_error).startswith(_SYSTEMIC_PROGRAMMING_ERROR_PREFIX):
-            last_error_class = "programming_error"
-        else:
-            last_error_class = str(last_error).split(":", 1)[0]
+        last_error_class = _error_class_from_last_error(last_error)
     return (
         str(last_error) if last_error else None,
         str(last_error_class) if last_error_class else None,

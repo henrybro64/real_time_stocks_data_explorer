@@ -76,6 +76,35 @@ def find_session_point(
     return None
 
 
+def _store_shares_by_lot_key(
+    store_row: StoreInstitutionalShares | None,
+) -> dict[str, int | None]:
+    if store_row is None:
+        return dict.fromkeys(
+            ("foreignNetLots", "trustNetLots", "dealerNetLots", "totalNetLots")
+        )
+    return {
+        "foreignNetLots": store_row.foreign_net_shares,
+        "trustNetLots": store_row.investment_trust_net_shares,
+        "dealerNetLots": store_row.dealer_net_shares,
+        "totalNetLots": store_row.total_net_shares,
+    }
+
+
+def _first_pass_lots(point: dict[str, Any] | None, key: str) -> float | None:
+    value = None if point is None else point.get(key)
+    if isinstance(value, (int, float)):
+        return float(value)
+    return None
+
+
+def _expected_lots(expected: dict[str, Any] | None, key: str) -> Any:
+    value = None if expected is None else expected.get(key)
+    if isinstance(value, (int, float)):
+        return float(value)
+    return value
+
+
 def diff_institutional_session(
     *,
     stock_id: str,
@@ -90,33 +119,20 @@ def diff_institutional_session(
     expected = (
         institutional_point_from_shares(store_row, symbol=symbol) if store_row is not None else None
     )
-    share_by_lot_key = {
-        "foreignNetLots": None if store_row is None else store_row.foreign_net_shares,
-        "trustNetLots": None if store_row is None else store_row.investment_trust_net_shares,
-        "dealerNetLots": None if store_row is None else store_row.dealer_net_shares,
-        "totalNetLots": None if store_row is None else store_row.total_net_shares,
-    }
+    share_by_lot_key = _store_shares_by_lot_key(store_row)
     diffs: list[InstitutionalSessionDiff] = []
     for key in lot_keys:
         if key not in REPAIRABLE_LOT_KEYS:
             raise ValueError(f"unsupported_institutional_lot_key:{key}")
-        fp_lots = None if point is None else point.get(key)
-        if isinstance(fp_lots, (int, float)):
-            fp_lots = float(fp_lots)
-        elif fp_lots is not None:
-            fp_lots = None
-        expected_lots = None if expected is None else expected.get(key)
-        if isinstance(expected_lots, (int, float)):
-            expected_lots = float(expected_lots)
         diffs.append(
             InstitutionalSessionDiff(
                 stock_id=stock_id,
                 symbol=symbol,
                 date=date,
                 field=key,
-                first_pass_lots=fp_lots,
+                first_pass_lots=_first_pass_lots(point, key),
                 store_shares=share_by_lot_key.get(key),
-                expected_lots=expected_lots,
+                expected_lots=_expected_lots(expected, key),
             )
         )
     return diffs

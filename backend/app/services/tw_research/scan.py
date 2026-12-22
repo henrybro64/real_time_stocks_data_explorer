@@ -395,7 +395,9 @@ class ScanState:
             "qualifiedCount": len(self.qualified_ids),
             "qualifiedIds": list(self.qualified_ids),
             "verifiedReadyCount": sum(
-                1 for record in self.records.values() if record.readiness == "verified_ready"
+                1
+                for record in self.records.values()
+                if record.readiness == "verified_ready"
             ),
             "enrichmentsRun": self.enrichments_run,
             "maxEnrichmentsPerRun": self.max_enrichments_per_run,
@@ -576,7 +578,9 @@ def _summary_from_row(row: dict[str, Any]) -> dict[str, Any]:
         "universeSize": len(stock_ids),
         "cursor": cursor,
         "remainingCount": max(0, len(stock_ids) - cursor),
-        "updatedAt": updated.isoformat() if hasattr(updated, "isoformat") else str(updated or ""),
+        "updatedAt": updated.isoformat()
+        if hasattr(updated, "isoformat")
+        else str(updated or ""),
         "activeSnapshotId": row.get("active_snapshot_id"),
         "workerActivity": describe_worker_activity(
             str(row.get("status") or ""),
@@ -644,45 +648,17 @@ class TwResearchScanService:
             raise ValueError("target_count must be 10 or 20")
         if max_enrichments_per_run < 0:
             raise ValueError("max_enrichments_per_run must be >= 0")
-        if resolved_universe is not None:
-            # Candidate-derived path: use the caller's single authoritative
-            # resolution. Do not re-query the catalog (avoids TOCTOU races).
-            if resolved_universe.rejected:
-                raise ValueError(
-                    "resolved_universe must not include rejected stocks; "
-                    "validate before create_scan"
-                )
-            if not resolved_universe.stock_ids:
-                raise ValueError("resolved_universe requires at least one stock id")
-            resolved = resolved_universe
-            # Freeze selector membership to the validated IDs for persistence.
-            selector = UniverseSelector(
-                mode=selector.mode,
-                theme_keys=selector.theme_keys,
-                stock_ids=resolved.stock_ids
-                if selector.mode == "stock_ids"
-                else selector.stock_ids,
-            )
-        else:
-            resolved = resolve_universe(selector, stock_resolver=self._stock_loader)
+        selector, resolved = self._resolve_scan_universe(selector, resolved_universe)
         current = now or datetime.now(TAIPEI)
         day = trading_day or current.date().isoformat()
         stamp = current.isoformat()
         calc_version = calculation_version or CALCULATION_VERSION
-        provenance = dict(candidate_provenance) if candidate_provenance else None
-        if provenance is not None:
-            provenance.setdefault("tradingDay", day)
-            provenance.setdefault("calculationVersion", calc_version)
-            provenance.setdefault(
-                "stageOrder", stage_order_for_calculation(calc_version)
-            )
-            provenance.setdefault("universeVersion", resolved.universe_version)
-            provenance.setdefault("approvedStockIds", list(resolved.stock_ids))
-            if is_monthly_first_calculation(calc_version):
-                provenance.setdefault(
-                    "dailyContinuationPolicy",
-                    MONTHLY_FIRST_DAILY_CONTINUATION_POLICY,
-                )
+        provenance = _scan_candidate_provenance(
+            candidate_provenance,
+            day=day,
+            calc_version=calc_version,
+            resolved=resolved,
+        )
         state = ScanState(
             scan_id=str(uuid4()),
             trading_day=day,
@@ -722,6 +698,35 @@ class TwResearchScanService:
             raise
         return state
 
+    def _resolve_scan_universe(
+        self,
+        selector: UniverseSelector,
+        resolved_universe: ResolvedUniverse | None,
+    ) -> tuple[UniverseSelector, ResolvedUniverse]:
+        if resolved_universe is None:
+            return selector, resolve_universe(
+                selector, stock_resolver=self._stock_loader
+            )
+        # Candidate-derived path: use the caller's single authoritative
+        # resolution. Do not re-query the catalog (avoids TOCTOU races).
+        if resolved_universe.rejected:
+            raise ValueError(
+                "resolved_universe must not include rejected stocks; "
+                "validate before create_scan"
+            )
+        if not resolved_universe.stock_ids:
+            raise ValueError("resolved_universe requires at least one stock id")
+        resolved = resolved_universe
+        # Freeze selector membership to the validated IDs for persistence.
+        selector = UniverseSelector(
+            mode=selector.mode,
+            theme_keys=selector.theme_keys,
+            stock_ids=resolved.stock_ids
+            if selector.mode == "stock_ids"
+            else selector.stock_ids,
+        )
+        return selector, resolved
+
     def get_scan(self, scan_id: str) -> ScanState | None:
         """Return the scan.
 
@@ -746,7 +751,9 @@ class TwResearchScanService:
         Never overwrites an existing ``researchRunId`` (historical lineage stays
         stable). Returns True when a stamp was written.
         """
-        run_id_text = str(research_run_id).strip() if research_run_id is not None else ""
+        run_id_text = (
+            str(research_run_id).strip() if research_run_id is not None else ""
+        )
         if not run_id_text:
             return False
         provenance = dict(getattr(state, "candidate_provenance", None) or {})
@@ -769,7 +776,9 @@ class TwResearchScanService:
         bounded = max(1, min(int(limit), 50))
         if not self._persist:
             with self._lock:
-                states = [state for state in self._scans.values() if state.user_id == user_id]
+                states = [
+                    state for state in self._scans.values() if state.user_id == user_id
+                ]
             states.sort(key=lambda state: state.updated_at or "", reverse=True)
             return [_summary_from_state(state) for state in states[:bounded]]
         from app.repositories.tw_research_repository import tw_research_repository
@@ -946,10 +955,10 @@ class TwResearchScanService:
                 previous_max + additional_month_fetches,
             )
             open_index = self._first_open_symbol_index(state)
-            reopen_terminal_with_gap = (
-                prior_status in {"verified_ready", "completed_processing"}
-                and open_index < len(state.stock_ids)
-            )
+            reopen_terminal_with_gap = prior_status in {
+                "verified_ready",
+                "completed_processing",
+            } and open_index < len(state.stock_ids)
             if (
                 prior_status != "budget_exhausted"
                 and not cleared
@@ -961,11 +970,7 @@ class TwResearchScanService:
                     operation="resume_budget_window",
                     code="resume_not_applicable",
                 )
-            if (
-                new_max <= previous_max
-                and not cleared
-                and not reopen_terminal_with_gap
-            ):
+            if new_max <= previous_max and not cleared and not reopen_terminal_with_gap:
                 raise TwResearchConflictError(
                     "Budget window already at the safety cap and no retryable symbols remain.",
                     scan_id=scan_id,
@@ -1202,126 +1207,159 @@ class TwResearchScanService:
             state = self.get_scan(scan_id)
             if state is None:
                 raise KeyError(f"Unknown scan_id: {scan_id}")
-            if state.status == "cancelled":
-                raise TwResearchConflictError(
-                    "Technical scan was cancelled and cannot accept batches.",
-                    scan_id=scan_id,
-                    operation="run_batch",
-                    code="technical_scan_cancelled",
-                )
-            if state.status == "budget_exhausted":
-                # Do not silently burn zero-budget claims as HTTP 200 progress.
-                raise TwResearchConflictError(
-                    "Scan history budget is exhausted. Open a resume window before running another batch.",
-                    scan_id=scan_id,
-                    operation="run_batch",
-                    code="budget_resume_required",
-                )
+            _ensure_batch_admissible(state, scan_id)
             # Admission is atomic inside durable claim_scan_batch (#329).
             self._remember_checkpoints(state)
             batch_ids = self._claim_batch_ids(state, batch_size=batch_size)
-            if batch_ids is None:
-                return state
             if not batch_ids:
-                # Active lease held by another worker, or empty reservation.
+                # Already complete (None), active lease held by another worker,
+                # or empty reservation.
                 return state
 
-            # Bounded TW calendar preflight for indicator warm-up years; missing
-            # years fail closed in coverage and can continue on later batches.
-            calendar_preflight = preflight_tw_trading_calendars(
-                trading_day=state.trading_day,
-                allow_network=True,
-            )
-            if not calendar_preflight.get("ok"):
-                missing = ",".join(str(year) for year in calendar_preflight.get("missing") or [])
-                note = f"trading_calendar_preflight_missing:{missing or 'unknown'}"
-                with self._lock:
-                    if note not in state.notes:
-                        state.notes.append(note)
-                    state.updated_at = datetime.now(TAIPEI).isoformat()
-                # Persist outside self._lock — DB work must not nest with hydrate/rewind.
-                self._persist_scan(state)
+            self._apply_calendar_preflight(state)
 
             calculation_now = _calculation_now(state.trading_day, override=now)
             for stock_id in batch_ids:
                 if (datetime.now(TAIPEI) - started).total_seconds() > timeout_seconds:
-                    with self._lock:
-                        # Rewind unprocessed reserved ids so a later batch can retry.
-                        remaining = batch_ids[batch_ids.index(stock_id) :]
-                        state.cursor = max(0, state.cursor - len(remaining))
-                        state.status = "partial"
-                        state.notes.append("Batch stopped: run timeout.")
-                        state.updated_at = datetime.now(TAIPEI).isoformat()
-                    # Persist/rewind acquire repository locks and self._lock — outside.
-                    self._persist_scan(state)
-                    self._rewind_durable_cursor(state)
-                    return state
-                try:
-                    self._process_symbol(state, stock_id, now=calculation_now)
-                except TwResearchHistoryCoordinationError:
-                    # Ownership lost mid-fetch: rewind this and remaining reserved
-                    # ids without writing a definitive screening outcome.
-                    with self._lock:
-                        remaining = batch_ids[batch_ids.index(stock_id) :]
-                        state.cursor = max(0, state.cursor - len(remaining))
-                        state.status = "partial"
-                        note = f"history_flight_coordination_lost:{stock_id}"
-                        if note not in state.notes:
-                            state.notes.append(note)
-                        state.updated_at = datetime.now(TAIPEI).isoformat()
-                    self._persist_scan(state)
-                    self._rewind_durable_cursor(state)
-                    return state
-                except TwResearchScanLeaseStaleError:
-                    # Another worker reclaimed the batch (or lease expired). Stop
-                    # without completing under the stale generation.
-                    with self._lock:
-                        remaining = batch_ids[batch_ids.index(stock_id) :]
-                        state.cursor = max(0, state.cursor - len(remaining))
-                        state.status = "partial"
-                        note = f"scan_lease_stale_write_rejected:{stock_id}"
-                        if note not in state.notes:
-                            state.notes.append(note)
-                        state.updated_at = datetime.now(TAIPEI).isoformat()
-                    self._persist_scan(state)
-                    return state
-                except TwResearchDurableStoreError:
-                    # Required durable write failed — stop the batch; do not
-                    # convert this into a per-symbol screening error.
-                    raise
-                except Exception as exc:  # noqa: BLE001 — isolate per symbol
-                    record = SymbolScanRecord(
-                        stock_id=stock_id,
-                        stage="A",
-                        readiness="processed",
-                        rejection_reason=f"symbol_error:{type(exc).__name__}",
-                        checkpoint=CheckpointKey(
-                            trading_day=state.trading_day,
-                            universe_version=state.universe_version,
-                            calculation_version=state.calculation_version,
-                            symbol=stock_id,
-                            scan_id=state.scan_id,
-                        ).as_tuple(),
+                    # Rewind unprocessed reserved ids so a later batch can retry.
+                    return self._stop_batch_partial(
+                        state,
+                        batch_ids,
+                        stock_id,
+                        note="Batch stopped: run timeout.",
+                        dedupe_note=False,
+                        rewind_durable=True,
                     )
-                    with self._lock:
-                        state.records[stock_id] = record
-                        self._checkpoints.add(record.checkpoint)  # type: ignore[arg-type]
-                    self._persist_symbol(state, record)
-
-            with self._lock:
-                self._rebuild_aggregates_locked(state)
-                self._refresh_status_locked(state)
-                state.updated_at = datetime.now(TAIPEI).isoformat()
-                state.notes.append(
-                    "target_count is an output target only and does not relax pass rules."
+                stopped = self._run_batch_symbol(
+                    state, batch_ids, stock_id, calculation_now=calculation_now
                 )
-            self._persist_scan(state)
-            self._complete_durable_batch(state)
-            if state.status != "failed":
-                self._maybe_finalize(state)
+                if stopped is not None:
+                    return stopped
+
+            self._finish_scan_batch(state)
             return state
 
-    def _process_symbol(self, state: ScanState, stock_id: str, *, now: datetime) -> None:
+    def _run_batch_symbol(
+        self,
+        state: ScanState,
+        batch_ids: list[str],
+        stock_id: str,
+        *,
+        calculation_now: datetime,
+    ) -> ScanState | None:
+        """Process one reserved symbol; returns the state when the batch must stop."""
+        try:
+            self._process_symbol(state, stock_id, now=calculation_now)
+        except TwResearchHistoryCoordinationError:
+            # Ownership lost mid-fetch: rewind this and remaining reserved
+            # ids without writing a definitive screening outcome.
+            return self._stop_batch_partial(
+                state,
+                batch_ids,
+                stock_id,
+                note=f"history_flight_coordination_lost:{stock_id}",
+                dedupe_note=True,
+                rewind_durable=True,
+            )
+        except TwResearchScanLeaseStaleError:
+            # Another worker reclaimed the batch (or lease expired). Stop
+            # without completing under the stale generation.
+            return self._stop_batch_partial(
+                state,
+                batch_ids,
+                stock_id,
+                note=f"scan_lease_stale_write_rejected:{stock_id}",
+                dedupe_note=True,
+                rewind_durable=False,
+            )
+        except TwResearchDurableStoreError:
+            # Required durable write failed — stop the batch; do not
+            # convert this into a per-symbol screening error.
+            raise
+        except Exception as exc:  # noqa: BLE001 — isolate per symbol
+            self._record_symbol_error(state, stock_id, exc)
+        return None
+
+    def _apply_calendar_preflight(self, state: ScanState) -> None:
+        # Bounded TW calendar preflight for indicator warm-up years; missing
+        # years fail closed in coverage and can continue on later batches.
+        calendar_preflight = preflight_tw_trading_calendars(
+            trading_day=state.trading_day,
+            allow_network=True,
+        )
+        if calendar_preflight.get("ok"):
+            return
+        missing = ",".join(
+            str(year) for year in calendar_preflight.get("missing") or []
+        )
+        note = f"trading_calendar_preflight_missing:{missing or 'unknown'}"
+        with self._lock:
+            if note not in state.notes:
+                state.notes.append(note)
+            state.updated_at = datetime.now(TAIPEI).isoformat()
+        # Persist outside self._lock — DB work must not nest with hydrate/rewind.
+        self._persist_scan(state)
+
+    def _stop_batch_partial(
+        self,
+        state: ScanState,
+        batch_ids: list[str],
+        stock_id: str,
+        *,
+        note: str,
+        dedupe_note: bool,
+        rewind_durable: bool,
+    ) -> ScanState:
+        with self._lock:
+            remaining = batch_ids[batch_ids.index(stock_id) :]
+            state.cursor = max(0, state.cursor - len(remaining))
+            state.status = "partial"
+            if not dedupe_note or note not in state.notes:
+                state.notes.append(note)
+            state.updated_at = datetime.now(TAIPEI).isoformat()
+        # Persist/rewind acquire repository locks and self._lock — outside.
+        self._persist_scan(state)
+        if rewind_durable:
+            self._rewind_durable_cursor(state)
+        return state
+
+    def _record_symbol_error(
+        self, state: ScanState, stock_id: str, exc: Exception
+    ) -> None:
+        record = SymbolScanRecord(
+            stock_id=stock_id,
+            stage="A",
+            readiness="processed",
+            rejection_reason=f"symbol_error:{type(exc).__name__}",
+            checkpoint=CheckpointKey(
+                trading_day=state.trading_day,
+                universe_version=state.universe_version,
+                calculation_version=state.calculation_version,
+                symbol=stock_id,
+                scan_id=state.scan_id,
+            ).as_tuple(),
+        )
+        with self._lock:
+            state.records[stock_id] = record
+            self._checkpoints.add(record.checkpoint)  # type: ignore[arg-type]
+        self._persist_symbol(state, record)
+
+    def _finish_scan_batch(self, state: ScanState) -> None:
+        with self._lock:
+            self._rebuild_aggregates_locked(state)
+            self._refresh_status_locked(state)
+            state.updated_at = datetime.now(TAIPEI).isoformat()
+            state.notes.append(
+                "target_count is an output target only and does not relax pass rules."
+            )
+        self._persist_scan(state)
+        self._complete_durable_batch(state)
+        if state.status != "failed":
+            self._maybe_finalize(state)
+
+    def _process_symbol(
+        self, state: ScanState, stock_id: str, *, now: datetime
+    ) -> None:
         checkpoint = CheckpointKey(
             trading_day=state.trading_day,
             universe_version=state.universe_version,
@@ -1337,18 +1375,7 @@ class TwResearchScanService:
 
         stock = self._stock_loader(stock_id)
         if stock is None:
-            record = SymbolScanRecord(
-                stock_id=stock_id,
-                stage="rejected",
-                readiness="rejected",
-                rejection_reason="not_in_catalog",
-                stock_name=None,
-                name_status="unavailable",
-                checkpoint=checkpoint.as_tuple(),
-            )
-            with self._lock:
-                state.records[stock_id] = record
-            self._persist_symbol(state, record)
+            self._record_not_in_catalog(state, stock_id, checkpoint)
             return
 
         display_name = (stock.name_zh_tw or stock.name or "").strip() or None
@@ -1377,26 +1404,14 @@ class TwResearchScanService:
             )
 
         completed = completed_daily_candles(candles, "TW", now=now)
-        try:
-            expect_through = date.fromisoformat(state.trading_day)
-        except ValueError:
-            expect_through = None
         daily_coverage = validate_ohlcv_series(
             completed,
             market="TW",
             check_calendar_gaps=True,
             allow_holiday_fetch=False,
-            expect_through=expect_through,
+            expect_through=_expect_through_day(state.trading_day),
         )
-        daily_coverage_payload = {
-            "ok": daily_coverage.ok,
-            "reason": daily_coverage.reason,
-            "barCount": daily_coverage.bar_count,
-            "missingTradingDays": list(daily_coverage.missing_trading_days),
-            "duplicateDates": list(daily_coverage.duplicate_dates),
-            "invalidBars": daily_coverage.invalid_bars,
-            "priceBasis": daily_coverage.price_basis,
-        }
+        daily_coverage_payload = _daily_coverage_payload(daily_coverage)
         budget_blocked = (
             months_used == 0 and remaining_budget <= 0 and not candles
         ) or (not candles and remaining_after <= 0 and months_used == 0)
@@ -1413,68 +1428,47 @@ class TwResearchScanService:
         )
 
         if is_monthly_first_calculation(state.calculation_version):
-            record, monthly_coverage_ok = self._evaluate_monthly_first_symbol(
-                state=state,
-                stock_id=stock_id,
-                display_name=display_name,
-                name_status=name_status,
-                checkpoint=checkpoint,
-                candles=candles,
-                completed=completed,
-                now=now,
-                daily_coverage=daily_coverage,
-                daily_coverage_payload=daily_coverage_payload,
-                budget_blocked=budget_blocked,
-                history_provenance=history_provenance,
-            )
+            evaluate_symbol = self._evaluate_monthly_first_symbol
         else:
-            record, monthly_coverage_ok = self._evaluate_daily_first_symbol(
-                state=state,
-                stock_id=stock_id,
-                display_name=display_name,
-                name_status=name_status,
-                checkpoint=checkpoint,
-                candles=candles,
-                completed=completed,
-                now=now,
-                daily_coverage=daily_coverage,
-                daily_coverage_payload=daily_coverage_payload,
-                budget_blocked=budget_blocked,
-                history_provenance=history_provenance,
-            )
-
-        if record.readiness == "rejected":
-            pass
-        elif record.readiness == "source_incomplete":
-            # Keep monthly-first coverage gate (e.g. monthly_coverage_unverified).
-            pass
-        elif (
-            is_monthly_first_calculation(state.calculation_version)
-            and record.monthly
-            and (record.monthly.get("quality") or "") != "ok"
-            and record.stage == "A"
-        ):
-            # Incomplete monthly history is not a screening fail.
-            record.readiness = "source_incomplete"
-        else:
-            record.readiness = derive_readiness(
-                stage=record.stage,
-                daily_pass=(record.daily or {}).get("passStatus"),
-                monthly_pass=(record.monthly or {}).get("passStatus")
-                if record.monthly
-                else None,
-                daily_coverage_ok=daily_coverage.ok,
-                monthly_coverage_ok=monthly_coverage_ok
-                if record.stage == "B"
-                or (
-                    is_monthly_first_calculation(state.calculation_version)
-                    and record.monthly is not None
-                )
-                else daily_coverage.ok,
-                rejection_reason=record.rejection_reason,
-            )
+            evaluate_symbol = self._evaluate_daily_first_symbol
+        record, monthly_coverage_ok = evaluate_symbol(
+            state=state,
+            stock_id=stock_id,
+            display_name=display_name,
+            name_status=name_status,
+            checkpoint=checkpoint,
+            candles=candles,
+            completed=completed,
+            now=now,
+            daily_coverage=daily_coverage,
+            daily_coverage_payload=daily_coverage_payload,
+            budget_blocked=budget_blocked,
+            history_provenance=history_provenance,
+        )
+        _apply_final_readiness(
+            state,
+            record,
+            daily_coverage_ok=daily_coverage.ok,
+            monthly_coverage_ok=monthly_coverage_ok,
+        )
 
         record.theme_keys = _theme_keys_for(stock_id)
+        with self._lock:
+            state.records[stock_id] = record
+        self._persist_symbol(state, record)
+
+    def _record_not_in_catalog(
+        self, state: ScanState, stock_id: str, checkpoint: CheckpointKey
+    ) -> None:
+        record = SymbolScanRecord(
+            stock_id=stock_id,
+            stage="rejected",
+            readiness="rejected",
+            rejection_reason="not_in_catalog",
+            stock_name=None,
+            name_status="unavailable",
+            checkpoint=checkpoint.as_tuple(),
+        )
         with self._lock:
             state.records[stock_id] = record
         self._persist_symbol(state, record)
@@ -1567,16 +1561,8 @@ class TwResearchScanService:
         history_provenance: HistoryProvenance | None = None,
     ) -> tuple[SymbolScanRecord, bool]:
         """Candidate #338 Stage A monthly → Stage B daily (continuation policy)."""
-        from app.services.tw_research.constants import DAILY_NOT_RUN_BY_DESIGN
-
         del daily_coverage
-        override_ids = set()
-        provenance = state.candidate_provenance or {}
-        raw_overrides = provenance.get("dailyOverrideIds") or provenance.get(
-            "daily_override_ids"
-        )
-        if isinstance(raw_overrides, (list, tuple, set)):
-            override_ids = {str(item).strip().upper() for item in raw_overrides if item}
+        override_ids = _daily_override_ids(state)
 
         if budget_blocked and not candles:
             record = SymbolScanRecord(
@@ -1604,12 +1590,7 @@ class TwResearchScanService:
         )
         monthly_coverage_ok = monthly_coverage.ok
         monthly_quality = monthly.quality
-        if monthly.pass_status == "pass":
-            monthly_stage = TECHNICAL_STAGE_MONTHLY_PASS
-        elif monthly.pass_status == "fail":
-            monthly_stage = TECHNICAL_STAGE_MONTHLY_FAIL
-        else:
-            monthly_stage = TECHNICAL_STAGE_MONTHLY_UNKNOWN
+        monthly_stage = _monthly_technical_stage(monthly.pass_status)
         record = SymbolScanRecord(
             stock_id=stock_id,
             stage="A",
@@ -1644,42 +1625,18 @@ class TwResearchScanService:
         analyst_override = stock_id.upper() in override_ids
 
         if not monthly_eligible and not analyst_override:
-            if not monthly_coverage_ok:
-                skip_reason = "monthly_coverage_unverified"
-            elif monthly_quality != "ok":
-                skip_reason = "monthly_indicators_incomplete"
-            else:
-                skip_reason = "monthly_screen_failed"
-            record.daily = _not_run_daily_payload(
-                reason=skip_reason,
+            self._mark_monthly_first_daily_not_run(
+                record,
+                monthly_coverage_ok=monthly_coverage_ok,
                 monthly_quality=monthly_quality,
-                override_available=True,
+                daily_coverage_payload=daily_coverage_payload,
             )
-            record.technical_stage = TECHNICAL_STAGE_DAILY_NOT_RUN
-            if skip_reason == "monthly_coverage_unverified":
-                record.readiness = "source_incomplete"
-            record.coverage = {
-                **(record.coverage or {}),
-                "daily": {
-                    **daily_coverage_payload,
-                    "deferred": True,
-                    "executionStatus": DAILY_NOT_RUN_BY_DESIGN,
-                    "reason": skip_reason,
-                    "continuationPolicy": MONTHLY_FIRST_DAILY_CONTINUATION_POLICY,
-                    "monthlyQuality": monthly_quality,
-                },
-            }
             return record, monthly_coverage_ok
 
         # Monthly pass (or analyst daily override) → Stage B daily on same history.
         daily = daily_macd_kd_snapshot(candles, market="TW", now=now)
         record.stage = "B"
-        if daily.pass_status == "pass":
-            record.technical_stage = TECHNICAL_STAGE_DAILY_PASS
-        elif daily.pass_status == "fail":
-            record.technical_stage = TECHNICAL_STAGE_DAILY_FAIL
-        else:
-            record.technical_stage = TECHNICAL_STAGE_DAILY_UNKNOWN
+        record.technical_stage = _daily_technical_stage(daily.pass_status)
         daily_payload = _snapshot_dict(daily, history_provenance=history_provenance)
         if analyst_override and not monthly_eligible:
             daily_payload = {
@@ -1708,6 +1665,37 @@ class TwResearchScanService:
             if is_technically_qualified(record):
                 state.qualified_ids.append(stock_id)
         return record, monthly_coverage_ok
+
+    @staticmethod
+    def _mark_monthly_first_daily_not_run(
+        record: SymbolScanRecord,
+        *,
+        monthly_coverage_ok: bool,
+        monthly_quality: str | None,
+        daily_coverage_payload: dict[str, Any],
+    ) -> None:
+        from app.services.tw_research.constants import DAILY_NOT_RUN_BY_DESIGN
+
+        skip_reason = _monthly_skip_reason(monthly_coverage_ok, monthly_quality)
+        record.daily = _not_run_daily_payload(
+            reason=skip_reason,
+            monthly_quality=monthly_quality,
+            override_available=True,
+        )
+        record.technical_stage = TECHNICAL_STAGE_DAILY_NOT_RUN
+        if skip_reason == "monthly_coverage_unverified":
+            record.readiness = "source_incomplete"
+        record.coverage = {
+            **(record.coverage or {}),
+            "daily": {
+                **daily_coverage_payload,
+                "deferred": True,
+                "executionStatus": DAILY_NOT_RUN_BY_DESIGN,
+                "reason": skip_reason,
+                "continuationPolicy": MONTHLY_FIRST_DAILY_CONTINUATION_POLICY,
+                "monthlyQuality": monthly_quality,
+            },
+        }
 
     @staticmethod
     def _attach_stage_b_levels(
@@ -1761,25 +1749,12 @@ class TwResearchScanService:
 
             calculation_now = _calculation_now(state.trading_day, override=now)
             for stock_id in batch_ids:
-                with self._lock:
-                    prior_record = state.records.get(stock_id)
-                    prior_week52 = (
-                        prior_record.week52_position if prior_record is not None else None
-                    )
-                payload = _invoke_enricher(
-                    enrich_fn,
+                self._enrich_symbol(
+                    state,
                     stock_id,
+                    enrich_fn=enrich_fn,
                     calculation_now=calculation_now,
-                    prior_week52=prior_week52,
                 )
-                record_to_persist: SymbolScanRecord | None = None
-                with self._lock:
-                    record = state.records.get(stock_id)
-                    if record is not None:
-                        record.enrichment = payload
-                        record_to_persist = record
-                if record_to_persist is not None:
-                    self._persist_symbol(state, record_to_persist)
 
             self._complete_durable_enrichment(state)
             with self._lock:
@@ -1794,6 +1769,34 @@ class TwResearchScanService:
                 self._maybe_finalize(state, allow_verified_refresh=True)
             return state
 
+    def _enrich_symbol(
+        self,
+        state: ScanState,
+        stock_id: str,
+        *,
+        enrich_fn: Callable[..., Any],
+        calculation_now: datetime,
+    ) -> None:
+        with self._lock:
+            prior_record = state.records.get(stock_id)
+            prior_week52 = (
+                prior_record.week52_position if prior_record is not None else None
+            )
+        payload = _invoke_enricher(
+            enrich_fn,
+            stock_id,
+            calculation_now=calculation_now,
+            prior_week52=prior_week52,
+        )
+        record_to_persist: SymbolScanRecord | None = None
+        with self._lock:
+            record = state.records.get(stock_id)
+            if record is not None:
+                record.enrichment = payload
+                record_to_persist = record
+        if record_to_persist is not None:
+            self._persist_symbol(state, record_to_persist)
+
     def _refresh_status_locked(self, state: ScanState) -> None:
         if state.status == "failed":
             return
@@ -1805,7 +1808,9 @@ class TwResearchScanService:
             state.status = "running"
 
         verified = sum(
-            1 for record in state.records.values() if record.readiness == "verified_ready"
+            1
+            for record in state.records.values()
+            if record.readiness == "verified_ready"
         )
         incomplete = sum(
             1
@@ -1922,13 +1927,14 @@ class TwResearchScanService:
 
     def _clear_budget_exhausted_symbols(self, state: ScanState) -> list[str]:
         """Drop retryable budget-exhausted rows so a new window can reclaim them."""
-        cleared: list[str] = []
         with self._lock:
-            for stock_id, record in list(state.records.items()):
-                if record.rejection_reason != HISTORY_BUDGET_EXHAUSTED_REASON:
-                    continue
-                cleared.append(stock_id)
-                del state.records[stock_id]
+            cleared: list[str] = [
+                stock_id
+                for stock_id, record in state.records.items()
+                if record.rejection_reason == HISTORY_BUDGET_EXHAUSTED_REASON
+            ]
+            for stock_id in cleared:
+                record = state.records.pop(stock_id)
                 if record.checkpoint is not None:
                     self._checkpoints.discard(record.checkpoint)
                 else:
@@ -2025,67 +2031,17 @@ class TwResearchScanService:
             expect_through=state.trading_day,
         )
         owner_token = f"{state.scan_id}:{uuid4().hex[:12]}"
-        deadline = time.monotonic() + HISTORY_FLIGHT_WAIT_MAX_SECONDS
-        sleep_for = HISTORY_FLIGHT_POLL_INITIAL_SECONDS
-        acquired_generation: int | None = None
-
-        while True:
-            try:
-                claim = tw_research_repository.acquire_history_flight(
-                    flight_key=flight_key,
-                    stock_id=stock.id,
-                    compatibility_key=compatibility,
-                    owner_token=owner_token,
-                    lease_seconds=HISTORY_FLIGHT_LEASE_SECONDS,
-                )
-            except Exception as exc:  # noqa: BLE001
-                _LAST_HISTORY_FETCH_STATS.set(None)
-                raise TwResearchDurableStoreError(
-                    f"History flight acquire failed ({type(exc).__name__}).",
-                    scan_id=state.scan_id,
-                    operation="history_flight",
-                ) from exc
-
-            status = str(claim.get("status") or "")
-            if status == "acquired":
-                acquired_generation = int(claim["generation"])
-                break
-            if status == "ready":
-                if stored_history_covers_requirement(
-                    stock, limit=limit, expect_through=state.trading_day
-                ):
-                    return self._invoke_history_loader(stock, limit, max_month_fetches=0)
-                # Misleading/expired ready without coverage — keep waiting or reclaim.
-            if time.monotonic() >= deadline:
-                try:
-                    claim = tw_research_repository.acquire_history_flight(
-                        flight_key=flight_key,
-                        stock_id=stock.id,
-                        compatibility_key=compatibility,
-                        owner_token=owner_token,
-                        lease_seconds=HISTORY_FLIGHT_LEASE_SECONDS,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    _LAST_HISTORY_FETCH_STATS.set(None)
-                    raise TwResearchDurableStoreError(
-                        f"History flight acquire failed ({type(exc).__name__}).",
-                        scan_id=state.scan_id,
-                        operation="history_flight",
-                    ) from exc
-                if claim.get("status") == "acquired":
-                    acquired_generation = int(claim["generation"])
-                    break
-                # Still busy without validated coverage: do not persist a
-                # definitive source_incomplete outcome for a temporary wait.
-                _LAST_HISTORY_FETCH_STATS.set(None)
-                raise TwResearchHistoryCoordinationError(
-                    "History flight wait timed out without ownership or "
-                    "validated coverage; retry after the leader finishes.",
-                    scan_id=state.scan_id,
-                    stock_id=stock.id,
-                )
-            time.sleep(sleep_for)
-            sleep_for = min(sleep_for * 2, HISTORY_FLIGHT_POLL_MAX_SECONDS)
+        acquired_generation, ready_result = self._await_history_flight(
+            tw_research_repository,
+            state,
+            stock,
+            limit=limit,
+            flight_key=flight_key,
+            compatibility=compatibility,
+            owner_token=owner_token,
+        )
+        if ready_result is not None:
+            return ready_result
 
         if acquired_generation is None:
             _LAST_HISTORY_FETCH_STATS.set(None)
@@ -2095,44 +2051,22 @@ class TwResearchScanService:
                 stock_id=stock.id,
             )
         stop_renew = Event()
-        renew_state = {"stale": False, "consecutive_failures": 0}
+        renew_state: dict[str, Any] = {"stale": False, "consecutive_failures": 0}
 
         def _renew_loop() -> None:
-            while not stop_renew.wait(HISTORY_FLIGHT_RENEW_INTERVAL_SECONDS):
-                try:
-                    renewed = tw_research_repository.renew_history_flight(
-                        flight_key=flight_key,
-                        owner_token=owner_token,
-                        generation=acquired_generation,
-                        lease_seconds=HISTORY_FLIGHT_LEASE_SECONDS,
-                    )
-                except Exception:  # noqa: BLE001 — bound consecutive outages
-                    renew_state["consecutive_failures"] = (
-                        int(renew_state["consecutive_failures"]) + 1
-                    )
-                    logger.warning(
-                        "tw_research history flight renew failed",
-                        exc_info=True,
-                        extra={
-                            "stock_id": stock.id,
-                            "flight_key": flight_key,
-                            "consecutive_failures": renew_state["consecutive_failures"],
-                        },
-                    )
-                    if (
-                        int(renew_state["consecutive_failures"])
-                        >= HISTORY_FLIGHT_MAX_CONSECUTIVE_RENEW_FAILURES
-                    ):
-                        # Fail closed: lease may already be stolen; do not publish ready.
-                        renew_state["stale"] = True
-                        return
-                    continue
-                renew_state["consecutive_failures"] = 0
-                if not renewed.get("ok"):
-                    renew_state["stale"] = True
-                    return
+            self._renew_history_flight_loop(
+                tw_research_repository,
+                stock,
+                stop_renew=stop_renew,
+                renew_state=renew_state,
+                flight_key=flight_key,
+                owner_token=owner_token,
+                generation=acquired_generation,
+            )
 
-        renew_thread = Thread(target=_renew_loop, name="tw-history-flight-renew", daemon=True)
+        renew_thread = Thread(
+            target=_renew_loop, name="tw-history-flight-renew", daemon=True
+        )
         renew_thread.start()
         success = False
         coverage_complete = False
@@ -2150,33 +2084,16 @@ class TwResearchScanService:
         finally:
             stop_renew.set()
             renew_thread.join(timeout=1.0)
-            try:
-                # Stale / ownership-uncertain leaders must not publish ready.
-                # In-flight HTTP may already have persisted bars idempotently;
-                # coordination fails closed so waiters re-acquire before more
-                # upstream work rather than trusting a false ready marker.
-                if renew_state["stale"]:
-                    tw_research_repository.complete_history_flight(
-                        flight_key=flight_key,
-                        owner_token=owner_token,
-                        generation=acquired_generation,
-                        success=False,
-                        coverage_complete=False,
-                    )
-                else:
-                    tw_research_repository.complete_history_flight(
-                        flight_key=flight_key,
-                        owner_token=owner_token,
-                        generation=acquired_generation,
-                        success=success,
-                        coverage_complete=coverage_complete,
-                    )
-            except Exception:  # noqa: BLE001 — lease expiry recovers
-                logger.warning(
-                    "tw_research history flight complete failed",
-                    exc_info=True,
-                    extra={"stock_id": stock.id, "flight_key": flight_key},
-                )
+            self._complete_history_flight(
+                tw_research_repository,
+                stock,
+                renew_state=renew_state,
+                flight_key=flight_key,
+                owner_token=owner_token,
+                generation=acquired_generation,
+                success=success,
+                coverage_complete=coverage_complete,
+            )
         if renew_state["stale"]:
             # Ownership lost during fetch: do not return a coordinated success
             # that would drive screening/persistence under a stolen lease.
@@ -2190,7 +2107,179 @@ class TwResearchScanService:
             )
         return candles, months_used, fetch_stats
 
-    def _claim_batch_ids(self, state: ScanState, *, batch_size: int) -> list[str] | None:
+    def _acquire_history_flight_claim(
+        self,
+        repository: Any,
+        state: ScanState,
+        stock: StockRecord,
+        *,
+        flight_key: str,
+        compatibility: str,
+        owner_token: str,
+    ) -> dict[str, Any]:
+        try:
+            return repository.acquire_history_flight(
+                flight_key=flight_key,
+                stock_id=stock.id,
+                compatibility_key=compatibility,
+                owner_token=owner_token,
+                lease_seconds=HISTORY_FLIGHT_LEASE_SECONDS,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _LAST_HISTORY_FETCH_STATS.set(None)
+            raise TwResearchDurableStoreError(
+                f"History flight acquire failed ({type(exc).__name__}).",
+                scan_id=state.scan_id,
+                operation="history_flight",
+            ) from exc
+
+    def _await_history_flight(
+        self,
+        repository: Any,
+        state: ScanState,
+        stock: StockRecord,
+        *,
+        limit: int,
+        flight_key: str,
+        compatibility: str,
+        owner_token: str,
+    ) -> tuple[
+        int | None,
+        tuple[list[CandleRecord], int, HistoryFetchStats | None] | None,
+    ]:
+        """Poll for flight ownership; returns ``(generation, None)`` or ``(None, loaded)``."""
+        deadline = time.monotonic() + HISTORY_FLIGHT_WAIT_MAX_SECONDS
+        sleep_for = HISTORY_FLIGHT_POLL_INITIAL_SECONDS
+        while True:
+            claim = self._acquire_history_flight_claim(
+                repository,
+                state,
+                stock,
+                flight_key=flight_key,
+                compatibility=compatibility,
+                owner_token=owner_token,
+            )
+            status = str(claim.get("status") or "")
+            if status == "acquired":
+                return int(claim["generation"]), None
+            if status == "ready" and stored_history_covers_requirement(
+                stock, limit=limit, expect_through=state.trading_day
+            ):
+                return None, self._invoke_history_loader(
+                    stock, limit, max_month_fetches=0
+                )
+            # Misleading/expired ready without coverage — keep waiting or reclaim.
+            if time.monotonic() >= deadline:
+                claim = self._acquire_history_flight_claim(
+                    repository,
+                    state,
+                    stock,
+                    flight_key=flight_key,
+                    compatibility=compatibility,
+                    owner_token=owner_token,
+                )
+                if claim.get("status") == "acquired":
+                    return int(claim["generation"]), None
+                # Still busy without validated coverage: do not persist a
+                # definitive source_incomplete outcome for a temporary wait.
+                _LAST_HISTORY_FETCH_STATS.set(None)
+                raise TwResearchHistoryCoordinationError(
+                    "History flight wait timed out without ownership or "
+                    "validated coverage; retry after the leader finishes.",
+                    scan_id=state.scan_id,
+                    stock_id=stock.id,
+                )
+            time.sleep(sleep_for)
+            sleep_for = min(sleep_for * 2, HISTORY_FLIGHT_POLL_MAX_SECONDS)
+
+    @staticmethod
+    def _renew_history_flight_loop(
+        repository: Any,
+        stock: StockRecord,
+        *,
+        stop_renew: Event,
+        renew_state: dict[str, Any],
+        flight_key: str,
+        owner_token: str,
+        generation: int,
+    ) -> None:
+        while not stop_renew.wait(HISTORY_FLIGHT_RENEW_INTERVAL_SECONDS):
+            try:
+                renewed = repository.renew_history_flight(
+                    flight_key=flight_key,
+                    owner_token=owner_token,
+                    generation=generation,
+                    lease_seconds=HISTORY_FLIGHT_LEASE_SECONDS,
+                )
+            except Exception:  # noqa: BLE001 — bound consecutive outages
+                renew_state["consecutive_failures"] = (
+                    int(renew_state["consecutive_failures"]) + 1
+                )
+                logger.warning(
+                    "tw_research history flight renew failed",
+                    exc_info=True,
+                    extra={
+                        "stock_id": stock.id,
+                        "flight_key": flight_key,
+                        "consecutive_failures": renew_state["consecutive_failures"],
+                    },
+                )
+                if (
+                    int(renew_state["consecutive_failures"])
+                    >= HISTORY_FLIGHT_MAX_CONSECUTIVE_RENEW_FAILURES
+                ):
+                    # Fail closed: lease may already be stolen; do not publish ready.
+                    renew_state["stale"] = True
+                    return
+                continue
+            renew_state["consecutive_failures"] = 0
+            if not renewed.get("ok"):
+                renew_state["stale"] = True
+                return
+
+    @staticmethod
+    def _complete_history_flight(
+        repository: Any,
+        stock: StockRecord,
+        *,
+        renew_state: dict[str, Any],
+        flight_key: str,
+        owner_token: str,
+        generation: int,
+        success: bool,
+        coverage_complete: bool,
+    ) -> None:
+        try:
+            # Stale / ownership-uncertain leaders must not publish ready.
+            # In-flight HTTP may already have persisted bars idempotently;
+            # coordination fails closed so waiters re-acquire before more
+            # upstream work rather than trusting a false ready marker.
+            if renew_state["stale"]:
+                repository.complete_history_flight(
+                    flight_key=flight_key,
+                    owner_token=owner_token,
+                    generation=generation,
+                    success=False,
+                    coverage_complete=False,
+                )
+            else:
+                repository.complete_history_flight(
+                    flight_key=flight_key,
+                    owner_token=owner_token,
+                    generation=generation,
+                    success=success,
+                    coverage_complete=coverage_complete,
+                )
+        except Exception:  # noqa: BLE001 — lease expiry recovers
+            logger.warning(
+                "tw_research history flight complete failed",
+                exc_info=True,
+                extra={"stock_id": stock.id, "flight_key": flight_key},
+            )
+
+    def _claim_batch_ids(
+        self, state: ScanState, *, batch_size: int
+    ) -> list[str] | None:
         """Reserve next symbol slice; None means already complete.
 
         When ``persist=True``, reservations must succeed in PostgreSQL. Failures
@@ -2332,7 +2421,9 @@ class TwResearchScanService:
         repo = self._require_durable_repository(
             scan_id=state.scan_id, operation="complete_enrichment_batch"
         )
-        lease_generation = int(getattr(state, "enrich_lease_generation", 0) or 0) or None
+        lease_generation = (
+            int(getattr(state, "enrich_lease_generation", 0) or 0) or None
+        )
         completed = self._run_durable(
             scan_id=state.scan_id,
             operation="complete_enrichment_batch",
@@ -2425,10 +2516,16 @@ class TwResearchScanService:
                 getattr(loaded, "budget_windows_opened", 0) or 0
             )
             state.max_upstream_month_fetches = int(
-                getattr(loaded, "max_upstream_month_fetches", state.max_upstream_month_fetches)
+                getattr(
+                    loaded,
+                    "max_upstream_month_fetches",
+                    state.max_upstream_month_fetches,
+                )
             )
             state.max_enrichments_per_run = int(
-                getattr(loaded, "max_enrichments_per_run", state.max_enrichments_per_run)
+                getattr(
+                    loaded, "max_enrichments_per_run", state.max_enrichments_per_run
+                )
             )
             state.active_snapshot_id = loaded.active_snapshot_id
             state.notes = list(loaded.notes)
@@ -2540,7 +2637,11 @@ def _invoke_enricher(
     try:
         enriched = enrich_fn(stock_id, **kwargs)
         payload = enriched.as_dict() if hasattr(enriched, "as_dict") else enriched
-        return payload if isinstance(payload, dict) else {"stockId": stock_id, "fields": {}}
+        return (
+            payload
+            if isinstance(payload, dict)
+            else {"stockId": stock_id, "fields": {}}
+        )
     except Exception as exc:  # noqa: BLE001 — isolate per symbol
         return {
             "stockId": stock_id,
@@ -2573,6 +2674,137 @@ def _calculation_now(trading_day: str, *, override: datetime | None) -> datetime
     if override is not None and override.astimezone(TAIPEI).date() == day:
         return override.astimezone(TAIPEI)
     return datetime.combine(day, dt_time(14, 0), tzinfo=TAIPEI)
+
+
+def _ensure_batch_admissible(state: ScanState, scan_id: str) -> None:
+    if state.status == "cancelled":
+        raise TwResearchConflictError(
+            "Technical scan was cancelled and cannot accept batches.",
+            scan_id=scan_id,
+            operation="run_batch",
+            code="technical_scan_cancelled",
+        )
+    if state.status == "budget_exhausted":
+        # Do not silently burn zero-budget claims as HTTP 200 progress.
+        raise TwResearchConflictError(
+            "Scan history budget is exhausted. Open a resume window before running another batch.",
+            scan_id=scan_id,
+            operation="run_batch",
+            code="budget_resume_required",
+        )
+
+
+def _apply_final_readiness(
+    state: ScanState,
+    record: SymbolScanRecord,
+    *,
+    daily_coverage_ok: bool,
+    monthly_coverage_ok: bool,
+) -> None:
+    # Keep rejections and monthly-first coverage gates (e.g. monthly_coverage_unverified).
+    if record.readiness in ("rejected", "source_incomplete"):
+        return
+    monthly_first = is_monthly_first_calculation(state.calculation_version)
+    if (
+        monthly_first
+        and record.monthly
+        and (record.monthly.get("quality") or "") != "ok"
+        and record.stage == "A"
+    ):
+        # Incomplete monthly history is not a screening fail.
+        record.readiness = "source_incomplete"
+        return
+    use_monthly_coverage = record.stage == "B" or (
+        monthly_first and record.monthly is not None
+    )
+    record.readiness = derive_readiness(
+        stage=record.stage,
+        daily_pass=(record.daily or {}).get("passStatus"),
+        monthly_pass=(record.monthly or {}).get("passStatus")
+        if record.monthly
+        else None,
+        daily_coverage_ok=daily_coverage_ok,
+        monthly_coverage_ok=monthly_coverage_ok
+        if use_monthly_coverage
+        else daily_coverage_ok,
+        rejection_reason=record.rejection_reason,
+    )
+
+
+def _scan_candidate_provenance(
+    candidate_provenance: dict[str, Any] | None,
+    *,
+    day: str,
+    calc_version: str,
+    resolved: ResolvedUniverse,
+) -> dict[str, Any] | None:
+    provenance = dict(candidate_provenance) if candidate_provenance else None
+    if provenance is None:
+        return None
+    provenance.setdefault("tradingDay", day)
+    provenance.setdefault("calculationVersion", calc_version)
+    provenance.setdefault("stageOrder", stage_order_for_calculation(calc_version))
+    provenance.setdefault("universeVersion", resolved.universe_version)
+    provenance.setdefault("approvedStockIds", list(resolved.stock_ids))
+    if is_monthly_first_calculation(calc_version):
+        provenance.setdefault(
+            "dailyContinuationPolicy",
+            MONTHLY_FIRST_DAILY_CONTINUATION_POLICY,
+        )
+    return provenance
+
+
+def _expect_through_day(trading_day: str) -> date | None:
+    try:
+        return date.fromisoformat(trading_day)
+    except ValueError:
+        return None
+
+
+def _daily_coverage_payload(daily_coverage: Any) -> dict[str, Any]:
+    return {
+        "ok": daily_coverage.ok,
+        "reason": daily_coverage.reason,
+        "barCount": daily_coverage.bar_count,
+        "missingTradingDays": list(daily_coverage.missing_trading_days),
+        "duplicateDates": list(daily_coverage.duplicate_dates),
+        "invalidBars": daily_coverage.invalid_bars,
+        "priceBasis": daily_coverage.price_basis,
+    }
+
+
+def _daily_override_ids(state: ScanState) -> set[str]:
+    provenance = state.candidate_provenance or {}
+    raw_overrides = provenance.get("dailyOverrideIds") or provenance.get(
+        "daily_override_ids"
+    )
+    if isinstance(raw_overrides, (list, tuple, set)):
+        return {str(item).strip().upper() for item in raw_overrides if item}
+    return set()
+
+
+def _monthly_technical_stage(pass_status: str | None) -> str:
+    if pass_status == "pass":
+        return TECHNICAL_STAGE_MONTHLY_PASS
+    if pass_status == "fail":
+        return TECHNICAL_STAGE_MONTHLY_FAIL
+    return TECHNICAL_STAGE_MONTHLY_UNKNOWN
+
+
+def _daily_technical_stage(pass_status: str | None) -> str:
+    if pass_status == "pass":
+        return TECHNICAL_STAGE_DAILY_PASS
+    if pass_status == "fail":
+        return TECHNICAL_STAGE_DAILY_FAIL
+    return TECHNICAL_STAGE_DAILY_UNKNOWN
+
+
+def _monthly_skip_reason(monthly_coverage_ok: bool, monthly_quality: str | None) -> str:
+    if not monthly_coverage_ok:
+        return "monthly_coverage_unverified"
+    if monthly_quality != "ok":
+        return "monthly_indicators_incomplete"
+    return "monthly_screen_failed"
 
 
 def _snapshot_dict(

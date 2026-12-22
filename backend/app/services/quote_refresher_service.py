@@ -7,7 +7,12 @@ Redis locks so multiple backend replicas do not stampede free providers.
 
 from __future__ import annotations
 
-from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeout, as_completed
+from concurrent.futures import (
+    Future,
+    ThreadPoolExecutor,
+    TimeoutError as FuturesTimeout,
+    as_completed,
+)
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import logging
@@ -55,6 +60,11 @@ logger = logging.getLogger(__name__)
 
 _LEADER_KEY = "quote:refresher:v1:leader"
 _MARKETS = ("US", "TW")
+_SKIP_OUTCOME_STATS = {
+    "locked": "skipped_locked",
+    "circuit": "skipped_circuit",
+    "timed_out": "timed_out",
+}
 _RELEASE_LEADER_SCRIPT = """
 if redis.call("get", KEYS[1]) == ARGV[1] then
   return redis.call("del", KEYS[1])
@@ -82,7 +92,10 @@ class ProviderCircuitState:
 
     def is_open(self, *, now: float | None = None) -> bool:
         current = now if now is not None else time.monotonic()
-        return current < self.open_until_monotonic or current < self.backoff_until_monotonic
+        return (
+            current < self.open_until_monotonic
+            or current < self.backoff_until_monotonic
+        )
 
 
 @dataclass
@@ -171,7 +184,10 @@ class QuoteRefresherService:
             return self._thread is not None and self._thread.is_alive()
 
     def start_background_sampler(self) -> None:
-        if not self._watchlist_repo.is_available() or not self._portfolio_repo.is_available():
+        if (
+            not self._watchlist_repo.is_available()
+            or not self._portfolio_repo.is_available()
+        ):
             logger.info(
                 "Quote refresher skipped because the database is unavailable",
                 extra={
@@ -321,32 +337,39 @@ class QuoteRefresherService:
         queue_max = max(int(settings.quote_refresher_immediate_queue_max), 1)
         batch = run_redis(
             "quote immediate drain",
-            lambda client: list(client.spop(_IMMEDIATE_REDIS_KEY, min(queue_max, 32)) or []),
+            lambda client: list(
+                client.spop(_IMMEDIATE_REDIS_KEY, min(queue_max, 32)) or []
+            ),
             kind="write",
         )
         if not batch:
             return
         for raw in batch:
-            stock_id = raw.decode() if isinstance(raw, (bytes, bytearray)) else str(raw)
-            stock_id = stock_id.strip()
-            if not stock_id:
-                continue
-            if refresh_failure_active(stock_id):
-                continue
-            if self._should_skip_closed_market_immediate(stock_id):
-                continue
-            with self._immediate_lock:
-                if stock_id in self._immediate or len(self._immediate) >= queue_max:
-                    continue
-                self._immediate.add(stock_id)
-            self._immediate_pool.submit(self._safe_immediate_refresh, stock_id)
+            self._submit_drained_immediate(raw, queue_max)
+
+    def _submit_drained_immediate(self, raw: object, queue_max: int) -> None:
+        stock_id = raw.decode() if isinstance(raw, (bytes, bytearray)) else str(raw)
+        stock_id = stock_id.strip()
+        if not stock_id:
+            return
+        if refresh_failure_active(stock_id):
+            return
+        if self._should_skip_closed_market_immediate(stock_id):
+            return
+        with self._immediate_lock:
+            if stock_id in self._immediate or len(self._immediate) >= queue_max:
+                return
+            self._immediate.add(stock_id)
+        self._immediate_pool.submit(self._safe_immediate_refresh, stock_id)
 
     def _should_skip_closed_market_immediate(self, stock_id: str) -> bool:
         market = stock_id.split(":", 1)[0]
         if market not in _MARKETS:
             return False
         now = self._now_provider()
-        if is_market_open(market, now) or is_within_hour_before_market_open(market, now):
+        if is_market_open(market, now) or is_within_hour_before_market_open(
+            market, now
+        ):
             return False
         entry = get_cached_quote_entry(stock_id)
         if entry is None or entry.quote is None:
@@ -464,7 +487,9 @@ class QuoteRefresherService:
         current = now or self._now_provider()
         if any(is_market_open(market, current) for market in _MARKETS):
             return int(settings.quote_refresher_open_poll_seconds)
-        if any(is_within_hour_before_market_open(market, current) for market in _MARKETS):
+        if any(
+            is_within_hour_before_market_open(market, current) for market in _MARKETS
+        ):
             return int(settings.quote_refresher_open_poll_seconds)
         return int(settings.quote_refresher_closed_poll_seconds)
 
@@ -554,7 +579,9 @@ class QuoteRefresherService:
         id_set = set(stock_ids)
         with self._priority_lock:
             priority = [sid for sid in self._priority_refresh if sid in id_set]
-            self._priority_refresh = [sid for sid in self._priority_refresh if sid in id_set]
+            self._priority_refresh = [
+                sid for sid in self._priority_refresh if sid in id_set
+            ]
         priority_set = set(priority)
         with self._immediate_lock:
             hot = set(self._immediate)
@@ -566,9 +593,7 @@ class QuoteRefresherService:
         hot_set = set(hot_ids)
         priority_ids = [sid for sid in priority if sid not in hot_set]
         cold = [
-            sid
-            for sid in stock_ids
-            if sid not in hot_set and sid not in priority_set
+            sid for sid in stock_ids if sid not in hot_set and sid not in priority_set
         ]
         if cold:
             offset = self._cycle_cursor % len(cold)
@@ -621,7 +646,9 @@ class QuoteRefresherService:
             remaining = self._refresh_batched_markets(to_refresh, stats)
             if not remaining:
                 with self._in_flight_lock:
-                    stats.in_flight_peak = max(stats.in_flight_peak, self._in_flight_peak)
+                    stats.in_flight_peak = max(
+                        stats.in_flight_peak, self._in_flight_peak
+                    )
                 return
 
             futures: dict[Future[str], str] = {
@@ -662,102 +689,124 @@ class QuoteRefresherService:
             if self._hard_circuit_is_open(market) or self._circuit_is_open(market):
                 stats.skipped_circuit += len(ids)
                 continue
+            self._refresh_market_batch(market, ids, stats, remaining)
+        pending = set(remaining)
+        return [stock_id for stock_id in to_refresh if stock_id in pending]
 
-            locked_tokens: dict[str, str] = {}
-            unlocked: list[str] = []
-            for stock_id in ids:
-                token = try_acquire_refresh_lock(stock_id)
-                if token is None:
-                    stats.skipped_locked += 1
-                    continue
-                locked_tokens[stock_id] = token
-                unlocked.append(stock_id)
-            if not unlocked:
+    def _refresh_market_batch(
+        self,
+        market: str,
+        ids: list[str],
+        stats: QuoteRefreshCycleStats,
+        remaining: list[str],
+    ) -> None:
+        locked_tokens: dict[str, str] = {}
+        unlocked: list[str] = []
+        for stock_id in ids:
+            token = try_acquire_refresh_lock(stock_id)
+            if token is None:
+                stats.skipped_locked += 1
                 continue
+            locked_tokens[stock_id] = token
+            unlocked.append(stock_id)
+        if not unlocked:
+            return
 
-            for stock_id, token in locked_tokens.items():
-                self._hold_refresh_lock(stock_id, token)
-            still_held = set(unlocked)
+        for stock_id, token in locked_tokens.items():
+            self._hold_refresh_lock(stock_id, token)
+        still_held = set(unlocked)
+        try:
             try:
-                try:
-                    raw = self._quote_source.fetch_quotes_for_refresh_batch(
-                        unlocked,
-                        before_chunk_for_market=self._before_chunk_for_market,
-                    )
-                except Exception as exc:  # noqa: BLE001 - fall back per symbol
-                    logger.debug(
-                        "Batch refresh unavailable; falling back per symbol: %s",
-                        exc,
-                    )
-                    for stock_id in unlocked:
-                        remaining.append(stock_id)
-                    continue
+                raw = self._quote_source.fetch_quotes_for_refresh_batch(
+                    unlocked,
+                    before_chunk_for_market=self._before_chunk_for_market,
+                )
+            except Exception as exc:  # noqa: BLE001 - fall back per symbol
+                logger.debug(
+                    "Batch refresh unavailable; falling back per symbol: %s",
+                    exc,
+                )
+                remaining.extend(unlocked)
+                return
 
-                batch = raw if isinstance(raw, QuoteRefreshBatch) else QuoteRefreshBatch()
-                timed_out = set(batch.timed_out_ids)
-                deferred = set(batch.deferred_ids)
-                for stock_id in unlocked:
-                    token = locked_tokens[stock_id]
-                    try:
-                        if stock_id in timed_out:
-                            stats.timed_out += 1
-                            self._note_timed_out_priority(stock_id)
-                            continue
-                        if stock_id in deferred:
-                            continue
-                        attempt = batch.attempts.get(stock_id)
-                        if attempt is None:
-                            remaining.append(stock_id)
-                            continue
-                        if attempt.quote is not None:
-                            set_cached_quote(stock_id, attempt.quote)
-                            self._apply_refresh_outcome(
-                                stock_id, "refreshed", stats=stats
-                            )
-                            with self._priority_lock:
-                                if stock_id in self._priority_refresh:
-                                    self._priority_refresh = [
-                                        item
-                                        for item in self._priority_refresh
-                                        if item != stock_id
-                                    ]
-                            continue
-                        if attempt.error is not None:
-                            self._apply_refresh_exception(
-                                stock_id, attempt.error, stats=stats
-                            )
-                            continue
-                        remaining.append(stock_id)
-                    finally:
-                        still_held.discard(stock_id)
-                        self._drop_refresh_lock(stock_id, token)
-                        release_refresh_lock(stock_id, token)
-                hard_stop = batch.hard_stops.get(market)
-                if hard_stop is not None:
-                    self._note_provider_failure(
-                        market,
-                        classification=_classification_from_exc(hard_stop),
-                        retry_after_seconds=_retry_after_from_exc(hard_stop),
+            batch = raw if isinstance(raw, QuoteRefreshBatch) else QuoteRefreshBatch()
+            timed_out = set(batch.timed_out_ids)
+            deferred = set(batch.deferred_ids)
+            for stock_id in unlocked:
+                token = locked_tokens[stock_id]
+                try:
+                    self._apply_batch_attempt(
+                        stock_id, batch, timed_out, deferred, stats, remaining
                     )
-                    stats.failed += 1
-                    stats.provider_requests[market] = (
-                        stats.provider_requests.get(market, 0) + 1
-                    )
-                    classification = _classification_from_exc(hard_stop)
-                    stats.failure_by_classification[classification] = (
-                        stats.failure_by_classification.get(classification, 0) + 1
-                    )
-                    stats.skipped_circuit += sum(
-                        1 for sid in unlocked if sid in deferred
-                    )
-            finally:
-                for stock_id in list(still_held):
-                    token = locked_tokens[stock_id]
+                finally:
                     still_held.discard(stock_id)
                     self._drop_refresh_lock(stock_id, token)
                     release_refresh_lock(stock_id, token)
-        pending = set(remaining)
-        return [stock_id for stock_id in to_refresh if stock_id in pending]
+            hard_stop = batch.hard_stops.get(market)
+            if hard_stop is not None:
+                self._apply_batch_hard_stop(
+                    market, hard_stop, unlocked, deferred, stats
+                )
+        finally:
+            for stock_id in list(still_held):
+                token = locked_tokens[stock_id]
+                still_held.discard(stock_id)
+                self._drop_refresh_lock(stock_id, token)
+                release_refresh_lock(stock_id, token)
+
+    def _apply_batch_attempt(
+        self,
+        stock_id: str,
+        batch: QuoteRefreshBatch,
+        timed_out: set[str],
+        deferred: set[str],
+        stats: QuoteRefreshCycleStats,
+        remaining: list[str],
+    ) -> None:
+        if stock_id in timed_out:
+            stats.timed_out += 1
+            self._note_timed_out_priority(stock_id)
+            return
+        if stock_id in deferred:
+            return
+        attempt = batch.attempts.get(stock_id)
+        if attempt is None:
+            remaining.append(stock_id)
+            return
+        if attempt.quote is not None:
+            set_cached_quote(stock_id, attempt.quote)
+            self._apply_refresh_outcome(stock_id, "refreshed", stats=stats)
+            with self._priority_lock:
+                if stock_id in self._priority_refresh:
+                    self._priority_refresh = [
+                        item for item in self._priority_refresh if item != stock_id
+                    ]
+            return
+        if attempt.error is not None:
+            self._apply_refresh_exception(stock_id, attempt.error, stats=stats)
+            return
+        remaining.append(stock_id)
+
+    def _apply_batch_hard_stop(
+        self,
+        market: str,
+        hard_stop: Exception,
+        unlocked: list[str],
+        deferred: set[str],
+        stats: QuoteRefreshCycleStats,
+    ) -> None:
+        self._note_provider_failure(
+            market,
+            classification=_classification_from_exc(hard_stop),
+            retry_after_seconds=_retry_after_from_exc(hard_stop),
+        )
+        stats.failed += 1
+        stats.provider_requests[market] = stats.provider_requests.get(market, 0) + 1
+        classification = _classification_from_exc(hard_stop)
+        stats.failure_by_classification[classification] = (
+            stats.failure_by_classification.get(classification, 0) + 1
+        )
+        stats.skipped_circuit += sum(1 for sid in unlocked if sid in deferred)
 
     def _finalize_timed_out_futures(
         self,
@@ -814,7 +863,9 @@ class QuoteRefresherService:
             return 0.0
         return float(self._random(0.0, upper))
 
-    def seconds_until_next_cycle(self, *, elapsed_seconds: float, skipped_leader: bool) -> float:
+    def seconds_until_next_cycle(
+        self, *, elapsed_seconds: float, skipped_leader: bool
+    ) -> float:
         """Start-to-start poll after a cycle; a short retry after a leadership skip (#291)."""
         poll_seconds = float(self.select_poll_seconds())
         if skipped_leader:
@@ -855,16 +906,22 @@ class QuoteRefresherService:
                 elapsed_seconds=time.monotonic() - cycle_started,
                 skipped_leader=skipped,
             )
-            # Drain Redis immediate requests while waiting so API replicas stay responsive (#276).
-            remaining = wait_seconds
-            while remaining > 0 and not self._stop_event.is_set():
-                slice_seconds = min(2.0, remaining)
-                if self._stop_event.wait(slice_seconds):
-                    return
-                remaining -= slice_seconds
-                self._renew_cycle_leadership_if_due()
-                if self._holds_cycle_leadership():
-                    self._drain_immediate_redis()
+            if self._wait_draining_immediate(wait_seconds):
+                return
+
+    def _wait_draining_immediate(self, wait_seconds: float) -> bool:
+        """Wait out the cycle gap; return True when stop was requested mid-wait."""
+        # Drain Redis immediate requests while waiting so API replicas stay responsive (#276).
+        remaining = wait_seconds
+        while remaining > 0 and not self._stop_event.is_set():
+            slice_seconds = min(2.0, remaining)
+            if self._stop_event.wait(slice_seconds):
+                return True
+            remaining -= slice_seconds
+            self._renew_cycle_leadership_if_due()
+            if self._holds_cycle_leadership():
+                self._drain_immediate_redis()
+        return False
 
     def _refresh_one(
         self,
@@ -1055,7 +1112,9 @@ class QuoteRefresherService:
         token = self._cycle_leader_token
         renewed = run_redis(
             "quote refresher leader renew",
-            lambda client: client.eval(_RENEW_LEADER_SCRIPT, 1, _LEADER_KEY, token, ttl),
+            lambda client: client.eval(
+                _RENEW_LEADER_SCRIPT, 1, _LEADER_KEY, token, ttl
+            ),
             kind="write",
         )
         if renewed:
@@ -1072,10 +1131,7 @@ class QuoteRefresherService:
 
     def _ensure_refresh_lock_heartbeat(self) -> None:
         with self._held_refresh_locks_guard:
-            if (
-                self._heartbeat_thread is not None
-                and self._heartbeat_thread.is_alive()
-            ):
+            if self._heartbeat_thread is not None and self._heartbeat_thread.is_alive():
                 return
             self._heartbeat_stop.clear()
             self._heartbeat_thread = threading.Thread(
@@ -1238,17 +1294,10 @@ class QuoteRefresherService:
             with self._immediate_lock:
                 self._immediate.discard(stock_id)
             return
-        if outcome == "locked":
+        skip_field = _SKIP_OUTCOME_STATS.get(outcome)
+        if skip_field is not None:
             if stats is not None:
-                stats.skipped_locked += 1
-            return
-        if outcome == "circuit":
-            if stats is not None:
-                stats.skipped_circuit += 1
-            return
-        if outcome == "timed_out":
-            if stats is not None:
-                stats.timed_out += 1
+                setattr(stats, skip_field, getattr(stats, skip_field) + 1)
             return
         # Empty / unusable symbol data is per-symbol, not a market outage (#268).
         if outcome == "empty":

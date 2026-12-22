@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.db.models import TwFundamentalRawFetch
 from app.repositories import tw_monthly_revenue_repository as repo
 from app.services.http_client import (
     HttpFetchError,
@@ -171,13 +172,17 @@ def ingest_board_monthly_revenue(
     last_accepted = repo.get_last_accepted_raw_fetch(session, board=board)
     last_accepted_body = repo.resolve_raw_body(session, last_accepted)
     last_accepted_etag = repo.resolve_etag(session, last_accepted)
-    request_headers: dict[str, str] = {
-        "Accept": "application/json",
-        "User-Agent": "real-time-stocks-official-monthly-revenue/1.0",
-    }
-    # Conditional GET only when an accepted cached body exists.
-    if last_accepted is not None and last_accepted_body is not None and last_accepted_etag:
-        request_headers["If-None-Match"] = last_accepted_etag
+    request_headers = _request_headers(
+        last_accepted, last_accepted_body, last_accepted_etag
+    )
+    raw_request = repo.RawFetchRequest(
+        source=source,
+        board=board,
+        endpoint_url=url,
+        request_method="GET",
+        request_headers=request_headers,
+        fetched_at=now,
+    )
 
     fetcher = fetch_fn or _default_fetch
     try:
@@ -192,113 +197,23 @@ def ingest_board_monthly_revenue(
             retry_rate_limits=False,
         )
     except (HttpFetchError, TimeoutError, OSError) as exc:
-        raw = repo.create_raw_fetch(
+        return _ingest_fetch_failed(
             session,
-            source=source,
             board=board,
-            endpoint_url=url,
-            request_method="GET",
-            request_headers=request_headers,
-            fetched_at=now,
-            http_status=getattr(exc, "status_code", None),
-            etag=None,
-            last_modified=None,
-            body_sha256=None,
-            body_bytes=None,
-            raw_body=None,
-            reporting_period_yyyymm=None,
-            report_generated_date=None,
-            parser_version=PARSER_VERSION,
-            validation_status="fetch_failed",
-            validation_errors=[f"fetch_error:{type(exc).__name__}"],
-            row_count=None,
-            error_message=str(exc)[:500],
-        )
-        session.commit()
-        return BoardIngestResult(
-            board=board,
-            outcome="fetch_failed",
-            validation_status="fetch_failed",
-            reporting_period_yyyymm=(
-                last_accepted.reporting_period_yyyymm if last_accepted else None
-            ),
-            row_count=last_accepted.row_count if last_accepted else None,
-            raw_fetch_id=raw.id,
-            stats={},
-            errors=[f"fetch_error:{type(exc).__name__}"],
-            error_message=str(exc)[:500],
+            raw_request=raw_request,
+            last_accepted=last_accepted,
+            exc=exc,
         )
 
     if response.status_code == 304:
-        if last_accepted is None or last_accepted_body is None:
-            raw = repo.create_raw_fetch(
-                session,
-                source=source,
-                board=board,
-                endpoint_url=url,
-                request_method="GET",
-                request_headers=request_headers,
-                fetched_at=now,
-                http_status=304,
-                etag=_header(response, "etag"),
-                last_modified=_header(response, "last-modified"),
-                body_sha256=None,
-                body_bytes=0,
-                raw_body=None,
-                reporting_period_yyyymm=None,
-                report_generated_date=None,
-                parser_version=PARSER_VERSION,
-                # Keep within validation_status String(32).
-                validation_status="rejected_304_no_cache",
-                validation_errors=["conditional_304_without_usable_cache"],
-                row_count=None,
-                error_message="Received HTTP 304 without an accepted cached body",
-            )
-            session.commit()
-            return BoardIngestResult(
-                board=board,
-                outcome="rejected",
-                validation_status="rejected_304_no_cache",
-                reporting_period_yyyymm=None,
-                row_count=None,
-                raw_fetch_id=raw.id,
-                stats={},
-                errors=["conditional_304_without_usable_cache"],
-                error_message="Received HTTP 304 without an accepted cached body",
-            )
-        raw = repo.create_raw_fetch(
+        return _ingest_not_modified(
             session,
-            source=source,
             board=board,
-            endpoint_url=url,
-            request_method="GET",
-            request_headers=request_headers,
-            fetched_at=now,
-            http_status=304,
-            etag=last_accepted_etag or last_accepted.etag,
-            last_modified=last_accepted.last_modified,
-            body_sha256=last_accepted.body_sha256,
-            body_bytes=last_accepted.body_bytes,
-            raw_body=None,
-            body_ref_fetch_id=last_accepted.body_ref_fetch_id or last_accepted.id,
-            reporting_period_yyyymm=last_accepted.reporting_period_yyyymm,
-            report_generated_date=last_accepted.report_generated_date,
-            parser_version=PARSER_VERSION,
-            validation_status="not_modified",
-            validation_errors=[],
-            row_count=last_accepted.row_count,
-            error_message=None,
-        )
-        session.commit()
-        return BoardIngestResult(
-            board=board,
-            outcome="not_modified",
-            validation_status="not_modified",
-            reporting_period_yyyymm=last_accepted.reporting_period_yyyymm,
-            row_count=last_accepted.row_count,
-            raw_fetch_id=raw.id,
-            stats={"unchanged": last_accepted.row_count or 0},
-            errors=[],
+            raw_request=raw_request,
+            response=response,
+            last_accepted=last_accepted,
+            last_accepted_body=last_accepted_body,
+            last_accepted_etag=last_accepted_etag,
         )
 
     body = response.content
@@ -315,19 +230,10 @@ def ingest_board_monthly_revenue(
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raw = repo.create_raw_fetch(
             session,
-            source=source,
-            board=board,
-            endpoint_url=url,
-            request_method="GET",
-            request_headers=request_headers,
-            fetched_at=now,
-            http_status=response.status_code,
-            etag=_header(response, "etag"),
-            last_modified=_header(response, "last-modified"),
-            body_sha256=sha256,
-            body_bytes=len(body),
-            raw_body=store_body,
-            body_ref_fetch_id=body_ref_fetch_id,
+            request=raw_request,
+            response=_body_response(
+                response, sha256, body, store_body, body_ref_fetch_id
+            ),
             reporting_period_yyyymm=None,
             report_generated_date=None,
             parser_version=PARSER_VERSION,
@@ -369,19 +275,10 @@ def ingest_board_monthly_revenue(
         # Persist rejected raw body for lineage; leave prior observations untouched.
         raw = repo.create_raw_fetch(
             session,
-            source=source,
-            board=board,
-            endpoint_url=url,
-            request_method="GET",
-            request_headers=request_headers,
-            fetched_at=now,
-            http_status=response.status_code,
-            etag=_header(response, "etag"),
-            last_modified=_header(response, "last-modified"),
-            body_sha256=sha256,
-            body_bytes=len(body),
-            raw_body=store_body,
-            body_ref_fetch_id=body_ref_fetch_id,
+            request=raw_request,
+            response=_body_response(
+                response, sha256, body, store_body, body_ref_fetch_id
+            ),
             reporting_period_yyyymm=validation.reporting_period_yyyymm,
             report_generated_date=report_generated,
             parser_version=PARSER_VERSION,
@@ -406,19 +303,8 @@ def ingest_board_monthly_revenue(
     # Atomic accept: raw fetch + observation upsert/revisions in one transaction.
     raw = repo.create_raw_fetch(
         session,
-        source=source,
-        board=board,
-        endpoint_url=url,
-        request_method="GET",
-        request_headers=request_headers,
-        fetched_at=now,
-        http_status=response.status_code,
-        etag=_header(response, "etag"),
-        last_modified=_header(response, "last-modified"),
-        body_sha256=sha256,
-        body_bytes=len(body),
-        raw_body=store_body,
-        body_ref_fetch_id=body_ref_fetch_id,
+        request=raw_request,
+        response=_body_response(response, sha256, body, store_body, body_ref_fetch_id),
         reporting_period_yyyymm=validation.reporting_period_yyyymm,
         report_generated_date=report_generated,
         parser_version=PARSER_VERSION,
@@ -457,6 +343,158 @@ def ingest_board_monthly_revenue(
         raw_fetch_id=raw.id,
         stats=stats,
         errors=validation.errors,
+    )
+
+
+def _request_headers(
+    last_accepted: TwFundamentalRawFetch | None,
+    last_accepted_body: bytes | None,
+    last_accepted_etag: str | None,
+) -> dict[str, str]:
+    request_headers: dict[str, str] = {
+        "Accept": "application/json",
+        "User-Agent": "real-time-stocks-official-monthly-revenue/1.0",
+    }
+    # Conditional GET only when an accepted cached body exists.
+    if last_accepted is not None and last_accepted_body is not None and last_accepted_etag:
+        request_headers["If-None-Match"] = last_accepted_etag
+    return request_headers
+
+
+def _body_response(
+    response: HttpResponseMeta,
+    sha256: str,
+    body: bytes,
+    store_body: bytes | None,
+    body_ref_fetch_id: int | None,
+) -> repo.RawFetchResponse:
+    return repo.RawFetchResponse(
+        http_status=response.status_code,
+        etag=_header(response, "etag"),
+        last_modified=_header(response, "last-modified"),
+        body_sha256=sha256,
+        body_bytes=len(body),
+        raw_body=store_body,
+        body_ref_fetch_id=body_ref_fetch_id,
+    )
+
+
+def _ingest_fetch_failed(
+    session: Session,
+    *,
+    board: str,
+    raw_request: repo.RawFetchRequest,
+    last_accepted: TwFundamentalRawFetch | None,
+    exc: Exception,
+) -> BoardIngestResult:
+    raw = repo.create_raw_fetch(
+        session,
+        request=raw_request,
+        response=repo.RawFetchResponse(
+            http_status=getattr(exc, "status_code", None),
+            etag=None,
+            last_modified=None,
+            body_sha256=None,
+            body_bytes=None,
+            raw_body=None,
+        ),
+        reporting_period_yyyymm=None,
+        report_generated_date=None,
+        parser_version=PARSER_VERSION,
+        validation_status="fetch_failed",
+        validation_errors=[f"fetch_error:{type(exc).__name__}"],
+        row_count=None,
+        error_message=str(exc)[:500],
+    )
+    session.commit()
+    return BoardIngestResult(
+        board=board,
+        outcome="fetch_failed",
+        validation_status="fetch_failed",
+        reporting_period_yyyymm=(
+            last_accepted.reporting_period_yyyymm if last_accepted else None
+        ),
+        row_count=last_accepted.row_count if last_accepted else None,
+        raw_fetch_id=raw.id,
+        stats={},
+        errors=[f"fetch_error:{type(exc).__name__}"],
+        error_message=str(exc)[:500],
+    )
+
+
+def _ingest_not_modified(
+    session: Session,
+    *,
+    board: str,
+    raw_request: repo.RawFetchRequest,
+    response: HttpResponseMeta,
+    last_accepted: TwFundamentalRawFetch | None,
+    last_accepted_body: bytes | None,
+    last_accepted_etag: str | None,
+) -> BoardIngestResult:
+    if last_accepted is None or last_accepted_body is None:
+        raw = repo.create_raw_fetch(
+            session,
+            request=raw_request,
+            response=repo.RawFetchResponse(
+                http_status=304,
+                etag=_header(response, "etag"),
+                last_modified=_header(response, "last-modified"),
+                body_sha256=None,
+                body_bytes=0,
+                raw_body=None,
+            ),
+            reporting_period_yyyymm=None,
+            report_generated_date=None,
+            parser_version=PARSER_VERSION,
+            # Keep within validation_status String(32).
+            validation_status="rejected_304_no_cache",
+            validation_errors=["conditional_304_without_usable_cache"],
+            row_count=None,
+            error_message="Received HTTP 304 without an accepted cached body",
+        )
+        session.commit()
+        return BoardIngestResult(
+            board=board,
+            outcome="rejected",
+            validation_status="rejected_304_no_cache",
+            reporting_period_yyyymm=None,
+            row_count=None,
+            raw_fetch_id=raw.id,
+            stats={},
+            errors=["conditional_304_without_usable_cache"],
+            error_message="Received HTTP 304 without an accepted cached body",
+        )
+    raw = repo.create_raw_fetch(
+        session,
+        request=raw_request,
+        response=repo.RawFetchResponse(
+            http_status=304,
+            etag=last_accepted_etag or last_accepted.etag,
+            last_modified=last_accepted.last_modified,
+            body_sha256=last_accepted.body_sha256,
+            body_bytes=last_accepted.body_bytes,
+            raw_body=None,
+            body_ref_fetch_id=last_accepted.body_ref_fetch_id or last_accepted.id,
+        ),
+        reporting_period_yyyymm=last_accepted.reporting_period_yyyymm,
+        report_generated_date=last_accepted.report_generated_date,
+        parser_version=PARSER_VERSION,
+        validation_status="not_modified",
+        validation_errors=[],
+        row_count=last_accepted.row_count,
+        error_message=None,
+    )
+    session.commit()
+    return BoardIngestResult(
+        board=board,
+        outcome="not_modified",
+        validation_status="not_modified",
+        reporting_period_yyyymm=last_accepted.reporting_period_yyyymm,
+        row_count=last_accepted.row_count,
+        raw_fetch_id=raw.id,
+        stats={"unchanged": last_accepted.row_count or 0},
+        errors=[],
     )
 
 

@@ -1566,9 +1566,9 @@ class TwResearchRepository(SessionBoundRepository):
         with session_factory() as session:
             rows = session.execute(
                 select(TwResearchScan).where(TwResearchScan.updated_at < cutoff)
-            ).scalars()
+            ).scalars().all()
             count = 0
-            for row in list(rows):
+            for row in rows:
                 session.delete(row)
                 count += 1
             session.commit()

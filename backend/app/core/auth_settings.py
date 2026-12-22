@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -60,6 +61,34 @@ def is_placeholder_bootstrap_password(password: str) -> bool:
     return password.strip().casefold() in _PLACEHOLDER_BOOTSTRAP_PASSWORDS
 
 
+@dataclass(frozen=True, slots=True)
+class CaptureTokens:
+    portfolio_history_capture_token: str = ""
+    rankings_capture_token: str = ""
+    rankings_archive_capture_token: str = ""
+    taiwan_market_data_capture_token: str = ""
+    tw_research_schedule_token: str = ""
+    tw_research_first_pass_drain_token: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class EntraSettings:
+    entra_external_id_enabled: bool = False
+    entra_tenant_id: str = ""
+    entra_client_id: str = ""
+    entra_redirect_uri: str = ""
+    entra_authority: str = ""
+
+    def is_ready(self) -> bool:
+        return bool(
+            self.entra_external_id_enabled
+            and self.entra_tenant_id.strip()
+            and self.entra_client_id.strip()
+            and self.entra_redirect_uri.strip()
+            and self.entra_authority.strip()
+        )
+
+
 def validate_auth_runtime_settings(
     *,
     auth_enabled: bool,
@@ -67,17 +96,8 @@ def validate_auth_runtime_settings(
     session_secret: str,
     local_auth_username: str,
     local_auth_password: str,
-    portfolio_history_capture_token: str = "",
-    rankings_capture_token: str = "",
-    rankings_archive_capture_token: str = "",
-    taiwan_market_data_capture_token: str = "",
-    tw_research_schedule_token: str = "",
-    tw_research_first_pass_drain_token: str = "",
-    entra_external_id_enabled: bool = False,
-    entra_tenant_id: str = "",
-    entra_client_id: str = "",
-    entra_redirect_uri: str = "",
-    entra_authority: str = "",
+    capture_tokens: CaptureTokens | None = None,
+    entra: EntraSettings | None = None,
 ) -> list[str]:
     """Validate auth settings.
 
@@ -85,23 +105,11 @@ def validate_auth_runtime_settings(
     Raises ``RuntimeError`` listing every hard failure (and any soft capture
     findings) so a repair can fix everything in one pass (#284).
     """
-    hard: list[str] = []
-    soft_capture = _placeholder_capture_labels(
-        portfolio_history_capture_token=portfolio_history_capture_token,
-        rankings_capture_token=rankings_capture_token,
-        rankings_archive_capture_token=rankings_archive_capture_token,
-        taiwan_market_data_capture_token=taiwan_market_data_capture_token,
-        tw_research_schedule_token=tw_research_schedule_token,
-        tw_research_first_pass_drain_token=tw_research_first_pass_drain_token,
-    )
+    entra = entra or EntraSettings()
+    soft_capture = _placeholder_capture_labels(capture_tokens or CaptureTokens())
 
-    entra_ready = bool(
-        entra_external_id_enabled
-        and entra_tenant_id.strip()
-        and entra_client_id.strip()
-        and entra_redirect_uri.strip()
-        and entra_authority.strip()
-    )
+    entra_ready = entra.is_ready()
+    hard: list[str] = []
     if auth_enabled and not local_auth_enabled and not entra_ready:
         hard.append(
             "AUTH_ENABLED requires LOCAL_AUTH_ENABLED=true and/or a fully "
@@ -109,25 +117,10 @@ def validate_auth_runtime_settings(
             "(ENTRA_EXTERNAL_ID_ENABLED, ENTRA_TENANT_ID, ENTRA_CLIENT_ID, "
             "ENTRA_REDIRECT_URI, and ENTRA_AUTHORITY)."
         )
-    if bool(local_auth_username) ^ bool(local_auth_password):
-        hard.append(
-            "Set both LOCAL_AUTH_USERNAME and LOCAL_AUTH_PASSWORD, or leave both empty."
-        )
-    if local_auth_password and len(local_auth_password) < 8:
-        hard.append("LOCAL_AUTH_PASSWORD must be at least 8 characters.")
+    hard.extend(_local_credential_failures(local_auth_username, local_auth_password))
 
     if auth_enabled:
-        secret = session_secret.strip()
-        if len(secret) < 16:
-            hard.append(
-                "AUTH_ENABLED requires SESSION_SECRET (or session_secret) "
-                "with at least 16 characters."
-            )
-        elif secret in _PLACEHOLDER_SESSION_SECRETS or looks_like_placeholder(secret):
-            hard.append(
-                "AUTH_ENABLED refuses a default or placeholder SESSION_SECRET. "
-                "Generate a random value (for example openssl rand -hex 32)."
-            )
+        hard.extend(_session_secret_failures(session_secret))
         if (
             local_auth_enabled
             and local_auth_password
@@ -138,7 +131,11 @@ def validate_auth_runtime_settings(
                 "Choose a unique bootstrap password or leave both username and "
                 "password empty (existing accounts keep their stored password)."
             )
-        if entra_external_id_enabled and not entra_ready and not local_auth_enabled:
+        if (
+            entra.entra_external_id_enabled
+            and not entra_ready
+            and not local_auth_enabled
+        ):
             hard.append(
                 "ENTRA_EXTERNAL_ID_ENABLED requires ENTRA_TENANT_ID, ENTRA_CLIENT_ID, "
                 "ENTRA_REDIRECT_URI, and ENTRA_AUTHORITY "
@@ -156,6 +153,32 @@ def validate_auth_runtime_settings(
     return soft_capture
 
 
+def _local_credential_failures(username: str, password: str) -> list[str]:
+    failures: list[str] = []
+    if bool(username) ^ bool(password):
+        failures.append(
+            "Set both LOCAL_AUTH_USERNAME and LOCAL_AUTH_PASSWORD, or leave both empty."
+        )
+    if password and len(password) < 8:
+        failures.append("LOCAL_AUTH_PASSWORD must be at least 8 characters.")
+    return failures
+
+
+def _session_secret_failures(session_secret: str) -> list[str]:
+    secret = session_secret.strip()
+    if len(secret) < 16:
+        return [
+            "AUTH_ENABLED requires SESSION_SECRET (or session_secret) "
+            "with at least 16 characters."
+        ]
+    if secret in _PLACEHOLDER_SESSION_SECRETS or looks_like_placeholder(secret):
+        return [
+            "AUTH_ENABLED refuses a default or placeholder SESSION_SECRET. "
+            "Generate a random value (for example openssl rand -hex 32)."
+        ]
+    return []
+
+
 def apply_auth_runtime_settings(settings: Any) -> list[str]:
     """Validate settings and clear placeholder capture tokens in place (#284).
 
@@ -167,19 +190,25 @@ def apply_auth_runtime_settings(settings: Any) -> list[str]:
         session_secret=settings.session_secret,
         local_auth_username=settings.local_auth_username,
         local_auth_password=settings.local_auth_password,
-        portfolio_history_capture_token=settings.portfolio_history_capture_token,
-        rankings_capture_token=settings.rankings_capture_token,
-        rankings_archive_capture_token=settings.rankings_archive_capture_token,
-        taiwan_market_data_capture_token=settings.taiwan_market_data_capture_token,
-        tw_research_schedule_token=getattr(settings, "tw_research_schedule_token", ""),
-        tw_research_first_pass_drain_token=getattr(
-            settings, "tw_research_first_pass_drain_token", ""
+        capture_tokens=CaptureTokens(
+            portfolio_history_capture_token=settings.portfolio_history_capture_token,
+            rankings_capture_token=settings.rankings_capture_token,
+            rankings_archive_capture_token=settings.rankings_archive_capture_token,
+            taiwan_market_data_capture_token=settings.taiwan_market_data_capture_token,
+            tw_research_schedule_token=getattr(
+                settings, "tw_research_schedule_token", ""
+            ),
+            tw_research_first_pass_drain_token=getattr(
+                settings, "tw_research_first_pass_drain_token", ""
+            ),
         ),
-        entra_external_id_enabled=settings.entra_external_id_enabled,
-        entra_tenant_id=settings.entra_tenant_id,
-        entra_client_id=settings.entra_client_id,
-        entra_redirect_uri=settings.entra_redirect_uri,
-        entra_authority=settings.entra_authority,
+        entra=EntraSettings(
+            entra_external_id_enabled=settings.entra_external_id_enabled,
+            entra_tenant_id=settings.entra_tenant_id,
+            entra_client_id=settings.entra_client_id,
+            entra_redirect_uri=settings.entra_redirect_uri,
+            entra_authority=settings.entra_authority,
+        ),
     )
     for label, attr in _CAPTURE_TOKEN_SETTINGS:
         if label in soft:
@@ -225,21 +254,13 @@ def apply_auth_runtime_settings(settings: Any) -> list[str]:
     return soft
 
 
-def _placeholder_capture_labels(
-    *,
-    portfolio_history_capture_token: str,
-    rankings_capture_token: str,
-    rankings_archive_capture_token: str,
-    taiwan_market_data_capture_token: str,
-    tw_research_schedule_token: str = "",
-    tw_research_first_pass_drain_token: str = "",
-) -> list[str]:
+def _placeholder_capture_labels(tokens: CaptureTokens) -> list[str]:
     values = {
-        "PORTFOLIO_HISTORY_CAPTURE_TOKEN": portfolio_history_capture_token,
-        "RANKINGS_CAPTURE_TOKEN": rankings_capture_token,
-        "RANKINGS_ARCHIVE_CAPTURE_TOKEN": rankings_archive_capture_token,
-        "TAIWAN_MARKET_DATA_CAPTURE_TOKEN": taiwan_market_data_capture_token,
-        "TW_RESEARCH_SCHEDULE_TOKEN": tw_research_schedule_token,
-        "TW_RESEARCH_FIRST_PASS_DRAIN_TOKEN": tw_research_first_pass_drain_token,
+        "PORTFOLIO_HISTORY_CAPTURE_TOKEN": tokens.portfolio_history_capture_token,
+        "RANKINGS_CAPTURE_TOKEN": tokens.rankings_capture_token,
+        "RANKINGS_ARCHIVE_CAPTURE_TOKEN": tokens.rankings_archive_capture_token,
+        "TAIWAN_MARKET_DATA_CAPTURE_TOKEN": tokens.taiwan_market_data_capture_token,
+        "TW_RESEARCH_SCHEDULE_TOKEN": tokens.tw_research_schedule_token,
+        "TW_RESEARCH_FIRST_PASS_DRAIN_TOKEN": tokens.tw_research_first_pass_drain_token,
     }
     return [label for label, token in values.items() if is_placeholder_capture_token(token)]

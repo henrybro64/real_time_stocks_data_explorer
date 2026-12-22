@@ -547,7 +547,7 @@ describe("TwResearchPage persisted scans (#327)", () => {
     expect(await screen.findByLabelText("研究紀錄編號")).toHaveValue(SCAN_ID);
     const afterInitial = vi.mocked(fetchTwResearchScan).mock.calls.length;
     await client.refetchQueries({ queryKey: ["tw-research-progress", SCAN_ID] });
-    expect(vi.mocked(fetchTwResearchScan).mock.calls.length).toBe(afterInitial);
+    expect(vi.mocked(fetchTwResearchScan).mock.calls).toHaveLength(afterInitial);
     vi.mocked(fetchTwResearchScan).mockResolvedValue(
       queuedScan({
         status: "running",
@@ -1641,7 +1641,7 @@ describe("TwResearchPage watchlist union (#338)", () => {
       /42/,
     );
     // Expand reuses the page query — no additional ledger-page chip fetches.
-    expect(ledgerPageCalls().length).toBe(beforeExpand);
+    expect(ledgerPageCalls()).toHaveLength(beforeExpand);
   });
 
   it("does not keep previous snapshot chip rows under a new snapshot meta", async () => {

@@ -8,7 +8,7 @@ export type TwResearchScanSnapshot = {
   universeVersion: string;
   calculationVersion?: string;
   /** ``daily_first`` (legacy) or ``monthly_first`` (candidate #336). */
-  stageOrder?: "daily_first" | "monthly_first" | string;
+  stageOrder?: "daily_first" | "monthly_first" | (string & {});
   dailyContinuationPolicy?: string | null;
   status: string;
   cursor: number;
@@ -106,7 +106,7 @@ export type TwResearchScanProgress = {
   dailyDeferredCount?: number;
   monthlyIncompleteCount?: number;
   calculationVersion?: string;
-  stageOrder?: "daily_first" | "monthly_first" | string;
+  stageOrder?: "daily_first" | "monthly_first" | (string & {});
   stageProgressSemanticsVersion?: string;
   qualifiedCount?: number;
   enrichmentsRun?: number;
@@ -778,7 +778,7 @@ export type TwResearchRunStartResult = TwResearchRun & {
     | "job_resumed"
     | "drain_rearmed"
     | "creation_in_progress"
-    | string
+    | (string & {})
     | null;
 };
 

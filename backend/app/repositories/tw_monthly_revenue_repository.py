@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -119,21 +120,32 @@ def get_latest_observation_for_stock(
     return session.execute(stmt).scalars().first()
 
 
+@dataclass(frozen=True, slots=True)
+class RawFetchRequest:
+    source: str
+    board: str
+    endpoint_url: str
+    request_method: str
+    request_headers: dict[str, str]
+    fetched_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class RawFetchResponse:
+    http_status: int | None
+    etag: str | None
+    last_modified: str | None
+    body_sha256: str | None
+    body_bytes: int | None
+    raw_body: bytes | None
+    body_ref_fetch_id: int | None = None
+
+
 def create_raw_fetch(
     session: Session,
     *,
-    source: str,
-    board: str,
-    endpoint_url: str,
-    request_method: str,
-    request_headers: dict[str, str],
-    fetched_at: datetime,
-    http_status: int | None,
-    etag: str | None,
-    last_modified: str | None,
-    body_sha256: str | None,
-    body_bytes: int | None,
-    raw_body: bytes | None,
+    request: RawFetchRequest,
+    response: RawFetchResponse,
     reporting_period_yyyymm: str | None,
     report_generated_date: date | None,
     parser_version: str,
@@ -141,7 +153,6 @@ def create_raw_fetch(
     validation_errors: list[str],
     row_count: int | None,
     error_message: str | None,
-    body_ref_fetch_id: int | None = None,
 ) -> TwFundamentalRawFetch:
     capped_errors = cap_validation_errors(
         list(validation_errors),
@@ -149,20 +160,20 @@ def create_raw_fetch(
     )
 
     row = TwFundamentalRawFetch(
-        source=source,
+        source=request.source,
         dataset=DATASET_MONTHLY_REVENUE,
-        board=board,
-        endpoint_url=endpoint_url,
-        request_method=request_method,
-        request_headers_json=dict(request_headers),
-        fetched_at=fetched_at,
-        http_status=http_status,
-        etag=etag,
-        last_modified=last_modified,
-        body_sha256=body_sha256,
-        body_bytes=body_bytes,
-        raw_body=raw_body,
-        body_ref_fetch_id=body_ref_fetch_id,
+        board=request.board,
+        endpoint_url=request.endpoint_url,
+        request_method=request.request_method,
+        request_headers_json=dict(request.request_headers),
+        fetched_at=request.fetched_at,
+        http_status=response.http_status,
+        etag=response.etag,
+        last_modified=response.last_modified,
+        body_sha256=response.body_sha256,
+        body_bytes=response.body_bytes,
+        raw_body=response.raw_body,
+        body_ref_fetch_id=response.body_ref_fetch_id,
         reporting_period_yyyymm=reporting_period_yyyymm,
         report_generated_date=report_generated_date,
         parser_version=parser_version,
