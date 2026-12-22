@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
@@ -31,9 +31,6 @@ from app.services.tw_research.scan import (
     describe_worker_activity,
 )
 from app.services.tw_research.universe import UniverseSelector
-
-# Keep verified snapshots and recent scans for ~30 days by default.
-DEFAULT_RETENTION_DAYS = 30
 
 
 def scan_row_payload(state: ScanState, *, user_id: str | None = None) -> dict[str, Any]:
@@ -310,20 +307,19 @@ def progress_revision(
     )
 
 
-def load_scan_progress(
-    scan_id: str,
-    *,
-    user_id: str | None = None,
-    repository: TwResearchRepository | None = None,
-) -> dict[str, Any] | None:
-    """Counters-only progress from committed scan metadata + lean symbol fields.
+def _row_int(row: dict[str, Any], key: str) -> int:
+    return int(row.get(key) or 0)
 
-    Does not hydrate full ledgers or trigger upstream market-data fetches.
-    Evaluation counters use ``list_symbol_evaluation_fields`` so the #327 poll
-    path stays light (#329).
-    Returns ``None`` for a missing scan or a scan owned by another user.
-    """
-    repo = repository or tw_research_repository
+
+def _iso_or_text(value: Any) -> str:
+    return value.isoformat() if hasattr(value, "isoformat") else str(value or "")
+
+
+def _load_progress_rows(
+    repo: TwResearchRepository,
+    scan_id: str,
+    user_id: str | None,
+) -> tuple[dict[str, Any], Any] | None:
     if not repo.is_available():
         raise TwResearchDurableStoreError(
             "Durable research store is unavailable",
@@ -356,13 +352,32 @@ def load_scan_progress(
             scan_id=scan_id,
             operation="list_symbol_evaluation_fields",
         ) from exc
+    return row, symbol_rows
+
+
+def load_scan_progress(
+    scan_id: str,
+    *,
+    user_id: str | None = None,
+    repository: TwResearchRepository | None = None,
+) -> dict[str, Any] | None:
+    """Counters-only progress from committed scan metadata + lean symbol fields.
+
+    Does not hydrate full ledgers or trigger upstream market-data fetches.
+    Evaluation counters use ``list_symbol_evaluation_fields`` so the #327 poll
+    path stays light (#329).
+    Returns ``None`` for a missing scan or a scan owned by another user.
+    """
+    repo = repository or tw_research_repository
+    loaded = _load_progress_rows(repo, scan_id, user_id)
+    if loaded is None:
+        return None
+    row, symbol_rows = loaded
     stock_ids = list(row.get("stock_ids_json") or [])
-    cursor = int(row.get("cursor") or 0)
-    enrich_cursor = int(row.get("enrich_cursor") or 0)
-    updated = row.get("updated_at")
-    updated_at = updated.isoformat() if hasattr(updated, "isoformat") else str(updated or "")
-    created = row.get("created_at")
-    created_at = created.isoformat() if hasattr(created, "isoformat") else str(created or "")
+    cursor = _row_int(row, "cursor")
+    enrich_cursor = _row_int(row, "enrich_cursor")
+    updated_at = _iso_or_text(row.get("updated_at"))
+    created_at = _iso_or_text(row.get("created_at"))
     status = str(row.get("status") or "")
     quality_status = str(row.get("quality_status") or "processed")
     worker_activity = describe_worker_activity(
@@ -403,8 +418,8 @@ def load_scan_progress(
         cursor=cursor,
         enrich_cursor=enrich_cursor,
         processed_count=processed_count,
-        upstream_month_fetches=int(row.get("upstream_month_fetches") or 0),
-        enrichments_run=int(row.get("enrichments_run") or 0),
+        upstream_month_fetches=_row_int(row, "upstream_month_fetches"),
+        enrichments_run=_row_int(row, "enrichments_run"),
         worker_activity=worker_activity,
         active_snapshot_id=active_snapshot_id,
     )
@@ -427,7 +442,7 @@ def load_scan_progress(
         "unresolvedCount": counts["unresolvedCount"],
         "unprocessedCount": counts["unprocessedCount"],
         "remainingCount": counts["remainingCount"],
-        "targetCount": int(row.get("target_count") or 0),
+        "targetCount": _row_int(row, "target_count"),
         "dayPassCount": stage["dayPassCount"],
         "monthPassCount": stage["monthPassCount"],
         "firstStagePassCount": stage["firstStagePassCount"],
@@ -435,10 +450,10 @@ def load_scan_progress(
         "dailyDeferredCount": stage["dailyDeferredCount"],
         "monthlyIncompleteCount": stage["monthlyIncompleteCount"],
         "qualifiedCount": len(qualified_ids),
-        "enrichmentsRun": int(row.get("enrichments_run") or 0),
-        "maxEnrichmentsPerRun": int(row.get("max_enrichments_per_run") or 0),
-        "upstreamMonthFetches": int(row.get("upstream_month_fetches") or 0),
-        "maxUpstreamMonthFetches": int(row.get("max_upstream_month_fetches") or 0),
+        "enrichmentsRun": _row_int(row, "enrichments_run"),
+        "maxEnrichmentsPerRun": _row_int(row, "max_enrichments_per_run"),
+        "upstreamMonthFetches": _row_int(row, "upstream_month_fetches"),
+        "maxUpstreamMonthFetches": _row_int(row, "max_upstream_month_fetches"),
         "createdAt": created_at,
         "updatedAt": updated_at,
         "activeSnapshotId": active_snapshot_id,
@@ -574,21 +589,6 @@ def finalize_verified_snapshot(
         if hasattr(stored["finalized_at"], "isoformat")
         else str(stored["finalized_at"]),
     }
-
-
-def retention_cleanup(
-    *,
-    repository: TwResearchRepository | None = None,
-    retention_days: int = DEFAULT_RETENTION_DAYS,
-) -> dict[str, int]:
-    """Drop aged snapshots first, then aged scans (snapshots survive via SET NULL)."""
-    repo = repository or tw_research_repository
-    if not repo.is_available():
-        return {"snapshotsDeleted": 0, "scansDeleted": 0}
-    cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
-    snapshots = repo.delete_snapshots_older_than(cutoff)
-    scans = repo.delete_scans_older_than(cutoff)
-    return {"snapshotsDeleted": snapshots, "scansDeleted": scans}
 
 
 def mark_persist_failure(state: ScanState, reason: str) -> None:

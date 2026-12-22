@@ -4,14 +4,14 @@ import { useQuery } from "@tanstack/react-query";
 import type { MarketStatus } from "@shared/api";
 import { fetchMarkets } from "../services/api/client";
 import {
-  BACKEND_QUOTE_REFRESHER_OPEN_POLL_MS,
   isAnyTrackedMarketOpen,
   WATCHLIST_QUOTE_REFETCH_INTERVAL_CLOSED_MS,
+  WATCHLIST_QUOTE_REFETCH_INTERVAL_OPEN_MS,
 } from "../views/home/watchlistQuoteQuery";
 
 /** Poll quote-derived UI no faster than the backend refresher (#270 / #131). */
-export const QUOTE_DERIVED_REFETCH_INTERVAL_OPEN_MS = BACKEND_QUOTE_REFRESHER_OPEN_POLL_MS;
-export const QUOTE_DERIVED_REFETCH_INTERVAL_CLOSED_MS =
+const QUOTE_DERIVED_REFETCH_INTERVAL_OPEN_MS = WATCHLIST_QUOTE_REFETCH_INTERVAL_OPEN_MS;
+const QUOTE_DERIVED_REFETCH_INTERVAL_CLOSED_MS =
   WATCHLIST_QUOTE_REFETCH_INTERVAL_CLOSED_MS;
 
 /**

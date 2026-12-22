@@ -19,7 +19,7 @@ export type PortfolioAnalysisErrorKind =
   | "no_analyzable_holdings"
   | "generic";
 
-export function getPortfolioAnalysisErrorDetail(error: unknown): string | null {
+function getPortfolioAnalysisErrorDetail(error: unknown): string | null {
   if (error instanceof ApiError) {
     return error.detail;
   }

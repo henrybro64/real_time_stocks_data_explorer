@@ -13,7 +13,6 @@ import {
   archiveTwResearchFirstPassJob,
   deleteTwResearchFirstPassJob,
   deleteTwResearchRunCurrent,
-  fetchThemeOptions,
   fetchTwResearchFirstPassDeletionPreview,
   fetchTwResearchFirstPassDeletionStatus,
   fetchTwResearchFirstPassProgress,
@@ -35,7 +34,6 @@ vi.mock("../../services/api/twResearch", async () => {
   );
   return {
     ...actual,
-    fetchThemeOptions: vi.fn(async () => []),
     fetchTwResearchScans: vi.fn(async () => ({ scans: [] })),
     fetchTwResearchScan: vi.fn(),
     fetchTwResearchScanProgress: vi.fn(),

@@ -365,8 +365,10 @@ def test_research_run_reconcile_is_server_authoritative() -> None:
         candidate_set_version=1,
         first_pass_snapshot_id="fps_2",
     )
-    phase2 = research_run_store.start_phase2("u2", technical_scan_id="scan_1")
-    assert phase2.phase == "phase2_technical"
+    # Enter phase 2 the way the claim/attach path leaves the run.
+    mem.phase = "phase2_technical"
+    mem.status = "running"
+    mem.technical_scan_id = "scan_1"
 
     repo2 = _Repo()
     repo2.scan = {"status": "completed_processing", "user_id": "u2"}
@@ -496,11 +498,11 @@ def test_research_run_start_idempotent_and_conflict() -> None:
     # Active phase2 preserves technical_scan_id on start.
     mem = research_run_store.get("u_idemp")
     assert mem is not None
-    mem.phase = "awaiting_analyst_candidate_selection"
-    mem.status = "gated"
+    mem.phase = "phase2_technical"
+    mem.status = "running"
     mem.first_pass_snapshot_id = "fps_x"
     mem.gates["candidateSelection"] = "approved"
-    research_run_store.start_phase2("u_idemp", technical_scan_id="scan_keep")
+    mem.technical_scan_id = "scan_keep"
     again = research_run_store.begin_phase1("u_idemp")
     assert again.research_run_id == first.research_run_id
     assert again.technical_scan_id == "scan_keep"

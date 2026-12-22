@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.auth_settings import (
+    CaptureTokens,
+    EntraSettings,
     apply_auth_runtime_settings,
     validate_auth_runtime_settings,
 )
@@ -77,8 +79,10 @@ def test_hard_failure_lists_capture_placeholders_too() -> None:
     with pytest.raises(RuntimeError) as exc:
         _ok(
             session_secret="dev-session-secret-change-me",
-            portfolio_history_capture_token="change-me",
-            rankings_archive_capture_token="replace-with-long-random-token",
+            capture_tokens=CaptureTokens(
+                portfolio_history_capture_token="change-me",
+                rankings_archive_capture_token="replace-with-long-random-token",
+            ),
         )
     message = str(exc.value)
     assert "SESSION_SECRET" in message
@@ -87,7 +91,12 @@ def test_hard_failure_lists_capture_placeholders_too() -> None:
 
 
 def test_auth_enabled_accepts_random_secret() -> None:
-    soft = _ok(session_secret="9f" * 16, portfolio_history_capture_token="tok-" + "ab" * 12)
+    soft = _ok(
+        session_secret="9f" * 16,
+        capture_tokens=CaptureTokens(
+            portfolio_history_capture_token="tok-" + "ab" * 12
+        ),
+    )
     assert soft == []
 
 
@@ -98,11 +107,13 @@ def test_auth_enabled_allows_entra_without_local() -> None:
         session_secret="9f" * 16,
         local_auth_username="",
         local_auth_password="",
-        entra_external_id_enabled=True,
-        entra_tenant_id="tenant",
-        entra_client_id="client",
-        entra_redirect_uri="http://localhost/api/auth/callback/entra",
-        entra_authority="https://contoso.ciamlogin.com/tenant/v2.0",
+        entra=EntraSettings(
+            entra_external_id_enabled=True,
+            entra_tenant_id="tenant",
+            entra_client_id="client",
+            entra_redirect_uri="http://localhost/api/auth/callback/entra",
+            entra_authority="https://contoso.ciamlogin.com/tenant/v2.0",
+        ),
     )
 
 
@@ -114,10 +125,12 @@ def test_auth_enabled_rejects_entra_without_authority() -> None:
             session_secret="9f" * 16,
             local_auth_username="",
             local_auth_password="",
-            entra_external_id_enabled=True,
-            entra_tenant_id="tenant",
-            entra_client_id="client",
-            entra_redirect_uri="http://localhost/api/auth/callback/entra",
+            entra=EntraSettings(
+                entra_external_id_enabled=True,
+                entra_tenant_id="tenant",
+                entra_client_id="client",
+                entra_redirect_uri="http://localhost/api/auth/callback/entra",
+            ),
         )
 
 
@@ -129,10 +142,12 @@ def test_auth_enabled_rejects_entra_half_configured() -> None:
             session_secret="9f" * 16,
             local_auth_username="",
             local_auth_password="",
-            entra_external_id_enabled=True,
-            entra_tenant_id="tenant",
-            entra_client_id="",
-            entra_redirect_uri="",
+            entra=EntraSettings(
+                entra_external_id_enabled=True,
+                entra_tenant_id="tenant",
+                entra_client_id="",
+                entra_redirect_uri="",
+            ),
         )
 
 
@@ -144,11 +159,13 @@ def test_incomplete_entra_does_not_crash_when_local_auth_enabled() -> None:
         session_secret="9f" * 16,
         local_auth_username="",
         local_auth_password="",
-        entra_external_id_enabled=True,
-        entra_tenant_id="tenant",
-        entra_client_id="",
-        entra_redirect_uri="https://stock.cloudforge64.com/api/auth/callback/entra",
-        entra_authority="https://stockticker.ciamlogin.com/tenant/v2.0",
+        entra=EntraSettings(
+            entra_external_id_enabled=True,
+            entra_tenant_id="tenant",
+            entra_client_id="",
+            entra_redirect_uri="https://stock.cloudforge64.com/api/auth/callback/entra",
+            entra_authority="https://stockticker.ciamlogin.com/tenant/v2.0",
+        ),
     )
     assert soft == []
 

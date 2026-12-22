@@ -1,11 +1,6 @@
 import { ApiError, apiUrl, requestJson, requestJsonWithBody, toApiError } from "./client";
 
-export type TwResearchUniverseMode = "starter_preset" | "theme_keys" | "stock_ids";
-
-export type ThemeOption = {
-  key: string;
-  label: string;
-};
+type TwResearchUniverseMode = "starter_preset" | "theme_keys" | "stock_ids";
 
 export type TwResearchScanSnapshot = {
   scanId: string;
@@ -13,7 +8,7 @@ export type TwResearchScanSnapshot = {
   universeVersion: string;
   calculationVersion?: string;
   /** ``daily_first`` (legacy) or ``monthly_first`` (candidate #336). */
-  stageOrder?: "daily_first" | "monthly_first" | string;
+  stageOrder?: "daily_first" | "monthly_first" | (string & {});
   dailyContinuationPolicy?: string | null;
   status: string;
   cursor: number;
@@ -111,7 +106,7 @@ export type TwResearchScanProgress = {
   dailyDeferredCount?: number;
   monthlyIncompleteCount?: number;
   calculationVersion?: string;
-  stageOrder?: "daily_first" | "monthly_first" | string;
+  stageOrder?: "daily_first" | "monthly_first" | (string & {});
   stageProgressSemanticsVersion?: string;
   qualifiedCount?: number;
   enrichmentsRun?: number;
@@ -164,83 +159,8 @@ export function researchProgressRevision(input: {
   ].join("|");
 }
 
-export async function fetchTwResearchContract() {
-  return requestJson<Record<string, unknown>>("/tw-research/contract");
-}
-
-export async function fetchThemeOptions() {
-  return requestJson<ThemeOption[]>("/themes");
-}
-
-export async function resolveTwResearchUniverse(body: {
-  mode: TwResearchUniverseMode;
-  themeKeys?: string[];
-  stockIds?: string[];
-}) {
-  return requestJsonWithBody<{
-    universeVersion: string;
-    mode: string;
-    stockIds: string[];
-    uniqueCount: number;
-    rejected: Array<{ stockId: string; reason: string }>;
-    themeKeysApplied: string[];
-    notes: string[];
-  }>("/tw-research/universe/resolve", "POST", {
-    mode: body.mode,
-    themeKeys: body.themeKeys ?? [],
-    stockIds: body.stockIds ?? [],
-  });
-}
-
-export async function createTwResearchScan(body: {
-  mode: TwResearchUniverseMode;
-  themeKeys?: string[];
-  stockIds?: string[];
-  targetCount?: 10 | 20;
-  tradingDay?: string;
-}) {
-  const response = await requestJsonWithBody<{ scan: TwResearchScanSnapshot }>(
-    "/tw-research/scans",
-    "POST",
-    {
-      universe: {
-        mode: body.mode,
-        themeKeys: body.themeKeys ?? [],
-        stockIds: body.stockIds ?? [],
-      },
-      targetCount: body.targetCount ?? 10,
-      tradingDay: body.tradingDay,
-    },
-  );
-  return response.scan;
-}
-
 function scanPath(scanId: string, suffix = "") {
   return `/tw-research/scans/${encodeURIComponent(scanId)}${suffix}`;
-}
-
-async function postScanMutation(path: string, body: Record<string, unknown>) {
-  const response = await requestJsonWithBody<{ scan: TwResearchScanSnapshot }>(path, "POST", body);
-  return response.scan;
-}
-
-export async function runTwResearchBatch(scanId: string, batchSize = 10) {
-  return postScanMutation("/tw-research/scans/batches", { scanId, batchSize });
-}
-
-/** Open another bounded history-fetch window for unresolved symbols (#329). */
-export async function resumeTwResearchBudgetWindow(
-  scanId: string,
-  additionalMonthFetches = 40,
-) {
-  return postScanMutation("/tw-research/scans/resume-budget", {
-    scanId,
-    additionalMonthFetches,
-  });
-}
-
-export async function runTwResearchEnrichmentBatch(scanId: string, batchSize = 10) {
-  return postScanMutation("/tw-research/scans/enrichment-batches", { scanId, batchSize });
 }
 
 export async function fetchTwResearchScans(limit = 20) {
@@ -616,7 +536,7 @@ export async function createTwResearchTechnicalScanFromCandidateSet(body?: {
   return response.scan;
 }
 
-export type TwResearchFirstPassProgress = {
+type TwResearchFirstPassProgress = {
   status?: string;
   processed?: number;
   total?: number;
@@ -629,7 +549,7 @@ export type TwResearchFirstPassProgress = {
   updatedAt?: string | null;
 };
 
-export type TwResearchFirstPassDrain = {
+type TwResearchFirstPassDrain = {
   armed: boolean;
   available: boolean;
   reason?: string | null;
@@ -722,14 +642,14 @@ export type TwResearchTechnicalIndicatorSnapshot = {
   historyCacheStatus?: string | null;
 };
 
-export type TwResearchTechnicalInsufficientHistory = {
+type TwResearchTechnicalInsufficientHistory = {
   reason: string;
   requiredBars: number;
   availableBars?: number | null;
   timeframe: string;
 };
 
-export type TwResearchTechnicalPassComponent = {
+type TwResearchTechnicalPassComponent = {
   component: string;
   value?: number | null;
   threshold: string;
@@ -858,7 +778,7 @@ export type TwResearchRunStartResult = TwResearchRun & {
     | "job_resumed"
     | "drain_rearmed"
     | "creation_in_progress"
-    | string
+    | (string & {})
     | null;
 };
 
