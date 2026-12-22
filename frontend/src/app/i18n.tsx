@@ -29,7 +29,6 @@ export type TranslationKey =
   | "nav.menu.open"
   | "nav.menu.close"
   | "header.notifications"
-  | "header.userProfile"
   | "header.language"
   | "auth.signIn"
   | "auth.signOut"
@@ -39,11 +38,8 @@ export type TranslationKey =
   | "auth.serverErrorTitle"
   | "auth.serverErrorBody"
   | "auth.retry"
-  | "language.english"
-  | "language.traditionalChinese"
   | "home.hero.title"
   | "home.hero.description"
-  | "home.summary.title"
   | "home.summary.markets"
   | "home.summary.tracked"
   | "home.summary.loading"
@@ -135,8 +131,6 @@ export type TranslationKey =
   | "stock.viewDetails"
   | "stock.remove"
   | "stock.add"
-  | "stock.quoteLoadError"
-  | "stock.quoteLoading"
   | "stock.quoteRefreshing"
   | "stock.quoteUnavailableTitle"
   | "stock.quoteUnavailableBody"
@@ -326,7 +320,6 @@ export type TranslationKey =
   | "portfolio.equity.title"
   | "portfolio.count"
   | "portfolio.loading"
-  | "portfolio.loadError"
   | "portfolio.empty"
   | "portfolio.table.currencyHint"
   | PortfolioMarketSectionTranslationKey
@@ -428,7 +421,6 @@ export type TranslationKey =
   | "stock.ai.metric.volatility30d"
   | "stock.ai.metric.maxDrawdown1y"
   | "stock.ai.metric.averageVolume30d"
-  | "portfolio.assets.eyebrow"
   | "portfolio.assets.title"
   | "portfolio.assets.count"
   | "portfolio.assets.loading"
@@ -516,7 +508,6 @@ export type TranslationKey =
   | "twInsights.dividend.payDate"
   | "twInsights.dividend.distributionTitle"
   | "twInsights.dividend.policyTitle"
-  | "twInsights.dividend.byPayoutYear"
   | "twInsights.dividend.byEarningsYear"
   | "twInsights.dividend.earningsYear"
   | "keyStats.title"
@@ -594,7 +585,6 @@ const messages: Record<AppLanguage, Record<TranslationKey, string>> = {
     "nav.menu.open": "Open navigation menu",
     "nav.menu.close": "Close navigation menu",
     "header.notifications": "Notifications",
-    "header.userProfile": "User profile",
     "header.language": "Display language",
     "auth.signIn": "Sign in",
     "auth.signOut": "Sign out",
@@ -606,12 +596,9 @@ const messages: Record<AppLanguage, Record<TranslationKey, string>> = {
     "auth.serverErrorBody":
       "The API is up but could not report your sign-in status. Retry, or check the proxy and backend logs. This page retries automatically.",
     "auth.retry": "Retry",
-    "language.english": "English",
-    "language.traditionalChinese": "Traditional Chinese",
     "home.hero.title": "Stock Watch Dashboard",
     "home.hero.description":
       "Track Taiwan and U.S. markets with a Carbon-powered workspace for search, watchlist, and live quote updates.",
-    "home.summary.title": "Workspace summary",
     "home.summary.markets": "Markets",
     "home.summary.tracked": "Tracked",
     "home.summary.loading": "Syncing market data",
@@ -707,8 +694,6 @@ const messages: Record<AppLanguage, Record<TranslationKey, string>> = {
     "stock.viewDetails": "View details",
     "stock.remove": "Remove",
     "stock.add": "Add",
-    "stock.quoteLoadError": "Unable to load quote right now.",
-    "stock.quoteLoading": "Loading quote",
     "stock.quoteRefreshing": "Refreshing quote",
     "stock.quoteUnavailableTitle": "Unable to load quote",
     "stock.quoteUnavailableBody": "The external data source is temporarily unavailable. Please try again later.",
@@ -950,8 +935,6 @@ const messages: Record<AppLanguage, Record<TranslationKey, string>> = {
     "portfolio.equity.title": "Holdings equity (USD & TWD)",
     "portfolio.count": "{count} positions",
     "portfolio.loading": "Loading portfolio quotes",
-    "portfolio.loadError":
-      "Could not load your holdings. Check that the backend is running and try again.",
     "portfolio.empty": "No positions yet. Search below to add symbols you hold.",
     "portfolio.table.currencyHint":
       "Last price and position value are shown in each holding's stock currency, such as USD or TWD.",
@@ -1057,7 +1040,6 @@ const messages: Record<AppLanguage, Record<TranslationKey, string>> = {
     "stock.ai.metric.volatility30d": "30D annualized volatility",
     "stock.ai.metric.maxDrawdown1y": "1Y max drawdown",
     "stock.ai.metric.averageVolume30d": "30D average volume",
-    "portfolio.assets.eyebrow": "Other assets",
     "portfolio.assets.title": "Consolidated assets",
     "portfolio.assets.count": "{count} assets",
     "portfolio.assets.loading": "Loading other assets",
@@ -1153,7 +1135,6 @@ const messages: Record<AppLanguage, Record<TranslationKey, string>> = {
     "twInsights.dividend.payDate": "Pay date",
     "twInsights.dividend.distributionTitle": "Historical dividend distribution",
     "twInsights.dividend.policyTitle": "Dividend policy detail",
-    "twInsights.dividend.byPayoutYear": "By payout year",
     "twInsights.dividend.byEarningsYear": "By earnings year",
     "twInsights.dividend.earningsYear": "Earnings year",
     "portfolio.column.symbol": "Symbol",
@@ -1204,7 +1185,6 @@ const messages: Record<AppLanguage, Record<TranslationKey, string>> = {
     "nav.menu.open": "開啟導覽選單",
     "nav.menu.close": "關閉導覽選單",
     "header.notifications": "通知",
-    "header.userProfile": "使用者設定",
     "header.language": "顯示語言",
     "auth.signIn": "登入",
     "auth.signOut": "登出",
@@ -1216,11 +1196,8 @@ const messages: Record<AppLanguage, Record<TranslationKey, string>> = {
     "auth.serverErrorBody":
       "API 有回應，但無法取得登入狀態。請重試，或檢查代理與後端日誌；此頁會自動重試。",
     "auth.retry": "重試",
-    "language.english": "英文",
-    "language.traditionalChinese": "繁體中文",
     "home.hero.title": "股票監看儀表板",
     "home.hero.description": "以 Carbon 設計系統打造工作區，一站掌握台股與美股搜尋、自選與即時報價更新。",
-    "home.summary.title": "工作區摘要",
     "home.summary.markets": "市場數",
     "home.summary.tracked": "追蹤中",
     "home.summary.loading": "同步市場資料中",
@@ -1314,8 +1291,6 @@ const messages: Record<AppLanguage, Record<TranslationKey, string>> = {
     "stock.viewDetails": "檢視明細",
     "stock.remove": "移除",
     "stock.add": "加入",
-    "stock.quoteLoadError": "目前無法載入報價。",
-    "stock.quoteLoading": "載入報價中",
     "stock.quoteRefreshing": "更新報價中",
     "stock.quoteUnavailableTitle": "目前無法載入報價",
     "stock.quoteUnavailableBody": "外部資料來源暫時無法使用，請稍後再試。",
@@ -1529,7 +1504,6 @@ const messages: Record<AppLanguage, Record<TranslationKey, string>> = {
     "portfolio.equity.title": "持股市值（美金與台幣）",
     "portfolio.count": "{count} 檔持倉",
     "portfolio.loading": "載入投資組合報價中",
-    "portfolio.loadError": "無法載入持倉。請確認後端已啟動後再試。",
     "portfolio.empty": "尚無持倉。請在下方搜尋並加入您持有的標的。",
     "portfolio.table.currencyHint": "最新價與持倉市值皆依各檔股票原幣顯示，例如 USD 或 TWD。",
     ...portfolioMarketSectionMessages["zh-TW"],
@@ -1625,7 +1599,6 @@ const messages: Record<AppLanguage, Record<TranslationKey, string>> = {
     "stock.ai.metric.volatility30d": "30 日年化波動",
     "stock.ai.metric.maxDrawdown1y": "近 1 年最大回撤",
     "stock.ai.metric.averageVolume30d": "30 日平均成交量",
-    "portfolio.assets.eyebrow": "其他資產",
     "portfolio.assets.title": "整體資產",
     "portfolio.assets.count": "{count} 筆資產",
     "portfolio.assets.loading": "載入其他資產中",
@@ -1714,7 +1687,6 @@ const messages: Record<AppLanguage, Record<TranslationKey, string>> = {
     "twInsights.dividend.payDate": "發放日",
     "twInsights.dividend.distributionTitle": "歷年股利分配",
     "twInsights.dividend.policyTitle": "歷年股利政策",
-    "twInsights.dividend.byPayoutYear": "股利發放期間",
     "twInsights.dividend.byEarningsYear": "股利所屬期間",
     "twInsights.dividend.earningsYear": "所屬期間",
     "portfolio.column.symbol": "代碼",

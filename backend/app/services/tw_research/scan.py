@@ -273,9 +273,6 @@ class CheckpointKey:
             self.symbol,
         )
 
-    def as_durable_tuple(self) -> tuple[str, str, str, str, str]:
-        return (*self.as_tuple(), self.scan_id)
-
 
 @dataclass
 class SymbolScanRecord:

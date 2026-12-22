@@ -188,7 +188,7 @@ function isTerminalProgress(
 }
 
 /** Every attempted symbol failed and nothing verified/partial exists. */
-export function jobHasOnlyFailures(counts: InvestorSummaryCounts | null): boolean {
+function jobHasOnlyFailures(counts: InvestorSummaryCounts | null): boolean {
   if (!counts) return false;
   return (
     counts.processed > 0 &&

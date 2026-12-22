@@ -88,7 +88,7 @@ Per-symbol renewal is not enough when a single symbol is slow (TDCC portal walks
 
 ### Atomic systemic failure
 
-`complete_first_pass_batch(..., terminal_error=...)` performs the systemic circuit-breaker transition in the **same locked transaction** as lease release: after the generation check it sets `status=failed`, appends `error:<terminal_error>` (notes capped at 50), clears the lease (`reserve_expires_at=None`), sets the cursor from the first missing symbol, and **skips** terminal-status resolution (no `running`/`deferred`/`completed` is ever committed). `run_batch` computes the systemic error *before* completing and no longer calls `fail_first_pass_job` on this path (the method remains). A generation mismatch returns `None` → `leaseLost=true`, `jobFailed=false` (a stale worker cannot fail someone else's job).
+`complete_first_pass_batch(..., terminal_error=...)` performs the systemic circuit-breaker transition in the **same locked transaction** as lease release: after the generation check it sets `status=failed`, appends `error:<terminal_error>` (notes capped at 50), clears the lease (`reserve_expires_at=None`), sets the cursor from the first missing symbol, and **skips** terminal-status resolution (no `running`/`deferred`/`completed` is ever committed). `run_batch` computes the systemic error *before* completing; there is no separate failure write on this path. A generation mismatch returns `None` → `leaseLost=true`, `jobFailed=false` (a stale worker cannot fail someone else's job).
 
 ### Sanitized `programming_error` tracebacks
 

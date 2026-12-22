@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
@@ -31,9 +31,6 @@ from app.services.tw_research.scan import (
     describe_worker_activity,
 )
 from app.services.tw_research.universe import UniverseSelector
-
-# Keep verified snapshots and recent scans for ~30 days by default.
-DEFAULT_RETENTION_DAYS = 30
 
 
 def scan_row_payload(state: ScanState, *, user_id: str | None = None) -> dict[str, Any]:
@@ -574,21 +571,6 @@ def finalize_verified_snapshot(
         if hasattr(stored["finalized_at"], "isoformat")
         else str(stored["finalized_at"]),
     }
-
-
-def retention_cleanup(
-    *,
-    repository: TwResearchRepository | None = None,
-    retention_days: int = DEFAULT_RETENTION_DAYS,
-) -> dict[str, int]:
-    """Drop aged snapshots first, then aged scans (snapshots survive via SET NULL)."""
-    repo = repository or tw_research_repository
-    if not repo.is_available():
-        return {"snapshotsDeleted": 0, "scansDeleted": 0}
-    cutoff = datetime.now(timezone.utc) - timedelta(days=retention_days)
-    snapshots = repo.delete_snapshots_older_than(cutoff)
-    scans = repo.delete_scans_older_than(cutoff)
-    return {"snapshotsDeleted": snapshots, "scansDeleted": scans}
 
 
 def mark_persist_failure(state: ScanState, reason: str) -> None:

@@ -9,17 +9,6 @@ class WatchlistRepository:
     def is_available(self) -> bool:
         return database_is_configured()
 
-    def count_for_user(self, user_id: str) -> int:
-        session_factory = require_session_factory()
-        with session_factory() as session:
-            return int(
-                session.execute(
-                    select(func.count())
-                    .select_from(WatchlistItem)
-                    .where(WatchlistItem.user_id == user_id),
-                ).scalar_one()
-            )
-
     def list_ids(self, user_id: str) -> list[str]:
         session_factory = require_session_factory()
         with session_factory() as session:

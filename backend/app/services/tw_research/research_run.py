@@ -916,42 +916,6 @@ class ResearchRunStore:
             run.updated_at = datetime.now(UTC).isoformat()
             return self._persist_locked(run)
 
-    def start_phase1(
-        self,
-        user_id: str,
-        *,
-        trading_day: str | None = None,
-        first_pass_job_id: str | None = None,
-        notes: list[str] | None = None,
-    ) -> ResearchRun:
-        """Backward-compatible helper used by older tests — prefer begin+attach."""
-        run = self.begin_phase1(user_id, trading_day=trading_day, notes=notes)
-        if first_pass_job_id and (
-            not run.first_pass_job_id or run.first_pass_job_id == first_pass_job_id
-        ):
-            if run.phase == "phase1_first_pass" and run.status in {"queued", "running"}:
-                return self.attach_first_pass_job(
-                    user_id,
-                    first_pass_job_id=first_pass_job_id,
-                    notes=None,
-                )
-        return run
-
-    def mark_phase1_gated(
-        self,
-        user_id: str,
-        *,
-        first_pass_job_id: str | None = None,
-        first_pass_snapshot_id: str | None = None,
-        job_status: str | None = None,
-    ) -> ResearchRun:
-        """Compatibility shim — reconcile ignores client-asserted status."""
-        del first_pass_job_id, first_pass_snapshot_id, job_status
-        run = self.reconcile(user_id)
-        if run is None:
-            raise KeyError("research_run_not_found")
-        return run
-
     def validate_candidate_attach(
         self,
         user_id: str,
@@ -1007,49 +971,6 @@ class ResearchRunStore:
             )
             run.updated_at = datetime.now(UTC).isoformat()
             return self._persist_locked(run)
-
-    def start_phase2(
-        self,
-        user_id: str,
-        *,
-        technical_scan_id: str,
-        notes: list[str] | None = None,
-    ) -> ResearchRun:
-        with self._lock:
-            run = self._require_locked(user_id)
-            self._reconcile_locked(run)
-            if run.gates.get("candidateSelection") != "approved":
-                raise ResearchRunGateError("candidate_selection_gate_not_approved")
-            # Idempotent: already in phase2 with same (or any) technical scan.
-            if run.phase == "phase2_technical" and run.technical_scan_id:
-                return run
-            if run.phase == "awaiting_analyst_report_decision" and run.technical_scan_id:
-                return run
-            run.phase = "phase2_technical"
-            run.status = "running"
-            run.technical_scan_id = technical_scan_id
-            run.dimensions["monthlyTechnical"] = "in_progress"
-            run.dimensions["dailyTechnical"] = "pending_monthly_gate"
-            for note in list(notes or []) + [
-                "Phase-2 monthly-first technical started from approved candidates only.",
-                "Stops for analyst report decision; no Notion write.",
-            ]:
-                run.append_note(note)
-            run.updated_at = datetime.now(UTC).isoformat()
-            return self._persist_locked(run)
-
-    def mark_phase2_gated(
-        self,
-        user_id: str,
-        *,
-        scan_status: str | None = None,
-    ) -> ResearchRun:
-        """Compatibility shim — reconcile ignores client-asserted status."""
-        del scan_status
-        run = self.reconcile(user_id)
-        if run is None:
-            raise KeyError("research_run_not_found")
-        return run
 
     def claim_first_pass_job_slot(
         self,

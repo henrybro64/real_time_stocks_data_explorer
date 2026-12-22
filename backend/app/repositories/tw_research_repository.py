@@ -875,17 +875,6 @@ class TwResearchRepository(SessionBoundRepository):
             ).scalars()
             return [_symbol_to_dict(row) for row in rows]
 
-    def count_symbol_results(self, scan_id: str) -> int:
-        """Symbol row count only — no payload JSON (#327 progress polling)."""
-        session_factory = self._session_factory()
-        with session_factory() as session:
-            total = session.execute(
-                select(func.count())
-                .select_from(TwResearchSymbolResult)
-                .where(TwResearchSymbolResult.scan_id == scan_id)
-            ).scalar_one()
-            return int(total or 0)
-
     def list_symbol_evaluation_fields(self, scan_id: str) -> list[dict[str, Any]]:
         """Lean readiness/rejection/pass fields for progress counters (#329).
 
@@ -957,16 +946,6 @@ class TwResearchRepository(SessionBoundRepository):
                 session.delete(row)
             session.commit()
             return deleted
-
-    def count_active_scan_batch_leases(self, *, exclude_scan_id: str | None = None) -> int:
-        """Count scans whose batch reservation lease is still live (#329)."""
-        session_factory = self._session_factory()
-        with session_factory() as session:
-            return _count_active_batch_leases(
-                session,
-                now=datetime.now(timezone.utc),
-                exclude_scan_id=exclude_scan_id,
-            )
 
     def resume_budget_window(
         self,
@@ -4970,42 +4949,6 @@ class TwResearchRepository(SessionBoundRepository):
             )
             session.commit()
             return int(result.rowcount or 0) == 1
-
-    def fail_first_pass_job(
-        self,
-        job_id: str,
-        *,
-        user_id: str,
-        error: str,
-        lease_generation: int | None = None,
-    ) -> dict[str, Any] | None:
-        """Mark a job failed (e.g. systemic programming_error circuit breaker)."""
-        session_factory = self._session_factory()
-        with session_factory() as session:
-            now = datetime.now(timezone.utc)
-            row = session.execute(
-                select(TwResearchFirstPassJob)
-                .where(
-                    TwResearchFirstPassJob.job_id == job_id,
-                    TwResearchFirstPassJob.user_id == user_id,
-                )
-                .with_for_update()
-            ).scalar_one_or_none()
-            if row is None:
-                return None
-            if (
-                lease_generation is not None
-                and int(row.lease_generation or 0) != int(lease_generation)
-            ):
-                return None
-            row.status = "failed"
-            row.reserve_expires_at = None
-            notes = list(row.notes_json or [])
-            notes.append(f"error:{error}")
-            row.notes_json = notes[-50:]
-            row.updated_at = now
-            session.commit()
-            return _first_pass_job_to_dict(row)
 
     def list_first_pass_symbols(
         self,

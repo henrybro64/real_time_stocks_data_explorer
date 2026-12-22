@@ -8,9 +8,8 @@ compare and patch session points without inventing market data.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
-from app.services.taiwan_market_data import net_shares_to_lots
 from app.services.tw_research.enrichment import _institutional_point
 
 INSTITUTIONAL_FIELD = "institutional_5d"
@@ -59,10 +58,6 @@ def institutional_point_from_shares(
 ) -> dict[str, Any]:
     """Convert a share-level day into First-Pass session lots."""
     return _institutional_point(row, symbol)
-
-
-def lots_for_shares(shares: object, *, symbol: str) -> float | None:
-    return net_shares_to_lots(shares, symbol=symbol)
 
 
 def _session_list(field_value: object) -> list[dict[str, Any]]:
@@ -155,48 +150,6 @@ def apply_institutional_session_patch(
     if not found:
         raise KeyError(f"institutional_session_not_found:{target}")
     return patched
-
-
-def guard_unexpected_old_lots(
-    *,
-    point: Mapping[str, Any] | None,
-    expected_old: Mapping[str, float | None],
-) -> list[str]:
-    """Return mismatch reasons when First-Pass lots are not the expected before-state."""
-    problems: list[str] = []
-    if point is None:
-        return ["first_pass_session_missing"]
-    for key, expected in expected_old.items():
-        actual = point.get(key)
-        if expected is None:
-            if actual is not None:
-                problems.append(f"{key}:expected_null_got_{actual}")
-            continue
-        if actual is None:
-            problems.append(f"{key}:expected_{expected}_got_null")
-            continue
-        try:
-            if float(actual) != float(expected):
-                problems.append(f"{key}:expected_{expected}_got_{actual}")
-        except (TypeError, ValueError):
-            problems.append(f"{key}:non_numeric_actual_{actual!r}")
-    return problems
-
-
-def diffs_as_dicts(diffs: Iterable[InstitutionalSessionDiff]) -> list[dict[str, Any]]:
-    return [
-        {
-            "stockId": item.stock_id,
-            "symbol": item.symbol,
-            "date": item.date,
-            "field": item.field,
-            "firstPassLots": item.first_pass_lots,
-            "storeShares": item.store_shares,
-            "expectedLots": item.expected_lots,
-            "differs": item.differs,
-        }
-        for item in diffs
-    ]
 
 
 def normalize_taiwan_board(value: object) -> str | None:

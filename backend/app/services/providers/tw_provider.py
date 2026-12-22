@@ -28,7 +28,6 @@ from app.models.stock import StockRecord
 from app.services.market_clock import (
     is_market_open,
     is_trading_day,
-    market_session_close,
     market_session_window,
     quote_session_is_live,
 )
@@ -1669,77 +1668,3 @@ def _candles_from_yahoo_chart(payload: object, stock: StockRecord) -> list[Candl
         )
     candles.sort(key=lambda item: item.time)
     return candles
-
-
-def _quote_has_session_ohlc(quote: QuoteRecord | None) -> bool:
-    if quote is None:
-        return False
-    return None not in (quote.open, quote.high, quote.low, quote.volume)
-
-
-def _session_daily_candle(
-    stock: StockRecord,
-    quote: QuoteRecord | None,
-    now: datetime,
-) -> CandleRecord | None:
-    if quote is None:
-        return None
-    open_price = quote.open
-    high_price = quote.high
-    low_price = quote.low
-    volume = quote.volume
-    if open_price is None or high_price is None or low_price is None or volume is None:
-        return None
-    tz = ZoneInfo(stock.timezone)
-    try:
-        quote_time = datetime.fromisoformat(quote.timestamp)
-    except ValueError:
-        return None
-    if quote_time.tzinfo is None:
-        quote_time = quote_time.replace(tzinfo=tz)
-    if quote_time.astimezone(tz).date() != now.astimezone(tz).date():
-        return None
-    session_day = now.astimezone(tz).date()
-    session_close = datetime.combine(
-        session_day,
-        market_session_close(stock.market, session_day),
-        tzinfo=tz,
-    )
-    return CandleRecord(
-        time=session_close.isoformat(),
-        open=round(float(open_price), 2),
-        high=round(float(high_price), 2),
-        low=round(float(low_price), 2),
-        close=round(float(quote.last_price), 2),
-        volume=int(volume),
-    )
-
-
-def _candle_local_date(candle: CandleRecord, timezone_name: str) -> date:
-    tz = ZoneInfo(timezone_name)
-    candle_time = datetime.fromisoformat(candle.time)
-    if candle_time.tzinfo is None:
-        candle_time = candle_time.replace(tzinfo=tz)
-    return candle_time.astimezone(tz).date()
-
-
-def _upsert_candle_by_local_date(
-    candles: list[CandleRecord],
-    session: CandleRecord,
-    *,
-    replace_existing: bool,
-) -> list[CandleRecord]:
-    session_date = _candle_local_date(session, "Asia/Taipei")
-    kept: list[CandleRecord] = []
-    found = False
-    for candle in candles:
-        if _candle_local_date(candle, "Asia/Taipei") == session_date:
-            found = True
-            if not replace_existing:
-                kept.append(candle)
-            continue
-        kept.append(candle)
-    if replace_existing or not found:
-        kept.append(session)
-    kept.sort(key=lambda item: item.time)
-    return kept

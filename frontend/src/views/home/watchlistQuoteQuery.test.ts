@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import type { MarketStatus, QuoteResponse } from "@shared/api";
 
 import {
-  BACKEND_QUOTE_REFRESHER_OPEN_POLL_MS,
   isAnyTrackedMarketOpen,
   isQuoteWarmingTimedOut,
   marketCodesFromStockIds,
@@ -198,7 +197,8 @@ describe("resolveWatchlistQuoteQueryTiming", () => {
     expect(timing.staleTime).toBe(WATCHLIST_QUOTE_STALE_TIME_OPEN_MS);
     expect(timing.staleTime).toBeGreaterThan(0);
     expect(timing.refetchInterval).toBe(WATCHLIST_QUOTE_REFETCH_INTERVAL_OPEN_MS);
-    expect(timing.refetchInterval).toBe(BACKEND_QUOTE_REFRESHER_OPEN_POLL_MS);
+    // Aligned with backend QUOTE_REFRESHER_OPEN_POLL_SECONDS (default 45).
+    expect(timing.refetchInterval).toBe(45_000);
     // Former 2s / 5s watchlist polls must stay retired.
     expect(timing.refetchInterval).toBeGreaterThan(2_000);
     expect(timing.refetchInterval).toBeGreaterThanOrEqual(5_000);

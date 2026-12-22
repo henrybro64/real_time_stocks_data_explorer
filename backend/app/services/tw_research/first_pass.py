@@ -59,7 +59,6 @@ from app.services.tw_research.price_basis import (
     RelativePriceBasisEvidence,
     evaluate_relative_price_basis,
 )
-from app.services.tw_research.universe import resolve_universe, UniverseSelector
 
 StockLoader = Callable[[str], StockRecord | None]
 HistoryCandlesLoader = Callable[[StockRecord], list[CandleRecord]]
@@ -838,27 +837,6 @@ def collect_first_pass_batch(  # NOSONAR(S3776, S107) loader fan-in API; body ex
         released_unstarted=released_unstarted,
         duration_ms=duration_ms,
         lease_lost=lease_lost,
-    )
-
-
-def collect_first_pass_for_universe(
-    selector: UniverseSelector,
-    *,
-    stock_ids_override: Sequence[str] | None = None,
-    **kwargs: Any,
-) -> FirstPassBatchResult:
-    """Resolve universe (dedupe) then collect first-pass evidence."""
-    if stock_ids_override is not None:
-        resolved_ids = _dedupe_stock_ids(stock_ids_override)
-        version = f"explicit:{len(resolved_ids)}"
-    else:
-        resolved = resolve_universe(selector)
-        resolved_ids = list(resolved.stock_ids)
-        version = resolved.universe_version
-    return collect_first_pass_batch(
-        resolved_ids,
-        universe_version=version,
-        **kwargs,
     )
 
 

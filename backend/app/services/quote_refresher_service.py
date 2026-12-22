@@ -140,7 +140,6 @@ class QuoteRefresherService:
         self._heartbeat_thread: threading.Thread | None = None
         self._immediate: set[str] = set()
         self._immediate_lock = threading.Lock()
-        self._immediate_dropped = 0
         self._circuits: dict[str, ProviderCircuitState] = {
             market: ProviderCircuitState() for market in _MARKETS
         }
@@ -271,7 +270,6 @@ class QuoteRefresherService:
             if already_queued:
                 return
             if len(self._immediate) >= queue_max:
-                self._immediate_dropped += 1
                 logger.warning(
                     "Immediate quote refresh queue full; dropping request",
                     extra={
@@ -303,7 +301,6 @@ class QuoteRefresherService:
 
         result = run_redis("quote immediate enqueue", _enqueue, kind="write")
         if result == "full":
-            self._immediate_dropped += 1
             logger.warning(
                 "Immediate quote refresh Redis queue full; dropping request",
                 extra={
@@ -918,14 +915,6 @@ class QuoteRefresherService:
             with self._in_flight_lock:
                 self._in_flight = max(0, self._in_flight - 1)
             release_refresh_lock(stock_id, token)
-
-    def _renew_lock_until(
-        self,
-        stock_id: str,
-        token: str,
-        stop_event: threading.Event,
-    ) -> None:
-        self._renew_locks_until({stock_id: token}, stop_event)
 
     def _renew_locks_until(
         self,

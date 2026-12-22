@@ -56,16 +56,6 @@ def is_placeholder_capture_token(token: str) -> bool:
     return cleaned in _PLACEHOLDER_CAPTURE_TOKENS or looks_like_placeholder(cleaned)
 
 
-def is_placeholder_session_secret(secret: str) -> bool:
-    cleaned = secret.strip()
-    return (
-        not cleaned
-        or len(cleaned) < 16
-        or cleaned in _PLACEHOLDER_SESSION_SECRETS
-        or looks_like_placeholder(cleaned)
-    )
-
-
 def is_placeholder_bootstrap_password(password: str) -> bool:
     return password.strip().casefold() in _PLACEHOLDER_BOOTSTRAP_PASSWORDS
 

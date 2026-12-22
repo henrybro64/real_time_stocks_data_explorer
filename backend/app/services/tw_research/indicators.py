@@ -63,16 +63,6 @@ class MacdKdSnapshot:
     calculated_at: str | None = None
 
 
-@dataclass(frozen=True)
-class IndicatorSeriesPoint:
-    as_of: str
-    dif: float
-    signal: float
-    osc: float
-    k: float
-    d: float
-
-
 def ema_series(values: list[float], period: int) -> list[float | None]:
     """EMA with SMA seed at index ``period - 1``; earlier values are None."""
     if period <= 0:

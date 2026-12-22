@@ -1,6 +1,6 @@
 import type { TimeRange } from "@shared/quote";
 
-export const HISTORY_RANGES: TimeRange[] = ["1D", "1W", "1M", "3M", "6M", "1Y"];
+const HISTORY_RANGES: TimeRange[] = ["1D", "1W", "1M", "3M", "6M", "1Y"];
 
 export function stepHistoryRange(current: TimeRange, direction: "in" | "out"): TimeRange {
   const index = HISTORY_RANGES.indexOf(current);

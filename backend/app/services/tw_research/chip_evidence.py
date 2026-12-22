@@ -213,11 +213,6 @@ def reference_day_from_snapshot(
     return _created_at_to_taipei_date(created_at)
 
 
-def capture_at_from_snapshot(*, created_at: Any = None) -> datetime | None:
-    """Parse snapshot ``created_at`` as timezone-aware Asia/Taipei datetime."""
-    return _parse_created_at(created_at)
-
-
 def resolve_chip_capture_at(
     *,
     created_at: Any = None,

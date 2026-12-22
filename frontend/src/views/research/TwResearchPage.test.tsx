@@ -12,7 +12,6 @@ import { ApiError } from "../../services/api/client";
 import {
   createTwResearchFirstPassJob,
   createTwResearchTechnicalScanFromCandidateSet,
-  fetchThemeOptions,
   fetchTwResearchBrowserText,
   fetchTwResearchExportManifest,
   fetchTwResearchCandidateSet,
@@ -54,7 +53,6 @@ vi.mock("../../services/api/twResearch", async () => {
   );
   return {
     ...actual,
-    fetchThemeOptions: vi.fn(),
     fetchTwResearchLatestManifest: vi.fn(),
     fetchTwResearchSnapshotChunk: vi.fn(),
     createTwResearchFirstPassJob: vi.fn(async () => ({
@@ -62,10 +60,6 @@ vi.mock("../../services/api/twResearch", async () => {
       status: "pending",
     })),
     adoptTwResearchFirstPassJob: vi.fn(),
-    resolveTwResearchUniverse: vi.fn(),
-    createTwResearchScan: vi.fn(),
-    runTwResearchBatch: vi.fn(),
-    runTwResearchEnrichmentBatch: vi.fn(),
     fetchTwResearchScan: vi.fn(),
     fetchTwResearchScanProgress: vi.fn(),
     fetchTwResearchScans: vi.fn(async () => ({ scans: [] })),
@@ -147,7 +141,6 @@ function renderPage(props: { initialScanId?: string | null } = {}) {
 
 describe("TwResearchPage latest verified handoff (#322)", () => {
   beforeEach(() => {
-    vi.mocked(fetchThemeOptions).mockResolvedValue([]);
     vi.mocked(fetchTwResearchLatestManifest).mockResolvedValue({
       snapshotId: "example-snapshot",
       contentDigest: "a".repeat(64),
@@ -227,7 +220,6 @@ function http500(requestId?: string) {
 
 describe("TwResearchPage operation failures (#328)", () => {
   beforeEach(() => {
-    vi.mocked(fetchThemeOptions).mockResolvedValue([]);
     vi.mocked(fetchTwResearchExportManifest).mockReset();
     vi.mocked(fetchTwResearchExportManifest).mockResolvedValue({ snapshotId: "manifest" });
     vi.mocked(fetchTwResearchScan).mockReset();
@@ -316,7 +308,6 @@ function progress(overrides: Partial<TwResearchScanProgress> = {}): TwResearchSc
 
 describe("TwResearchPage persisted scans (#327)", () => {
   beforeEach(() => {
-    vi.mocked(fetchThemeOptions).mockResolvedValue([]);
     vi.mocked(fetchTwResearchExportManifest).mockReset();
     vi.mocked(fetchTwResearchExportManifest).mockResolvedValue({});
     vi.mocked(fetchTwResearchScan).mockReset();
@@ -731,7 +722,6 @@ describe("TwResearchPage persisted scans (#327)", () => {
 
 describe("TwResearchPage reliability UX (#335–#337)", () => {
   beforeEach(() => {
-    vi.mocked(fetchThemeOptions).mockResolvedValue([]);
     vi.mocked(fetchTwResearchLatestManifest).mockRejectedValue(
       new ApiError("none", { status: 404, detail: "none", kind: "not_found" }),
     );
@@ -1368,7 +1358,6 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
 
 describe("TwResearchPage watchlist union (#338)", () => {
   beforeEach(() => {
-    vi.mocked(fetchThemeOptions).mockResolvedValue([]);
     vi.mocked(fetchTwResearchExportManifest).mockResolvedValue({ snapshotId: "manifest" });
     vi.mocked(fetchTwResearchScanProgress).mockResolvedValue(progress());
     vi.mocked(fetchTwResearchScans).mockResolvedValue({ scans: [] });
@@ -1855,7 +1844,6 @@ describe("TwResearchPage watchlist union (#338)", () => {
 });
 describe("TwResearchPage one primary CTA per stage (#361)", () => {
   beforeEach(() => {
-    vi.mocked(fetchThemeOptions).mockResolvedValue([]);
     vi.mocked(listTwResearchFirstPassJobs).mockResolvedValue([]);
     vi.mocked(fetchTwResearchLatestCandidateSet).mockRejectedValue(
       new ApiError("missing", {
@@ -2060,7 +2048,6 @@ describe("TwResearchPage one primary CTA per stage (#361)", () => {
 });
 describe("TwResearchPage stage-4 flow (#361)", () => {
   beforeEach(() => {
-    vi.mocked(fetchThemeOptions).mockResolvedValue([]);
     vi.mocked(listTwResearchFirstPassJobs).mockResolvedValue([
       {
         jobId: "fpj_stage4",

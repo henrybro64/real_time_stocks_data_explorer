@@ -119,33 +119,6 @@ def get_latest_observation_for_stock(
     return session.execute(stmt).scalars().first()
 
 
-def get_board_freshness(
-    session: Session,
-    *,
-    board: str,
-) -> dict[str, Any]:
-    last_accepted = get_last_accepted_raw_fetch(session, board=board)
-    last_any_stmt = (
-        select(TwFundamentalRawFetch)
-        .where(
-            TwFundamentalRawFetch.board == board,
-            TwFundamentalRawFetch.dataset == DATASET_MONTHLY_REVENUE,
-        )
-        .order_by(TwFundamentalRawFetch.fetched_at.desc(), TwFundamentalRawFetch.id.desc())
-        .limit(1)
-    )
-    last_any = session.execute(last_any_stmt).scalars().first()
-    return {
-        "board": board,
-        "lastAcceptedAt": last_accepted.fetched_at.isoformat() if last_accepted else None,
-        "lastAcceptedPeriod": last_accepted.reporting_period_yyyymm if last_accepted else None,
-        "lastAcceptedRowCount": last_accepted.row_count if last_accepted else None,
-        "lastAttemptAt": last_any.fetched_at.isoformat() if last_any else None,
-        "lastAttemptStatus": last_any.validation_status if last_any else None,
-        "lastAttemptError": last_any.error_message if last_any else None,
-    }
-
-
 def create_raw_fetch(
     session: Session,
     *,

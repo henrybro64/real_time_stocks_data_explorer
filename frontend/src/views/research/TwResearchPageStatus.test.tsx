@@ -11,7 +11,6 @@ import { LanguageProvider } from "../../app/i18n";
 import { ApiError } from "../../services/api/client";
 import {
   advanceTwResearchRunGate,
-  fetchThemeOptions,
   fetchTwResearchFirstPassJob,
   fetchTwResearchFirstPassProgress,
   fetchTwResearchFirstPassSymbols,
@@ -36,7 +35,6 @@ vi.mock("../../services/api/twResearch", async () => {
   );
   return {
     ...actual,
-    fetchThemeOptions: vi.fn(),
     fetchTwResearchScans: vi.fn(async () => ({ scans: [] })),
     fetchTwResearchScan: vi.fn(),
     fetchTwResearchScanProgress: vi.fn(),
@@ -239,7 +237,6 @@ async function waitForBucket(bucket: string) {
 }
 
 beforeEach(() => {
-  vi.mocked(fetchThemeOptions).mockResolvedValue([]);
   vi.mocked(fetchTwResearchScans).mockResolvedValue({ scans: [] });
   vi.mocked(fetchTwResearchRunCurrent).mockClear();
   vi.mocked(fetchTwResearchFirstPassProgress).mockClear();
@@ -1102,7 +1099,6 @@ describe("TwResearchPage adopt resume (#359)", () => {
 
 describe("TwResearchPage Start retry when queued without job (#365)", () => {
   beforeEach(() => {
-    vi.mocked(fetchThemeOptions).mockResolvedValue([]);
     vi.mocked(fetchTwResearchScans).mockResolvedValue({ scans: [] });
     vi.mocked(fetchTwResearchScan).mockRejectedValue(
       new ApiError("missing", { status: 404, detail: "x", kind: "not_found" }),

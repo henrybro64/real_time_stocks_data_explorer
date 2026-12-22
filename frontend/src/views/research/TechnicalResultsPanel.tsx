@@ -36,7 +36,7 @@ export function formatIndicatorValue(value: number | null | undefined): string {
   return Number(value).toFixed(2);
 }
 
-export function insufficientHistoryReasonText(
+function insufficientHistoryReasonText(
   row: TwResearchTechnicalResultCandidate,
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string,
 ): string | null {
@@ -53,7 +53,7 @@ export function insufficientHistoryReasonText(
   });
 }
 
-export function dailyNotRunReasonText(
+function dailyNotRunReasonText(
   row: TwResearchTechnicalResultCandidate,
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string,
 ): string | null {
@@ -63,7 +63,7 @@ export function dailyNotRunReasonText(
   return t("research.tw.technicalResults.dailyNotRun");
 }
 
-export function isTechnicalResultsNotFound(error: unknown): boolean {
+function isTechnicalResultsNotFound(error: unknown): boolean {
   const apiError = error instanceof ApiError ? error : toApiError(error);
   return apiError.status === 404;
 }

@@ -872,14 +872,12 @@ def test_systemic_batch_completes_atomically_with_terminal_error(monkeypatch) ->
     _, repo = _install_job_repo(monkeypatch, "owner-atomic")
     from app.services.tw_research.first_pass_job import FirstPassJobService
 
-    def _boom(*_a, **_k):
-        raise AssertionError("fail_first_pass_job must not run on the systemic path")
-
-    monkeypatch.setattr(repo, "fail_first_pass_job", _boom)
     seen: dict = {}
+    complete_calls: list[str] = []
     real_complete = repo.complete_first_pass_batch
 
     def spy_complete(job_id, **kwargs):
+        complete_calls.append(job_id)
         seen.update(kwargs)
         return real_complete(job_id, **kwargs)
 
@@ -898,6 +896,8 @@ def test_systemic_batch_completes_atomically_with_terminal_error(monkeypatch) ->
         collectors=_typeerror_collectors(),
     )
     systemic = "systemic_programming_error:tdcc_holders_ge_400_lots:TypeError"
+    # The systemic failure is the single locked completion, not a separate write.
+    assert complete_calls == [job["job_id"]]
     assert seen["terminal_error"] == systemic
     assert result["jobFailed"] is True
     assert result["leaseLost"] is False
@@ -958,11 +958,6 @@ def test_systemic_generation_mismatch_reports_lease_lost_not_job_failed(
     from app.db.models import TwResearchFirstPassJob
     from app.services.tw_research.first_pass_job import FirstPassJobService
 
-    monkeypatch.setattr(
-        repo,
-        "fail_first_pass_job",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("not expected")),
-    )
     real_complete = repo.complete_first_pass_batch
 
     def raced_complete(job_id, **kwargs):

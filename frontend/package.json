@@ -15,7 +15,8 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "test:e2e:allure": "ALLURE_RESULTS_DIR=../allure-results/frontend-e2e playwright test",
-    "test:e2e:headed": "playwright test --headed"
+    "test:e2e:headed": "playwright test --headed",
+    "i18n:unused": "node scripts/find-unused-i18n-keys.mjs"
   },
   "dependencies": {
     "@carbon/icons-react": "^11.76.0",
