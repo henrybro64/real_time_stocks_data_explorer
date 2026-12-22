@@ -7,7 +7,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.api.deps import get_effective_user_id
 from app.core.config import settings
 from app.models.quote import CandleRecord
-from app.models.stock import StockRecord
 from app.schemas.analysis import (
     ComputedStockAnalysisResponse,
     StockAnalysisCitationResponse,
@@ -21,7 +20,7 @@ from app.schemas.quote import (
     MovingAverageSeriesResponse,
     SmaPointResponse,
 )
-from app.schemas.stock import StockResponse
+from app.schemas.stock import stock_to_response
 from app.schemas.tw_insights import TWStockInsightsResponse
 from app.schemas.us_insights import USStockInsightsResponse
 from app.services.history_chart_service import get_history_chart
@@ -127,7 +126,7 @@ def get_history(
         ChartLayoutResponse(**payload.chart_layout) if payload.chart_layout else None
     )
     return HistoryEnvelope(
-        stock=_stock_schema(payload.stock),
+        stock=stock_to_response(payload.stock),
         range=range_name,
         candles=[_candle_schema(candle) for candle in payload.candles],
         chartLayout=chart_layout,
@@ -298,20 +297,6 @@ def get_us_insights(stock_id: str) -> USStockInsightsResponse:
             detail="U.S. insights are only available for US stocks",
         )
     return USStockInsightsResponse(**get_us_stock_insights(stock))
-
-
-def _stock_schema(stock: StockRecord) -> StockResponse:
-    return StockResponse(
-        id=stock.id,
-        market=stock.market,
-        symbol=stock.symbol,
-        name=stock.name,
-        exchange=stock.exchange,
-        currency=stock.currency,
-        timezone=stock.timezone,
-        nameEn=stock.name_en,
-        nameZhTw=stock.name_zh_tw,
-    )
 
 
 def _candle_schema(candle: CandleRecord) -> CandleResponse:

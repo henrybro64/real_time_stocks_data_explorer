@@ -98,6 +98,7 @@ from app.services.tw_research.universe import (
     UniverseSelector,
     resolve_universe,
 )
+from app.services.tw_research.first_pass import _theme_keys_for
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 logger = logging.getLogger(__name__)
@@ -2551,18 +2552,6 @@ def _invoke_enricher(
             "error": f"symbol_error:{type(exc).__name__}",
             "fields": {},
         }
-
-
-def _theme_keys_for(stock_id: str) -> tuple[str, ...]:
-    try:
-        from app.services.stock_theme_service import DEFAULT_THEME_ASSIGNMENTS
-
-        for assignment in DEFAULT_THEME_ASSIGNMENTS:
-            if assignment.stock_id == stock_id:
-                return tuple(assignment.theme_keys)
-    except Exception:  # noqa: BLE001 — themes are optional metadata
-        return ()
-    return ()
 
 
 def _calculation_now(trading_day: str, *, override: datetime | None) -> datetime:

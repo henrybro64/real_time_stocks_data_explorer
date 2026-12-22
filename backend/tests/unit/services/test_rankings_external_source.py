@@ -304,8 +304,8 @@ def test_parse_us_screener_skips_rows_missing_price() -> None:
 @pytest.fixture(autouse=True)
 def _no_redis(monkeypatch):
     """All cache tests run with Redis disabled (in-memory only)."""
-    monkeypatch.setattr(module, "_redis_get", lambda key: None)
-    monkeypatch.setattr(module, "_redis_setex", lambda key, ttl, value: None)
+    monkeypatch.setattr(module, "redis_get", lambda label, key: None)
+    monkeypatch.setattr(module, "redis_setex", lambda label, key, ttl, value: None)
 
 
 def test_fetch_returns_none_when_market_unsupported() -> None:

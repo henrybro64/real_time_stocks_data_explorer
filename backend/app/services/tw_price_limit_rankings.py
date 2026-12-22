@@ -37,8 +37,11 @@ from app.services.tw_price_limits import (
     parse_price,
     parse_signed_decimal,
 )
+from app.services.quote_redis_cache import redis_get, redis_setex
 
 logger = logging.getLogger(__name__)
+
+_REDIS_LABEL = "tw price limit"
 
 TwLimitBoard = Literal["all", "TWSE", "TPEx"]
 
@@ -455,7 +458,7 @@ class TwPriceLimitRankingsSource:
             entry = self._memory.get(key)
             if entry is not None and now_epoch - entry.fetched_at < entry.ttl_seconds:
                 return entry.payload
-        raw = _redis_get(key)
+        raw = redis_get(_REDIS_LABEL, key)
         if raw is None:
             return None
         try:
@@ -483,7 +486,7 @@ class TwPriceLimitRankingsSource:
         with self._lock:
             self._memory[key] = _MemoryEntry(fetched_at, ttl_seconds, body)
         envelope = {"fetched_at": fetched_at, "ttl_seconds": ttl_seconds, "body": body}
-        _redis_setex(key, ttl_seconds, json.dumps(envelope, ensure_ascii=False))
+        redis_setex(_REDIS_LABEL, key, ttl_seconds, json.dumps(envelope, ensure_ascii=False))
 
 
 def _filter_classified(
@@ -758,22 +761,6 @@ def _fetch_mis_payload(ex_chs: list[str]) -> list[dict[str, Any]]:
     if not isinstance(rows, list):
         raise ValueError("MIS price-limit response is missing msgArray")
     return [row for row in rows if isinstance(row, dict)]
-
-
-def _redis_get(key: str) -> str | None:
-    from app.services.quote_redis_cache import run_redis  # pylint: disable=import-outside-toplevel
-
-    return run_redis(f"tw price limit get {key}", lambda client: client.get(key), kind="read")
-
-
-def _redis_setex(key: str, ttl_seconds: int, value: str) -> None:
-    from app.services.quote_redis_cache import run_redis  # pylint: disable=import-outside-toplevel
-
-    run_redis(
-        f"tw price limit setex {key}",
-        lambda client: client.setex(key, ttl_seconds, value),
-        kind="write",
-    )
 
 
 def api_price(value: Decimal | None) -> float | None:

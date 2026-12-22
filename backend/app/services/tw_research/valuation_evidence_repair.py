@@ -18,9 +18,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from app.repositories.tw_research_first_pass_dependents import (
-    normalize_downstream_dependents,
-)
 from app.services.key_stats_service import _parse_tpex_pe_payload
 from app.services.tw_research.first_pass_durable import first_pass_snapshot_id
 from app.services.tw_research.institutional_evidence import normalize_taiwan_board
@@ -28,6 +25,13 @@ from app.services.tw_research.institutional_evidence_repair import (
     InstitutionalRepairError,
     assert_job_safe_for_repair,
     build_finalize_shaped_snapshot_payload,
+)
+from app.services.tw_research.repair_common import (
+    downstream_equal,
+    records_digest,
+    stable_json,
+    stock_id_of_record,
+    symbol_from_stock_id,
 )
 
 PB_FIELD = "official_pb"
@@ -225,34 +229,9 @@ class ValuationRepairPlanDocument:
         )
 
 
-def _stable_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
-
-
-def _records_digest(records: Sequence[Mapping[str, Any]]) -> str:
-    return hashlib.sha256(_stable_json(list(records)).encode("utf-8")).hexdigest()
-
-
 def plan_document_sha256(plan_payload: Mapping[str, Any]) -> str:
     payload = {key: value for key, value in dict(plan_payload).items() if key != "planSha256"}
-    return hashlib.sha256(_stable_json(payload).encode("utf-8")).hexdigest()
-
-
-def _downstream_equal(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
-    return _stable_json(normalize_downstream_dependents(left)) == _stable_json(
-        normalize_downstream_dependents(right)
-    )
-
-
-def _stock_id_of_record(record: Mapping[str, Any]) -> str:
-    return str(record.get("stockId") or record.get("stock_id") or "").strip().upper()
-
-
-def _symbol_from_stock_id(stock_id: str) -> str:
-    text = str(stock_id or "").strip().upper()
-    if ":" in text:
-        return text.split(":", 1)[1]
-    return text
+    return hashlib.sha256(stable_json(payload).encode("utf-8")).hexdigest()
 
 
 def sha256_file(path: Path) -> str:
@@ -405,7 +384,7 @@ def _pb_yield_field_ok(field: Mapping[str, Any] | None, *, kind: str) -> bool:
 def _field_values_equal(left: Mapping[str, Any] | None, right: Mapping[str, Any] | None) -> bool:
     if left is None or right is None:
         return left is None and right is None
-    return _stable_json(left) == _stable_json(right)
+    return stable_json(left) == stable_json(right)
 
 
 def _find_exact_prior_repair(
@@ -430,9 +409,9 @@ def _find_exact_prior_repair(
         yield_side = fields.get(YIELD_FIELD)
         if not isinstance(pb_side, Mapping) or not isinstance(yield_side, Mapping):
             continue
-        if _stable_json(pb_side.get("after")) != _stable_json(after_pb):
+        if stable_json(pb_side.get("after")) != stable_json(after_pb):
             continue
-        if _stable_json(yield_side.get("after")) != _stable_json(after_yield):
+        if stable_json(yield_side.get("after")) != stable_json(after_yield):
             continue
         return entry
     return None
@@ -556,7 +535,7 @@ def detect_valuation_symbol_snapshot_drift(
     completeness, and valuationEvidenceRepairs.
     """
     drift: list[dict[str, Any]] = []
-    snap_by_id = {_stock_id_of_record(record): dict(record) for record in snapshot_records}
+    snap_by_id = {stock_id_of_record(record): dict(record) for record in snapshot_records}
     symbol_ids = set(symbol_payloads_by_id)
     snap_ids = set(snap_by_id)
     for missing in sorted(snap_ids - symbol_ids):
@@ -576,7 +555,7 @@ def detect_valuation_symbol_snapshot_drift(
                             fields[name] = "__ALLOWLISTED__"
                 side["completeness"] = "__ALLOWLISTED__"
                 side[AUDIT_KEY] = "__ALLOWLISTED__"
-        if _stable_json(snap_cmp) != _stable_json(sym_cmp):
+        if stable_json(snap_cmp) != stable_json(sym_cmp):
             drift.append({"stockId": stock_id, "reason": "unrelated_payload_drift"})
     return drift
 
@@ -616,7 +595,7 @@ def bind_valuation_target(
     evidence_by_sha: Mapping[str, Mapping[str, Any]],
 ) -> BoundValuationTarget:
     stock_id = str(target.stock_id).strip().upper()
-    symbol = _symbol_from_stock_id(stock_id)
+    symbol = symbol_from_stock_id(stock_id)
     base = BoundValuationTarget(
         stock_id=stock_id,
         symbol=symbol,
@@ -794,7 +773,7 @@ def build_repaired_valuation_snapshot_records(
     repair_id: str,
     repaired_at: str,
 ) -> list[dict[str, Any]]:
-    by_id = {_stock_id_of_record(record): copy.deepcopy(dict(record)) for record in snapshot_records}
+    by_id = {stock_id_of_record(record): copy.deepcopy(dict(record)) for record in snapshot_records}
     for bound in bound_targets:
         if bound.disposition != "needs_repair":
             continue
@@ -807,7 +786,7 @@ def build_repaired_valuation_snapshot_records(
             repair_id=repair_id,
             repaired_at=repaired_at,
         )
-    return [by_id[_stock_id_of_record(record)] for record in snapshot_records]
+    return [by_id[stock_id_of_record(record)] for record in snapshot_records]
 
 
 def build_valuation_symbol_updates(
@@ -878,7 +857,7 @@ def build_valuation_repair_plan(
     snapshot_records = [
         dict(item) for item in (snap_payload.get("records") or []) if isinstance(item, Mapping)
     ]
-    digest = str(snap.get("content_digest") or _records_digest(snapshot_records))
+    digest = str(snap.get("content_digest") or records_digest(snapshot_records))
     universe = {str(item).upper() for item in (job.get("stock_ids") or [])}
     deduped = dedupe_valuation_targets(targets)
 
@@ -920,7 +899,7 @@ def build_valuation_repair_plan(
         allowlisted_stock_ids=allowlisted,
     )
 
-    snap_by_id = {_stock_id_of_record(record): record for record in snapshot_records}
+    snap_by_id = {stock_id_of_record(record): record for record in snapshot_records}
     bound_targets: list[BoundValuationTarget] = []
     skipped: list[dict[str, Any]] = []
     for target in deduped:
@@ -1059,7 +1038,7 @@ def verify_valuation_plan_still_matches(
             detail=f"{len(live_drift)} drifted symbols",
         )
 
-    snap_by_id = {_stock_id_of_record(item): item for item in snap_records}
+    snap_by_id = {stock_id_of_record(item): item for item in snap_records}
     for bound in plan.targets:
         row = get_symbol_row(plan.job_id, bound.stock_id)
         if row is None:
@@ -1085,13 +1064,13 @@ def verify_valuation_plan_still_matches(
             raise ValuationRepairError("target_no_longer_valid", detail=rebound.skipped_reason)
         if rebound.disposition != bound.disposition:
             raise ValuationRepairError("disposition_mismatch", detail=bound.stock_id)
-        if _stable_json(rebound.after_pb) != _stable_json(bound.after_pb):
+        if stable_json(rebound.after_pb) != stable_json(bound.after_pb):
             raise ValuationRepairError("after_pb_mismatch", detail=bound.stock_id)
-        if _stable_json(rebound.after_yield) != _stable_json(bound.after_yield):
+        if stable_json(rebound.after_yield) != stable_json(bound.after_yield):
             raise ValuationRepairError("after_yield_mismatch", detail=bound.stock_id)
-        if _stable_json(rebound.before_pb) != _stable_json(bound.before_pb):
+        if stable_json(rebound.before_pb) != stable_json(bound.before_pb):
             raise ValuationRepairError("before_pb_mismatch", detail=bound.stock_id)
-        if _stable_json(rebound.before_yield) != _stable_json(bound.before_yield):
+        if stable_json(rebound.before_yield) != stable_json(bound.before_yield):
             raise ValuationRepairError("before_yield_mismatch", detail=bound.stock_id)
 
         # Drift allowlist masks PB/yield on allowlisted stocks, so exact-prior /
@@ -1195,7 +1174,7 @@ def execute_valuation_repair(
                 plan.active_snapshot_digest,
             )
             report["downstream"] = downstream
-            if not _downstream_equal(downstream, plan.downstream):
+            if not downstream_equal(downstream, plan.downstream):
                 raise ValuationRepairError(
                     "downstream_changed",
                     detail="fresh dependents differ from plan.downstream",
@@ -1242,9 +1221,9 @@ def execute_valuation_repair(
             if coverage_before != coverage_after:
                 raise ValuationRepairError(
                     "pe_coverage_changed",
-                    detail=_stable_json({"before": coverage_before, "after": coverage_after}),
+                    detail=stable_json({"before": coverage_before, "after": coverage_after}),
                 )
-            new_digest = _records_digest(patched_records)
+            new_digest = records_digest(patched_records)
             report["newContentDigest"] = new_digest
             if new_digest == plan.active_snapshot_digest:
                 report["idempotent"] = True
@@ -1261,10 +1240,10 @@ def execute_valuation_repair(
                 repaired_at=stamp,
             )
             # Symbol payloads must equal replacement snapshot records for patched ids.
-            patched_by_id = {_stock_id_of_record(item): item for item in patched_records}
+            patched_by_id = {stock_id_of_record(item): item for item in patched_records}
             for update in symbol_updates:
                 stock_id = str(update["stock_id"])
-                if _stable_json(update["payload"]) != _stable_json(patched_by_id[stock_id]):
+                if stable_json(update["payload"]) != stable_json(patched_by_id[stock_id]):
                     raise ValuationRepairError(
                         "symbol_snapshot_payload_mismatch",
                         detail=stock_id,

@@ -45,6 +45,7 @@ from app.services.stock_analysis_technical import (
     build_technical_analysis,
     completed_session_history,
 )
+from app.services.coerce import coerce_int, coerce_str
 
 try:
     import yfinance as yf
@@ -634,13 +635,13 @@ def _build_computed_data(
 
     return ComputedStockAnalysisData(
         ticker=ticker,
-        company_name=_coerce_str(info.get("longName"))
-        or _coerce_str(info.get("shortName"))
+        company_name=coerce_str(info.get("longName"))
+        or coerce_str(info.get("shortName"))
         or stock.name,
-        currency=_coerce_str(info.get("currency")) or stock.currency,
-        sector=_coerce_str(info.get("sector")),
-        industry=_coerce_str(info.get("industry")),
-        market_cap=_coerce_int(info.get("marketCap")),
+        currency=coerce_str(info.get("currency")) or stock.currency,
+        sector=coerce_str(info.get("sector")),
+        industry=coerce_str(info.get("industry")),
+        market_cap=coerce_int(info.get("marketCap")),
         trailing_pe=_coerce_float(info.get("trailingPE")),
         forward_pe=_coerce_float(info.get("forwardPE")),
         current_price=current_price,
@@ -755,22 +756,6 @@ def _coerce_float(value: object) -> float | None:
         return round(float(value), 2)
     except (TypeError, ValueError):
         return None
-
-
-def _coerce_int(value: object) -> int | None:
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _coerce_str(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    cleaned = value.strip()
-    return cleaned or None
 
 
 stock_analysis_service = StockAnalysisService()

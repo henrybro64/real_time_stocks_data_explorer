@@ -34,8 +34,11 @@ from app.models.stock import StockRecord
 from app.schemas.rankings import RankingType
 from app.services.http_client import HttpFetchError, fetch_text
 from app.services.market_clock import is_market_open
+from app.services.quote_redis_cache import redis_get, redis_setex
 
 logger = logging.getLogger(__name__)
+
+_REDIS_LABEL = "rankings external"
 
 
 _BROWSER_USER_AGENT = (
@@ -310,7 +313,7 @@ class RankingsExternalSource:
         entry = self._memory_cache.get(key)
         if entry is not None and now_epoch - entry.fetched_at < self._cache_ttl_seconds:
             return entry
-        raw = _redis_get(key)
+        raw = redis_get(_REDIS_LABEL, key)
         if raw is None:
             return None
         try:
@@ -350,7 +353,12 @@ class RankingsExternalSource:
             "requested_limit": requested_limit,
             "envelopes": _serialize_envelopes(envelopes),
         }
-        _redis_setex(key, self._cache_ttl_seconds, json.dumps(payload, ensure_ascii=False))
+        redis_setex(
+            _REDIS_LABEL,
+            key,
+            self._cache_ttl_seconds,
+            json.dumps(payload, ensure_ascii=False),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -642,26 +650,6 @@ def _coerce_float(value: Any) -> float | None:
 # ---------------------------------------------------------------------------
 # Redis cache plumbing (shared client with quote_redis_cache)
 # ---------------------------------------------------------------------------
-
-
-def _redis_get(key: str) -> str | None:
-    from app.services.quote_redis_cache import run_redis  # pylint: disable=import-outside-toplevel
-
-    return run_redis(
-        f"rankings external get {key}",
-        lambda client: client.get(key),
-        kind="read",
-    )
-
-
-def _redis_setex(key: str, ttl_seconds: int, value: str) -> None:
-    from app.services.quote_redis_cache import run_redis  # pylint: disable=import-outside-toplevel
-
-    run_redis(
-        f"rankings external setex {key}",
-        lambda client: client.setex(key, ttl_seconds, value),
-        kind="write",
-    )
 
 
 def _serialize_envelopes(

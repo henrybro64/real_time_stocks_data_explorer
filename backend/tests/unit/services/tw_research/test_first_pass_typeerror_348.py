@@ -107,7 +107,7 @@ def test_default_ownership_uses_range_name_kwarg(monkeypatch) -> None:
         return _OwnResult(points=(), as_of=None, source="fixture")
 
     monkeypatch.setattr(
-        "app.services.tw_research.first_pass.tw_ownership_concentration_service.get_ownership_concentration",
+        "app.services.tw_research.enrichment.tw_ownership_concentration_service.get_ownership_concentration",
         fake_get,
     )
     result = _default_ownership("TW:2330")

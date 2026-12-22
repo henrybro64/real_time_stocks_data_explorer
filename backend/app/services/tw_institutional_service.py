@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from operator import attrgetter
 from typing import TYPE_CHECKING, Callable, Literal, Protocol
 
@@ -27,12 +27,13 @@ from app.services.taiwan_market_data import (
     is_taiwan_no_data_payload,
     normalize_taiwan_date,
     normalize_taiwan_symbol,
-    parse_taiwan_number,
     require_taiwan_stock,
     require_twse_or_tpex_symbol,
     taiwan_field_index,
     taiwan_row_value,
+    default_quote_source,
 )
+from app.services.tw_chip_common import parse_share_int, read_path_window_days, row_at, utc_now
 
 if TYPE_CHECKING:
     from app.db.models import TaiwanInstitutionalDaily
@@ -134,10 +135,10 @@ class TaiwanInstitutionalInvestorsService:
         store: InstitutionalDailyStore | None = None,
         use_default_store: bool = True,
     ) -> None:
-        self._quote_source = quote_source or _default_quote_source()
+        self._quote_source = quote_source or default_quote_source()
         self._twse_fetcher = twse_fetcher or _fetch_twse_payload
         self._tpex_fetcher = tpex_fetcher or _fetch_tpex_payload
-        self._now_provider = now_provider or _utc_now
+        self._now_provider = now_provider or utc_now
         self._store = store
         self._use_default_store = use_default_store and store is None
         self._result_cache = {}
@@ -293,7 +294,7 @@ class TaiwanInstitutionalInvestorsService:
     ) -> tuple[list[TaiwanInstitutionalInvestorRecord], int]:
         # RECENT_DAYS is a weekday count (same as the #97 scheduler). Expand to a
         # calendar span and stop after that many weekday probes.
-        recent_weekdays = _read_path_window_days()
+        recent_weekdays = read_path_window_days()
         history, successful_fetches = collect_dated_history(
             requested_days=requested_days,
             start_date=start_date,
@@ -535,23 +536,23 @@ def _parse_twse_row(
         return None
 
     name = str(taiwan_row_value(row, fields, "證券名稱") or "").strip()
-    foreign_net_shares = _parse_share_int(
+    foreign_net_shares = parse_share_int(
         taiwan_row_value(
             row,
             fields,
             "外陸資買賣超股數(不含外資自營商)",
         )
     )
-    investment_trust_net_shares = _parse_share_int(
+    investment_trust_net_shares = parse_share_int(
         taiwan_row_value(row, fields, "投信買賣超股數")
     )
-    dealer_net_shares = _parse_share_int(
+    dealer_net_shares = parse_share_int(
         taiwan_row_value(row, fields, "自營商買賣超股數")
     )
-    dealer_self_net_shares = _parse_share_int(
+    dealer_self_net_shares = parse_share_int(
         taiwan_row_value(row, fields, "自營商買賣超股數(自行買賣)")
     )
-    dealer_hedge_net_shares = _parse_share_int(
+    dealer_hedge_net_shares = parse_share_int(
         taiwan_row_value(row, fields, "自營商買賣超股數(避險)")
     )
 
@@ -590,15 +591,15 @@ def _parse_tpex_row(
         return None
     name = str(row[name_index]).strip()
 
-    foreign_net_shares = _parse_share_int(_row_at(row, group_start + _TPEX_FOREIGN_NET_OFFSET))
-    investment_trust_net_shares = _parse_share_int(
-        _row_at(row, group_start + _TPEX_INVESTMENT_TRUST_NET_OFFSET)
+    foreign_net_shares = parse_share_int(row_at(row, group_start + _TPEX_FOREIGN_NET_OFFSET))
+    investment_trust_net_shares = parse_share_int(
+        row_at(row, group_start + _TPEX_INVESTMENT_TRUST_NET_OFFSET)
     )
-    dealer_self_net_shares = _parse_share_int(_row_at(row, group_start + _TPEX_DEALER_SELF_NET_OFFSET))
-    dealer_hedge_net_shares = _parse_share_int(
-        _row_at(row, group_start + _TPEX_DEALER_HEDGE_NET_OFFSET)
+    dealer_self_net_shares = parse_share_int(row_at(row, group_start + _TPEX_DEALER_SELF_NET_OFFSET))
+    dealer_hedge_net_shares = parse_share_int(
+        row_at(row, group_start + _TPEX_DEALER_HEDGE_NET_OFFSET)
     )
-    dealer_net_shares = _parse_share_int(_row_at(row, group_start + _TPEX_DEALER_NET_OFFSET))
+    dealer_net_shares = parse_share_int(row_at(row, group_start + _TPEX_DEALER_NET_OFFSET))
 
     return _build_record(
         symbol=symbol,
@@ -667,19 +668,6 @@ def _dealer_net_shares(
     return None
 
 
-def _parse_share_int(value: object) -> int | None:
-    numeric = parse_taiwan_number(value)
-    if numeric is None:
-        return None
-    return int(numeric)
-
-
-def _row_at(row: Sequence[object], index: int) -> object | None:
-    if index < 0 or index >= len(row):
-        return None
-    return row[index]
-
-
 def _source_for_market(market: TaiwanMarket) -> str:
     return _TPEX_SOURCE if market == "TPEx" else _TWSE_SOURCE
 
@@ -689,13 +677,6 @@ def _response_source(market: TaiwanMarket, *, served_from_store_only: bool) -> s
     if served_from_store_only:
         return f"{_PERSISTED_SOURCE_PREFIX}{base}"
     return base
-
-
-def _read_path_window_days() -> int:
-    """Freshness + live probe window; aligned with the #97 recent refresh window."""
-    from app.core.config import settings
-
-    return max(settings.taiwan_market_data_refresh_recent_days, 1)
 
 
 def _record_from_stored_row(row: TaiwanInstitutionalDaily) -> TaiwanInstitutionalInvestorRecord:
@@ -725,7 +706,7 @@ def _stored_history_is_fresh(
         latest_date = date.fromisoformat(history[-1].date)
     except ValueError:
         return False
-    age_days = max_age_days if max_age_days is not None else _read_path_window_days()
+    age_days = max_age_days if max_age_days is not None else read_path_window_days()
     return latest_date >= start_date - timedelta(days=age_days)
 
 
@@ -755,16 +736,6 @@ def _merge_history(
     if len(merged) <= requested_days:
         return merged
     return merged[-requested_days:]
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _default_quote_source() -> QuoteService:
-    from app.services.quote_service import quote_service
-
-    return quote_service
 
 
 tw_institutional_service = TaiwanInstitutionalInvestorsService()

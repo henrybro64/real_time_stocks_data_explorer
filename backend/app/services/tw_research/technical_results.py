@@ -25,6 +25,7 @@ from app.services.tw_research.constants import (
     TECHNICAL_STAGE_PENDING,
 )
 from app.services.tw_research.scan import ScanState, SymbolScanRecord
+from app.services.coerce import coerce_int
 
 _PHASE2_TERMINAL_STATES = frozenset({"completed", "failed", "cancelled"})
 _BUDGET_RELATED_REASONS = frozenset(
@@ -84,15 +85,6 @@ def _as_float(value: object) -> float | None:
         return None
 
 
-def _as_int(value: object) -> int | None:
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def _record_field(record: SymbolScanRecord | dict[str, Any], *names: str) -> Any:
     if isinstance(record, dict):
         for name in names:
@@ -135,7 +127,7 @@ def _indicator_payload(raw: object) -> dict[str, Any] | None:
         "osc": _as_float(raw.get("osc")),
         "k": _as_float(raw.get("k")),
         "d": _as_float(raw.get("d")),
-        "barCount": _as_int(raw.get("barCount")),
+        "barCount": coerce_int(raw.get("barCount")),
         "quality": raw.get("quality"),
         "passStatus": raw.get("passStatus"),
         "executionStatus": raw.get("executionStatus"),
@@ -223,11 +215,11 @@ def _insufficient_history(
         if str(payload.get("quality") or "") == "insufficient_history":
             reason = "insufficient_history"
             if "barCount" in payload:
-                available = _as_int(payload.get("barCount"))
+                available = coerce_int(payload.get("barCount"))
         elif str(payload.get("executionStatus") or "") == "insufficient_history":
             reason = "insufficient_history"
             if "barCount" in payload:
-                available = _as_int(payload.get("barCount"))
+                available = coerce_int(payload.get("barCount"))
 
     if isinstance(coverage, dict):
         frame = coverage.get(timeframe)
@@ -236,11 +228,11 @@ def _insufficient_history(
             if cov_reason in {"insufficient_history", "insufficient_monthly_history"}:
                 reason = reason or cov_reason
                 if available is None and "barCount" in frame:
-                    available = _as_int(frame.get("barCount"))
+                    available = coerce_int(frame.get("barCount"))
             elif include_budget_exhausted and _is_budget_related_reason(cov_reason):
                 reason = reason or cov_reason
                 if available is None and "barCount" in frame:
-                    available = _as_int(frame.get("barCount"))
+                    available = coerce_int(frame.get("barCount"))
 
     if include_budget_exhausted and _is_budget_related_reason(rejection_reason):
         if timeframe == "monthly":

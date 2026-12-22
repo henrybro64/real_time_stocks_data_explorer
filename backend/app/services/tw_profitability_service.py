@@ -26,6 +26,7 @@ from app.services.taiwan_signals_redis_cache import (
     set_cached_json,
 )
 from app.services.tw_profitability_yahoo import fetch_quarterly_income_statement
+from app.services.coerce import optional_float
 
 logger = logging.getLogger(__name__)
 
@@ -336,11 +337,11 @@ def _result_from_redis_payload(payload: dict) -> TaiwanProfitabilityResult | Non
             TaiwanProfitabilityPoint(
                 fiscal_quarter=fiscal,
                 period_end=period_end,
-                gross_margin_percent=_optional_float(item.get("grossMarginPercent")),
-                operating_margin_percent=_optional_float(item.get("operatingMarginPercent")),
-                pretax_margin_percent=_optional_float(item.get("pretaxMarginPercent")),
-                net_margin_percent=_optional_float(item.get("netMarginPercent")),
-                quarter_end_close=_optional_float(item.get("quarterEndClose")),
+                gross_margin_percent=optional_float(item.get("grossMarginPercent")),
+                operating_margin_percent=optional_float(item.get("operatingMarginPercent")),
+                pretax_margin_percent=optional_float(item.get("pretaxMarginPercent")),
+                net_margin_percent=optional_float(item.get("netMarginPercent")),
+                quarter_end_close=optional_float(item.get("quarterEndClose")),
             )
         )
     as_of = payload.get("asOf")
@@ -353,15 +354,6 @@ def _result_from_redis_payload(payload: dict) -> TaiwanProfitabilityResult | Non
         stale=False,
         points=tuple(points),
     )
-
-
-def _optional_float(value: object) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
 
 
 def build_profitability_points(

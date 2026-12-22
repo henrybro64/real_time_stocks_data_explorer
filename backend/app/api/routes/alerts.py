@@ -1,14 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.api.deps import get_effective_user_id
-from app.models.stock import StockRecord
 from app.schemas.alert import (
     AlertEventResponse,
     AlertRuleCreate,
     AlertRuleResponse,
     AlertRuleUpdate,
 )
-from app.schemas.stock import StockResponse
+from app.schemas.stock import stock_to_response
 from app.services.alert_service import (
     AlertRuleNotFoundError,
     AlertValidationError,
@@ -108,7 +107,7 @@ def _rule_response(rule) -> AlertRuleResponse:
     return AlertRuleResponse(
         id=rule.id,
         stockId=rule.stock_id,
-        stock=_stock_response(stock) if stock is not None else None,
+        stock=stock_to_response(stock) if stock is not None else None,
         ruleType=rule.rule_type,
         thresholdValue=float(rule.threshold_value),
         enabled=rule.enabled,
@@ -130,27 +129,13 @@ def _event_response(event) -> AlertEventResponse:
         id=event.id,
         alertRuleId=event.alert_rule_id,
         stockId=event.stock_id,
-        stock=_stock_response(stock) if stock is not None else None,
+        stock=stock_to_response(stock) if stock is not None else None,
         ruleType=event.rule_type,
         thresholdValue=float(event.threshold_value),
         triggeredAt=event.triggered_at.isoformat(),
         observedPrice=float(event.observed_price),
         quoteTimestamp=event.quote_timestamp,
         message=event.message,
-    )
-
-
-def _stock_response(stock: StockRecord) -> StockResponse:
-    return StockResponse(
-        id=stock.id,
-        market=stock.market,
-        symbol=stock.symbol,
-        name=stock.name,
-        exchange=stock.exchange,
-        currency=stock.currency,
-        timezone=stock.timezone,
-        nameEn=stock.name_en,
-        nameZhTw=stock.name_zh_tw,
     )
 
 

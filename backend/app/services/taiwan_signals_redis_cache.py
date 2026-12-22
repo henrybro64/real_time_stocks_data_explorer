@@ -11,31 +11,14 @@ import json
 import logging
 from datetime import UTC, datetime
 from typing import Any
+from app.services.quote_redis_cache import redis_get, redis_setex
 
 logger = logging.getLogger(__name__)
 
+_REDIS_LABEL = "tw signals"
+
 _OWNERSHIP_KEY_PREFIX = "tw_ownership_concentration:v1:"
 _PROFITABILITY_KEY_PREFIX = "tw_profitability:v1:"
-
-
-def _redis_get(key: str) -> str | None:
-    from app.services.quote_redis_cache import run_redis  # pylint: disable=import-outside-toplevel
-
-    return run_redis(
-        f"tw signals get {key}",
-        lambda client: client.get(key),
-        kind="read",
-    )
-
-
-def _redis_setex(key: str, ttl_seconds: int, value: str) -> None:
-    from app.services.quote_redis_cache import run_redis  # pylint: disable=import-outside-toplevel
-
-    run_redis(
-        f"tw signals setex {key}",
-        lambda client: client.setex(key, ttl_seconds, value),
-        kind="write",
-    )
 
 
 def ownership_cache_key(stock_id: str, range_name: str) -> str:
@@ -48,7 +31,7 @@ def profitability_cache_key(stock_id: str, quarters: int) -> str:
 
 def get_cached_json(key: str) -> dict[str, Any] | None:
     try:
-        raw = _redis_get(key)
+        raw = redis_get(_REDIS_LABEL, key)
     except Exception:  # noqa: BLE001 - cache must never break reads
         logger.debug("tw signals redis get failed key=%s", key, exc_info=True)
         return None
@@ -64,7 +47,12 @@ def get_cached_json(key: str) -> dict[str, Any] | None:
 def set_cached_json(key: str, *, ttl_seconds: int, payload: dict[str, Any]) -> None:
     ttl = max(int(ttl_seconds), 1)
     try:
-        _redis_setex(key, ttl, json.dumps(payload, separators=(",", ":"), ensure_ascii=False))
+        redis_setex(
+            _REDIS_LABEL,
+            key,
+            ttl,
+            json.dumps(payload, separators=(",", ":"), ensure_ascii=False),
+        )
     except Exception:  # noqa: BLE001 - cache must never break reads
         logger.debug("tw signals redis set failed key=%s", key, exc_info=True)
 

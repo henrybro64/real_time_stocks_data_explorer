@@ -318,7 +318,7 @@ def resolve_taiwan_market(
         if exact_matches:
             return _resolve_from_matches(exact_matches)
 
-    quote_lookup = quote_source or _default_quote_source()
+    quote_lookup = quote_source or default_quote_source()
     stock = quote_lookup.get_stock(stock_id)
     if stock is not None and stock.market == "TW":
         exact_matches.append(stock)
@@ -597,7 +597,7 @@ def _as_tw_stock_id(symbol_or_stock_id: str) -> str:
     return f"TW:{symbol}" if symbol is not None else raw.upper()
 
 
-def _default_quote_source() -> QuoteService:
+def default_quote_source() -> QuoteService:
     from app.services.quote_service import quote_service
 
     return quote_service

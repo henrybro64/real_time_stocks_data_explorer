@@ -1,9 +1,11 @@
 import pytest
 
-from app.api.routes.portfolio import _quote_schema as portfolio_quote_schema
-from app.api.routes.quotes import _batch_item_schema, _quote_schema, _stock_schema, get_quote, get_quotes
+from app.api.routes import portfolio as portfolio_routes
+from app.api.routes.quotes import _batch_item_schema, get_quote, get_quotes
 from app.models.quote import QuoteRecord
 from app.models.stock import StockRecord
+from app.schemas.quote import quote_to_response
+from app.schemas.stock import stock_to_response
 from app.services.quote_service import QuoteBatchItem, quote_service
 
 
@@ -20,7 +22,7 @@ def test_stock_schema_uses_public_field_names() -> None:
         name_zh_tw="台積電",
     )
 
-    payload = _stock_schema(stock).model_dump()
+    payload = stock_to_response(stock).model_dump()
 
     assert payload == {
         "id": "TW:2330",
@@ -50,7 +52,7 @@ def test_quote_schema_maps_quote_record_fields() -> None:
         volume=1_250_000,
     )
 
-    payload = _quote_schema(quote).model_dump()
+    payload = quote_to_response(quote).model_dump()
 
     assert payload == {
         "id": "US:AAPL",
@@ -120,13 +122,13 @@ def test_quote_schema_publishes_taiwan_limit_fields() -> None:
         limit_down_price=90.0,
     )
 
-    payload = _quote_schema(quote).model_dump()
+    payload = quote_to_response(quote).model_dump()
 
     assert payload["priceLimitStatus"] == "limit_up"
     assert payload["referencePrice"] == pytest.approx(100.0)
     assert payload["limitUpPrice"] == pytest.approx(110.0)
     assert payload["limitDownPrice"] == pytest.approx(90.0)
-    assert portfolio_quote_schema(quote).model_dump() == payload
+    assert portfolio_routes.quote_to_response(quote).model_dump() == payload
 
 
 def test_single_and_batch_quote_endpoints_share_price_limit_fields(monkeypatch) -> None:

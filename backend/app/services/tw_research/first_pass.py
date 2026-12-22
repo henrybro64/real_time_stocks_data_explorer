@@ -25,23 +25,14 @@ from app.models.stock import StockRecord
 from app.services.daily_price_history_service import daily_price_history_service
 from app.services.moving_average import completed_daily_candles
 from app.services.quote_service import quote_service
-from app.services.tw_institutional_service import (
-    TaiwanInstitutionalInvestorsResult,
-    tw_institutional_service,
-)
-from app.services.tw_margin_short_service import (
-    TaiwanMarginShortResult,
-    tw_margin_short_service,
-)
+from app.services.tw_institutional_service import TaiwanInstitutionalInvestorsResult
+from app.services.tw_margin_short_service import TaiwanMarginShortResult
 from app.services.collector_deadline import (
     CollectorDeadlineExceeded,
     check_collector_deadline,
     collector_deadline_scope,
 )
-from app.services.tw_ownership_concentration_service import (
-    TaiwanOwnershipConcentrationResult,
-    tw_ownership_concentration_service,
-)
+from app.services.tw_ownership_concentration_service import TaiwanOwnershipConcentrationResult
 from app.services.tw_research.constants import (
     FIRST_PASS_VERSION,
     PREFERRED_DAILY_HISTORY_LIMIT,
@@ -54,6 +45,9 @@ from app.services.tw_research.enrichment import (
     _enrich_ownership,
     _enrich_valuation,
     EnrichmentResult,
+    _default_institutional,
+    _default_margin,
+    _default_ownership,
 )
 from app.services.tw_research.price_basis import (
     RelativePriceBasisEvidence,
@@ -1487,22 +1481,6 @@ def _default_stored_candles_loader(stock: StockRecord) -> list[CandleRecord]:
         limit=PREFERRED_DAILY_HISTORY_LIMIT,
     )
     return list(candles)
-
-
-def _default_institutional(stock_id: str, days: int) -> TaiwanInstitutionalInvestorsResult:
-    return tw_institutional_service.get_institutional_investors(stock_id, days=days)
-
-
-def _default_margin(stock_id: str, days: int) -> TaiwanMarginShortResult:
-    return tw_margin_short_service.get_margin_short(stock_id, days=days)
-
-
-def _default_ownership(stock_id: str) -> TaiwanOwnershipConcentrationResult:
-    # Service kw is ``range_name`` (not ``range``). Wrong kw → TypeError on every
-    # live first-pass symbol (#348).
-    return tw_ownership_concentration_service.get_ownership_concentration(
-        stock_id, range_name="3M"
-    )
 
 
 def _default_key_stats(stock_id: str) -> dict[str, object] | None:

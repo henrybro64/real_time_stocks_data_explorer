@@ -11,15 +11,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Callable, Mapping, Sequence
 
-from app.repositories.tw_research_first_pass_dependents import (
-    normalize_downstream_dependents,
-)
 from app.services.tw_research.constants import FIRST_PASS_VERSION
 from app.services.tw_research.first_pass_durable import first_pass_snapshot_id
 from app.services.tw_research.institutional_evidence import (
@@ -31,6 +27,13 @@ from app.services.tw_research.institutional_evidence import (
     find_session_point,
     institutional_point_from_shares,
     resolve_market_from_payload,
+)
+from app.services.tw_research.repair_common import (
+    downstream_equal,
+    records_digest,
+    stable_json,
+    stock_id_of_record,
+    symbol_from_stock_id,
 )
 
 StoreDayLoader = Callable[[str, str, str], StoreInstitutionalShares | None]
@@ -157,20 +160,7 @@ class RepairPlanDocument:
 def plan_document_sha256(plan_payload: Mapping[str, Any]) -> str:
     """SHA-256 of canonical plan JSON, excluding ``planSha256`` itself."""
     payload = {key: value for key, value in dict(plan_payload).items() if key != "planSha256"}
-    return hashlib.sha256(_stable_json(payload).encode("utf-8")).hexdigest()
-
-
-def _downstream_equal(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
-    return _stable_json(normalize_downstream_dependents(left)) == _stable_json(
-        normalize_downstream_dependents(right)
-    )
-
-
-def _symbol_from_stock_id(stock_id: str) -> str:
-    text = str(stock_id or "").strip().upper()
-    if ":" in text:
-        return text.split(":", 1)[1]
-    return text
+    return hashlib.sha256(stable_json(payload).encode("utf-8")).hexdigest()
 
 
 def dedupe_targets(
@@ -218,18 +208,6 @@ def assert_job_safe_for_repair(job: Mapping[str, Any] | None) -> dict[str, Any]:
     return dict(job)
 
 
-def _stock_id_of_record(record: Mapping[str, Any]) -> str:
-    return str(record.get("stockId") or record.get("stock_id") or "").strip().upper()
-
-
-def _stable_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
-
-
-def _records_digest(records: Sequence[Mapping[str, Any]]) -> str:
-    return hashlib.sha256(_stable_json(list(records)).encode("utf-8")).hexdigest()
-
-
 def _allowlisted_paths(
     targets: Sequence[InstitutionalRepairTarget | BoundTargetPlan],
 ) -> set[tuple[str, str, str]]:
@@ -263,7 +241,7 @@ def detect_symbol_snapshot_drift(
 ) -> list[dict[str, Any]]:
     """List non-allowlisted differences between active snapshot and current symbol rows."""
     drift: list[dict[str, Any]] = []
-    snap_by_id = {_stock_id_of_record(record): dict(record) for record in snapshot_records}
+    snap_by_id = {stock_id_of_record(record): dict(record) for record in snapshot_records}
     symbol_ids = set(symbol_payloads_by_id)
     snap_ids = set(snap_by_id)
     for missing in sorted(snap_ids - symbol_ids):
@@ -292,7 +270,7 @@ def detect_symbol_snapshot_drift(
                         masked_point[lot_key] = "__ALLOWLISTED__"
                 masked.append(masked_point)
             institutional["value"] = masked
-        if _stable_json(snap_cmp) != _stable_json(sym_cmp):
+        if stable_json(snap_cmp) != stable_json(sym_cmp):
             drift.append(
                 {
                     "stockId": stock_id,
@@ -325,7 +303,7 @@ def _validate_target_against_record(
             stock_id=stock_id,
             date=target.date,
             market="",
-            symbol=_symbol_from_stock_id(stock_id),
+            symbol=symbol_from_stock_id(stock_id),
             lot_keys=target.lot_keys,
             symbol_updated_at=symbol_updated_at,
             before_lots={},
@@ -333,7 +311,7 @@ def _validate_target_against_record(
             after_lots={},
             skipped_reason="stock_not_in_universe",
         )
-    symbol = str(target.symbol or record.get("symbol") or _symbol_from_stock_id(stock_id))
+    symbol = str(target.symbol or record.get("symbol") or symbol_from_stock_id(stock_id))
     try:
         market = resolve_market_from_payload(record, fallback=target.market)
     except ValueError as exc:
@@ -506,7 +484,7 @@ def build_repaired_snapshot_records(
     repair_id: str,
     repaired_at: str,
 ) -> list[dict[str, Any]]:
-    by_id = {_stock_id_of_record(record): copy.deepcopy(dict(record)) for record in snapshot_records}
+    by_id = {stock_id_of_record(record): copy.deepcopy(dict(record)) for record in snapshot_records}
     for bound in bound_targets:
         record = by_id.get(bound.stock_id)
         if record is None:
@@ -519,7 +497,7 @@ def build_repaired_snapshot_records(
         )
     # Preserve snapshot order.
     return [
-        by_id[_stock_id_of_record(record)]
+        by_id[stock_id_of_record(record)]
         for record in snapshot_records
     ]
 
@@ -639,7 +617,7 @@ def build_repair_plan(
     snapshot_records = [
         dict(item) for item in (snap_payload.get("records") or []) if isinstance(item, Mapping)
     ]
-    digest = str(snap.get("content_digest") or _records_digest(snapshot_records))
+    digest = str(snap.get("content_digest") or records_digest(snapshot_records))
     universe = {str(item).upper() for item in (job.get("stock_ids") or [])}
     deduped = dedupe_targets(targets)
     allowlisted = _allowlisted_paths(deduped)
@@ -659,7 +637,7 @@ def build_repair_plan(
         allowlisted=allowlisted,
     )
 
-    snap_by_id = {_stock_id_of_record(record): record for record in snapshot_records}
+    snap_by_id = {stock_id_of_record(record): record for record in snapshot_records}
     bound_targets: list[BoundTargetPlan] = []
     skipped: list[dict[str, Any]] = []
     for target in deduped:
@@ -787,7 +765,7 @@ def verify_plan_still_matches(
             detail=f"{len(live_drift)} drifted symbols",
         )
 
-    snap_by_id = {_stock_id_of_record(item): item for item in snap_records}
+    snap_by_id = {stock_id_of_record(item): item for item in snap_records}
     for bound in plan.targets:
         row = get_symbol_row(plan.job_id, bound.stock_id)
         if row is None:
@@ -869,7 +847,7 @@ def execute_institutional_repair(
                 plan.active_snapshot_digest,
             )
             report["downstream"] = downstream
-            if not _downstream_equal(downstream, plan.downstream):
+            if not downstream_equal(downstream, plan.downstream):
                 raise InstitutionalRepairError(
                     "downstream_changed",
                     detail="fresh dependents differ from plan.downstream",
@@ -917,7 +895,7 @@ def execute_institutional_repair(
                 repair_id=plan.repair_id,
                 repaired_at=stamp,
             )
-            new_digest = _records_digest(patched_records)
+            new_digest = records_digest(patched_records)
             report["newContentDigest"] = new_digest
             if new_digest == plan.active_snapshot_digest:
                 report["idempotent"] = True

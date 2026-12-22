@@ -28,11 +28,11 @@ def fake_redis(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         3600,
         raising=False,
     )
-    monkeypatch.setattr(cache_module, "_redis_get", store.get)
+    monkeypatch.setattr(cache_module, "redis_get", lambda _label, key: store.get(key))
     monkeypatch.setattr(
         cache_module,
-        "_redis_setex",
-        lambda key, _ttl, value: store.__setitem__(key, value),
+        "redis_setex",
+        lambda _label, key, _ttl, value: store.__setitem__(key, value),
     )
     return store
 

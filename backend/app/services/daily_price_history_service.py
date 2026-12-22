@@ -20,6 +20,7 @@ from app.repositories.daily_price_bar_repository import (
 )
 from app.services.market_clock import is_market_open, is_trading_day, market_session_window
 from app.services.quote_redis_cache import get_cached_quote
+from app.services.providers.tw_provider import _month_anchor
 
 logger = logging.getLogger(__name__)
 
@@ -421,7 +422,7 @@ class DailyPriceHistoryService:
         marked = self._known_month_keys(stock)
         missing: list[date] = []
         for offset in range(months_needed_for_limit(limit)):
-            month = _month_start(today, offset)
+            month = _month_anchor(today, offset)
             if self._month_is_cooling(stock, month):
                 continue
             if month == current_month:
@@ -751,15 +752,6 @@ def _parse_bar_date(raw: str | None) -> date | None:
 
 def months_needed_for_limit(limit: int) -> int:
     return max(2, math.ceil(limit / 20) + 1)
-
-
-def _month_start(today: date, month_offset: int) -> date:
-    year = today.year
-    month = today.month - month_offset
-    while month <= 0:
-        month += 12
-        year -= 1
-    return date(year, month, 1)
 
 
 def _latest_bar_date(candles: list[CandleRecord]) -> date | None:

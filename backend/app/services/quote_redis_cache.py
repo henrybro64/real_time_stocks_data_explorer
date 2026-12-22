@@ -438,6 +438,18 @@ def run_redis(
     return _run_redis(operation, fn, kind=kind)
 
 
+def redis_get(label: str, key: str) -> str | None:
+    return run_redis(f"{label} get {key}", lambda client: client.get(key), kind="read")
+
+
+def redis_setex(label: str, key: str, ttl_seconds: int, value: str) -> None:
+    run_redis(
+        f"{label} setex {key}",
+        lambda client: client.setex(key, ttl_seconds, value),
+        kind="write",
+    )
+
+
 def _serialize(quote: QuoteRecord, *, cached_at: datetime) -> dict[str, Any]:
     cached_at_utc = cached_at.astimezone(UTC)
     return {

@@ -5,11 +5,8 @@ from zoneinfo import ZoneInfo
 
 from app.models.stock import StockRecord
 from app.services.http_client import HttpFetchError, fetch_json
+from app.services.tw_profitability_yahoo import yahoo_headers
 
-_BROWSER_USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-)
 _YAHOO_RECOMMENDATIONS_URL = (
     "https://query2.finance.yahoo.com/v6/finance/recommendationsbysymbol/"
 )
@@ -58,19 +55,12 @@ def get_us_stock_insights(stock: StockRecord) -> dict[str, object]:
     }
 
 
-def _headers() -> dict[str, str]:
-    return {
-        "User-Agent": _BROWSER_USER_AGENT,
-        "Accept": "application/json,text/plain,*/*",
-    }
-
-
 def _fetch_peer_symbols(symbol: str) -> list[str]:
     url = f"{_YAHOO_RECOMMENDATIONS_URL}{symbol}"
     try:
         payload = fetch_json(
             url,
-            headers=_headers(),
+            headers=yahoo_headers(),
             timeout_seconds=6,
             retries=1,
         )
@@ -100,7 +90,7 @@ def _fetch_sector_industry(symbol: str) -> tuple[str, str]:
         payload = fetch_json(
             url,
             params={"modules": "assetProfile"},
-            headers=_headers(),
+            headers=yahoo_headers(),
             timeout_seconds=6,
             retries=1,
         )
@@ -157,7 +147,7 @@ def _fetch_returns(symbol: str) -> tuple[float, float, float, float] | None:
         payload = fetch_json(
             url,
             params={"interval": "1d", "range": "1y"},
-            headers=_headers(),
+            headers=yahoo_headers(),
             timeout_seconds=6,
             retries=1,
         )

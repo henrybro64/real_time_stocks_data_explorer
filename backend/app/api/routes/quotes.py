@@ -4,10 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.api.deps import get_effective_user_id
 from app.core.config import settings
-from app.models.quote import QuoteRecord
-from app.models.stock import StockRecord
-from app.schemas.quote import QuoteEnvelope, QuoteFreshnessResponse, QuoteResponse, quote_to_response
-from app.schemas.stock import StockResponse
+from app.schemas.quote import QuoteEnvelope, QuoteFreshnessResponse, quote_to_response
+from app.schemas.stock import stock_to_response
 from app.services.quote_service import QuoteBatchItem, quote_service
 
 
@@ -78,8 +76,8 @@ def get_quote(stock_id: str) -> QuoteEnvelope:
 
 def _batch_item_schema(item: QuoteBatchItem) -> QuoteEnvelope:
     return QuoteEnvelope(
-        stock=_stock_schema(item.stock),
-        quote=_quote_schema(item.quote) if item.quote is not None else None,
+        stock=stock_to_response(item.stock),
+        quote=quote_to_response(item.quote) if item.quote is not None else None,
         freshness=QuoteFreshnessResponse(
             cachedAt=item.cached_at,
             ageSeconds=item.age_seconds,
@@ -88,21 +86,3 @@ def _batch_item_schema(item: QuoteBatchItem) -> QuoteEnvelope:
             refreshStatus=item.refresh_status,
         ),
     )
-
-
-def _stock_schema(stock: StockRecord) -> StockResponse:
-    return StockResponse(
-        id=stock.id,
-        market=stock.market,
-        symbol=stock.symbol,
-        name=stock.name,
-        exchange=stock.exchange,
-        currency=stock.currency,
-        timezone=stock.timezone,
-        nameEn=stock.name_en,
-        nameZhTw=stock.name_zh_tw,
-    )
-
-
-def _quote_schema(quote: QuoteRecord) -> QuoteResponse:
-    return quote_to_response(quote)

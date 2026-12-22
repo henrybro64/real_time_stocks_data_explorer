@@ -10,30 +10,13 @@ from typing import Any
 
 from app.core.config import settings
 from app.services.ai_providers.base import AnalysisCitation, AnalysisSearchResult
+from app.services.quote_redis_cache import redis_get, redis_setex
 
 logger = logging.getLogger(__name__)
 
+_REDIS_LABEL = "stock analysis"
+
 _KEY_PREFIX = "stock_analysis:v1:"
-
-
-def _redis_get(key: str) -> str | None:
-    from app.services.quote_redis_cache import run_redis  # pylint: disable=import-outside-toplevel
-
-    return run_redis(
-        f"stock analysis get {key}",
-        lambda client: client.get(key),
-        kind="read",
-    )
-
-
-def _redis_setex(key: str, ttl_seconds: int, value: str) -> None:
-    from app.services.quote_redis_cache import run_redis  # pylint: disable=import-outside-toplevel
-
-    run_redis(
-        f"stock analysis setex {key}",
-        lambda client: client.setex(key, ttl_seconds, value),
-        kind="write",
-    )
 
 
 def stock_analysis_cache_key(
@@ -109,7 +92,8 @@ def get_cached_stock_analysis(
     provider_bucket: str,
     language: str,
 ) -> CachedStockAnalysisPayload | None:
-    raw = _redis_get(
+    raw = redis_get(
+        _REDIS_LABEL,
         stock_analysis_cache_key(user_id, stock_id, provider_bucket, language),
     )
     if not raw:
@@ -178,7 +162,8 @@ def set_cached_stock_analysis(
         ],
         "recentNewsContext": recent_news_context,
     }
-    _redis_setex(
+    redis_setex(
+        _REDIS_LABEL,
         stock_analysis_cache_key(user_id, stock_id, provider_bucket, language),
         settings.stock_analysis_cache_ttl_seconds,
         json.dumps(payload),

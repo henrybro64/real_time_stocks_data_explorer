@@ -24,7 +24,7 @@ from app.schemas.rankings import (
     TwRankingBoard,
     UsUniverse,
 )
-from app.schemas.stock import StockResponse
+from app.schemas.stock import StockResponse, stock_to_response
 from app.services.http_client import HttpFetchError, fetch_json
 from app.services.key_stats_service import get_valuation_snapshots
 from app.services.market_clock import (
@@ -590,7 +590,7 @@ class RankingsService:
 
             candidates.append(
                 _RankingCandidate(
-                    stock=_stock_schema(stock),
+                    stock=stock_to_response(stock),
                     last_price=quote.last_price,
                     change_percent=quote.change_percent,
                     volume=quote.volume,
@@ -678,7 +678,7 @@ class RankingsService:
                 continue
             candidates.append(
                 _RankingCandidate(
-                    stock=_stock_schema(stock),
+                    stock=stock_to_response(stock),
                     last_price=quote.last_price,
                     change_percent=quote.change_percent,
                     volume=quote.volume,
@@ -969,7 +969,7 @@ class RankingsService:
 
         candidates = [
             _RankingCandidate(
-                stock=_stock_schema(stock),
+                stock=stock_to_response(stock),
                 last_price=quote.last_price,
                 change_percent=quote.change_percent,
                 volume=quote.volume,
@@ -1052,7 +1052,7 @@ class RankingsService:
                 continue
             candidates.append(
                 _RankingCandidate(
-                    stock=_stock_schema(stock),
+                    stock=stock_to_response(stock),
                     last_price=None,
                     change_percent=None,
                     volume=None,
@@ -1631,20 +1631,6 @@ def _fresh_cached_enrichment_quote(item: object) -> QuoteRecord | None:
     if not isinstance(quote, QuoteRecord):
         return None
     return quote
-
-
-def _stock_schema(stock: StockRecord) -> StockResponse:
-    return StockResponse(
-        id=stock.id,
-        market=stock.market,
-        symbol=stock.symbol,
-        name=stock.name,
-        exchange=stock.exchange,
-        currency=stock.currency,
-        timezone=stock.timezone,
-        nameEn=stock.name_en,
-        nameZhTw=stock.name_zh_tw,
-    )
 
 
 def _ranking_item(rank: int, candidate: _RankingCandidate) -> RankingItem:

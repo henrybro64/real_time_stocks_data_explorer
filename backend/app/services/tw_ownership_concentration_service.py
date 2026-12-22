@@ -68,6 +68,7 @@ from app.services.tdcc_shareholding import (
     parse_tdcc_qry_stock_html,
     parse_tdcc_shareholding_csv,
 )
+from app.services.coerce import optional_float
 
 OwnershipRange = Literal["3M", "6M", "1Y"]
 TaiwanBoard = Literal["TWSE", "TPEx"]
@@ -975,16 +976,16 @@ def _result_from_redis_payload(payload: dict) -> TaiwanOwnershipConcentrationRes
         points.append(
             TaiwanOwnershipConcentrationPoint(
                 date=item["date"],
-                holders_400_lots_or_more_percent=_optional_float(
+                holders_400_lots_or_more_percent=optional_float(
                     item.get("holders400LotsOrMorePercent")
                 ),
-                foreign_ownership_percent=_optional_float(item.get("foreignOwnershipPercent")),
-                investment_trust_ownership_percent=_optional_float(
+                foreign_ownership_percent=optional_float(item.get("foreignOwnershipPercent")),
+                investment_trust_ownership_percent=optional_float(
                     item.get("investmentTrustOwnershipPercent")
                 ),
-                dealer_ownership_percent=_optional_float(item.get("dealerOwnershipPercent")),
-                director_ownership_percent=_optional_float(item.get("directorOwnershipPercent")),
-                weekly_close=_optional_float(item.get("weeklyClose")),
+                dealer_ownership_percent=optional_float(item.get("dealerOwnershipPercent")),
+                director_ownership_percent=optional_float(item.get("directorOwnershipPercent")),
+                weekly_close=optional_float(item.get("weeklyClose")),
             )
         )
     as_of = payload.get("asOf")
@@ -1023,15 +1024,6 @@ def _result_from_redis_payload(payload: dict) -> TaiwanOwnershipConcentrationRes
         data_status=data_status,
         currency=currency if isinstance(currency, str) else "TWD",
     )
-
-
-def _optional_float(value: object) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
 
 
 def clear_tdcc_open_data_cache() -> None:

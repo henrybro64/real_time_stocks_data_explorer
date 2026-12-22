@@ -100,7 +100,7 @@ def _revenue_backed_period_count(statement: Mapping[Any, Mapping[Any, Any]] | No
     return count
 
 
-def _yahoo_headers() -> dict[str, str]:
+def yahoo_headers() -> dict[str, str]:
     return {
         "User-Agent": _BROWSER_USER_AGENT,
         "Accept": "application/json,text/plain,*/*",
@@ -121,7 +121,7 @@ def _fetch_yahoo_timeseries_statement(yahoo_symbol: str) -> dict[str, dict[str, 
                 "period1": str(period1),
                 "period2": str(period2),
             },
-            headers=_yahoo_headers(),
+            headers=yahoo_headers(),
             timeout_seconds=_HTTP_TIMEOUT_SECONDS,
             retries=_HTTP_RETRIES,
             provider_name="yahoo_finance",

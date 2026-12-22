@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 import logging
 import math
 from operator import attrgetter
@@ -54,7 +54,9 @@ from app.services.taiwan_market_data import (
     taiwan_field_indices,
     taiwan_row_value,
     taiwan_row_value_at,
+    default_quote_source,
 )
+from app.services.tw_chip_common import parse_share_int, read_path_window_days, row_at, utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -340,7 +342,7 @@ class TaiwanMarginShortService:
         store: MarginShortDailyStore | None = None,
         use_default_store: bool = True,
     ) -> None:
-        self._quote_source = quote_source or _default_quote_source()
+        self._quote_source = quote_source or default_quote_source()
         self._twse_margin_fetcher = twse_margin_fetcher or _fetch_twse_margin_payload
         self._twse_borrowed_short_fetcher = (
             twse_borrowed_short_fetcher or _fetch_twse_borrowed_short_payload
@@ -350,7 +352,7 @@ class TaiwanMarginShortService:
         self._tpex_borrowed_short_fetcher = (
             tpex_borrowed_short_fetcher or _fetch_tpex_borrowed_short_payload
         )
-        self._now_provider = now_provider or _utc_now
+        self._now_provider = now_provider or utc_now
         self._store = store
         self._use_default_store = use_default_store and store is None
         self._result_cache = {}
@@ -658,7 +660,7 @@ class TaiwanMarginShortService:
         start_date: date,
     ) -> tuple[list[TaiwanMarginShortRecord], int, _ScanDiagnostics]:
         diagnostics = _ScanDiagnostics()
-        recent_weekdays = _read_path_window_days()
+        recent_weekdays = read_path_window_days()
 
         def fetch_day(current_date: date) -> tuple[TaiwanMarginShortRecord | None, bool]:
             lookup = self._fetch_record_for_day(
@@ -1304,7 +1306,7 @@ def _extract_twse_table_point(
         return normalize_taiwan_symbol(
             taiwan_row_value(row, fields, "代號", "證券代號", "股票代號")
             if fields and fields != ["placeholder"]
-            else _row_at(row, 0)
+            else row_at(row, 0)
         )
 
     return _scan_rows_for_symbol(
@@ -1510,15 +1512,15 @@ def _parse_twse_margin_row(
 
     if len(row) <= 12:
         return None
-    symbol = normalize_taiwan_symbol(_row_at(row, 0))
+    symbol = normalize_taiwan_symbol(row_at(row, 0))
     if symbol is None:
         return None
     return _build_margin_point(
         record_date=record_date,
         symbol=symbol,
-        name=str(_row_at(row, 1) or "").strip(),
-        margin_balance_lots=_parse_lots_float(_row_at(row, 6)),
-        short_margin_balance_lots=_parse_lots_float(_row_at(row, 12)),
+        name=str(row_at(row, 1) or "").strip(),
+        margin_balance_lots=_parse_lots_float(row_at(row, 6)),
+        short_margin_balance_lots=_parse_lots_float(row_at(row, 12)),
     )
 
 
@@ -1757,8 +1759,8 @@ def _parse_borrowed_short_row(
     if symbol is None:
         return None
     name = str(taiwan_row_value_at(row, name_index) or "").strip()
-    current_balance_shares = _parse_share_int(taiwan_row_value_at(row, current_balance_index))
-    previous_balance_shares = _parse_share_int(taiwan_row_value_at(row, previous_balance_index))
+    current_balance_shares = parse_share_int(taiwan_row_value_at(row, current_balance_index))
+    previous_balance_shares = parse_share_int(taiwan_row_value_at(row, previous_balance_index))
     if current_balance_shares is None:
         return None
     return _BorrowedShortPoint(
@@ -1935,19 +1937,6 @@ def _parse_price_float(value: object) -> float | None:
     if numeric is None:
         return None
     return float(numeric)
-
-
-def _parse_share_int(value: object) -> int | None:
-    numeric = parse_taiwan_number(value)
-    if numeric is None:
-        return None
-    return int(numeric)
-
-
-def _row_at(row: Sequence[object], index: int) -> object | None:
-    if index < 0 or index >= len(row):
-        return None
-    return row[index]
 
 
 def parse_all_margin_short_records(
@@ -2137,13 +2126,6 @@ def _response_source(market: TaiwanMarket, *, served_from_store_only: bool) -> s
     return base
 
 
-def _read_path_window_days() -> int:
-    """Freshness + live probe window; aligned with the #97 recent refresh window."""
-    from app.core.config import settings
-
-    return max(settings.taiwan_market_data_refresh_recent_days, 1)
-
-
 def _record_from_stored_row(row: TaiwanMarginShortDaily) -> TaiwanMarginShortRecord:
     return TaiwanMarginShortRecord(
         date=row.date.isoformat(),
@@ -2173,7 +2155,7 @@ def _stored_history_is_fresh(
         latest_date = date.fromisoformat(history[-1].date)
     except ValueError:
         return False
-    age_days = max_age_days if max_age_days is not None else _read_path_window_days()
+    age_days = max_age_days if max_age_days is not None else read_path_window_days()
     return latest_date >= start_date - timedelta(days=age_days)
 
 
@@ -2202,16 +2184,6 @@ def _merge_history(
     if len(merged) <= requested_days:
         return merged
     return merged[-requested_days:]
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
-def _default_quote_source() -> QuoteService:
-    from app.services.quote_service import quote_service
-
-    return quote_service
 
 
 tw_margin_short_service = TaiwanMarginShortService()
