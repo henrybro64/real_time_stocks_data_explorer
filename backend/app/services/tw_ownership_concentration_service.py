@@ -17,10 +17,11 @@ instead of treating a parse break as “not published.”
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 import threading
 from typing import Literal
@@ -68,6 +69,7 @@ from app.services.tdcc_shareholding import (
     parse_tdcc_qry_stock_html,
     parse_tdcc_shareholding_csv,
 )
+from app.services.coerce import optional_float
 
 OwnershipRange = Literal["3M", "6M", "1Y"]
 TaiwanBoard = Literal["TWSE", "TPEx"]
@@ -213,6 +215,21 @@ class _ForeignCollectionResult:
     reason: str | None
 
 
+@dataclass
+class _ForeignProbeState:
+    stock_id: str
+    symbol: str
+    board: TaiwanBoard
+    # Cache unique probe-date payloads within this compute.
+    probe_cache: dict[date, object] = field(default_factory=dict)
+    probes_used: int = 0
+    saw_error: bool = False
+    saw_schema_error: bool = False
+    saw_loaded_table: bool = False
+    saw_symbol_absent: bool = False
+    saw_no_data: bool = False
+
+
 TdccHistoryFetcher = Callable[[str, date, date], list[TdccConcentrationPoint]]
 # (probe_date, board) -> symbol -> ownership %; None means official no_data.
 ForeignOwnershipFetcher = Callable[[date, TaiwanBoard], dict[str, float] | None]
@@ -273,11 +290,7 @@ class TwOwnershipConcentrationService:
         now = self._now_provider()
         cache_key = (stock_id, requested_range)
         cached = self._result_cache.get(cache_key)
-        if cached is not None and now - cached.cached_at < _soft_ttl_for(
-            cached.result,
-            complete_ttl=self._result_cache_ttl,
-            incomplete_ttl=self._incomplete_result_cache_ttl,
-        ):
+        if cached is not None and self._is_fresh(cached.result, cached.cached_at, now):
             logger.info(
                 "tw_ownership_concentration cache_hit stock_id=%s range=%s",
                 stock_id,
@@ -297,22 +310,11 @@ class TwOwnershipConcentrationService:
             )
             return _as_stale(cached.result)
 
-        redis_payload = get_cached_json(ownership_cache_key(stock_id, requested_range))
-        redis_cached_at = parse_cached_at(redis_payload) if redis_payload else None
-        redis_result = (
-            _result_from_redis_payload(redis_payload)
-            if redis_payload is not None
-            else None
-        )
+        redis_result, redis_cached_at = _load_redis_result(stock_id, requested_range)
         if (
             redis_result is not None
             and redis_cached_at is not None
-            and now - redis_cached_at
-            < _soft_ttl_for(
-                redis_result,
-                complete_ttl=self._result_cache_ttl,
-                incomplete_ttl=self._incomplete_result_cache_ttl,
-            )
+            and self._is_fresh(redis_result, redis_cached_at, now)
         ):
             self._result_cache[cache_key] = _OwnershipCacheEntry(
                 cached_at=redis_cached_at,
@@ -328,55 +330,39 @@ class TwOwnershipConcentrationService:
         try:
             result = self._compute(stock_id, requested_range=requested_range, now=now)
         except Exception:
-            if cached is not None:
-                logger.warning(
-                    "tw_ownership_concentration stale_fallback stock_id=%s range=%s",
-                    stock_id,
-                    requested_range,
-                )
-                stale_result = _as_stale(cached.result)
-                self._result_cache[cache_key] = _OwnershipCacheEntry(
-                    cached_at=cached.cached_at,
-                    result=stale_result,
-                    last_failure_at=now,
-                )
-                return stale_result
-            if redis_result is not None:
-                logger.warning(
-                    "tw_ownership_concentration redis_stale_fallback stock_id=%s range=%s",
-                    stock_id,
-                    requested_range,
-                )
-                stale_result = _as_stale(redis_result)
-                self._result_cache[cache_key] = _OwnershipCacheEntry(
-                    cached_at=redis_cached_at or now,
-                    result=stale_result,
-                    last_failure_at=now,
-                )
-                return stale_result
-            raise
+            fallback = self._stale_fallback_after_failure(
+                cache_key,
+                cached=cached,
+                redis_result=redis_result,
+                redis_cached_at=redis_cached_at,
+                now=now,
+            )
+            if fallback is None:
+                raise
+            return fallback
 
         if _is_incomplete(result):
-            complete_cached = None
-            if cached is not None and _is_complete(cached.result):
-                complete_cached = cached.result
-            elif redis_result is not None and _is_complete(redis_result):
-                complete_cached = redis_result
-            if complete_cached is not None:
-                logger.info(
-                    "tw_ownership_concentration stale_complete_fallback stock_id=%s range=%s",
-                    stock_id,
-                    requested_range,
-                )
-                stale_complete = _as_stale(complete_cached)
-                # Keep the complete entry; do not overwrite with incomplete.
-                self._result_cache[cache_key] = _OwnershipCacheEntry(
-                    cached_at=cached.cached_at if cached is not None else (redis_cached_at or now),
-                    result=stale_complete,
-                    last_failure_at=now,
-                )
+            stale_complete = self._stale_complete_fallback(
+                cache_key,
+                cached=cached,
+                redis_result=redis_result,
+                redis_cached_at=redis_cached_at,
+                now=now,
+            )
+            if stale_complete is not None:
                 return stale_complete
 
+        self._store_result(cache_key, result, now=now)
+        return result
+
+    def _store_result(
+        self,
+        cache_key: tuple[str, OwnershipRange],
+        result: TaiwanOwnershipConcentrationResult,
+        *,
+        now: datetime,
+    ) -> None:
+        stock_id, requested_range = cache_key
         redis_ttl = (
             _INCOMPLETE_REDIS_HARD_TTL if _is_incomplete(result) else _REDIS_HARD_TTL
         )
@@ -393,7 +379,87 @@ class TwOwnershipConcentrationService:
             ttl_seconds=int(redis_ttl.total_seconds()),
             payload=_result_to_redis_payload(result, cached_at=now),
         )
-        return result
+
+    def _is_fresh(
+        self,
+        result: TaiwanOwnershipConcentrationResult,
+        cached_at: datetime,
+        now: datetime,
+    ) -> bool:
+        return now - cached_at < _soft_ttl_for(
+            result,
+            complete_ttl=self._result_cache_ttl,
+            incomplete_ttl=self._incomplete_result_cache_ttl,
+        )
+
+    def _stale_fallback_after_failure(
+        self,
+        cache_key: tuple[str, OwnershipRange],
+        *,
+        cached: _OwnershipCacheEntry | None,
+        redis_result: TaiwanOwnershipConcentrationResult | None,
+        redis_cached_at: datetime | None,
+        now: datetime,
+    ) -> TaiwanOwnershipConcentrationResult | None:
+        stock_id, requested_range = cache_key
+        if cached is not None:
+            logger.warning(
+                "tw_ownership_concentration stale_fallback stock_id=%s range=%s",
+                stock_id,
+                requested_range,
+            )
+            stale_result = _as_stale(cached.result)
+            self._result_cache[cache_key] = _OwnershipCacheEntry(
+                cached_at=cached.cached_at,
+                result=stale_result,
+                last_failure_at=now,
+            )
+            return stale_result
+        if redis_result is not None:
+            logger.warning(
+                "tw_ownership_concentration redis_stale_fallback stock_id=%s range=%s",
+                stock_id,
+                requested_range,
+            )
+            stale_result = _as_stale(redis_result)
+            self._result_cache[cache_key] = _OwnershipCacheEntry(
+                cached_at=redis_cached_at or now,
+                result=stale_result,
+                last_failure_at=now,
+            )
+            return stale_result
+        return None
+
+    def _stale_complete_fallback(
+        self,
+        cache_key: tuple[str, OwnershipRange],
+        *,
+        cached: _OwnershipCacheEntry | None,
+        redis_result: TaiwanOwnershipConcentrationResult | None,
+        redis_cached_at: datetime | None,
+        now: datetime,
+    ) -> TaiwanOwnershipConcentrationResult | None:
+        stock_id, requested_range = cache_key
+        complete_cached = None
+        if cached is not None and _is_complete(cached.result):
+            complete_cached = cached.result
+        elif redis_result is not None and _is_complete(redis_result):
+            complete_cached = redis_result
+        if complete_cached is None:
+            return None
+        logger.info(
+            "tw_ownership_concentration stale_complete_fallback stock_id=%s range=%s",
+            stock_id,
+            requested_range,
+        )
+        stale_complete = _as_stale(complete_cached)
+        # Keep the complete entry; do not overwrite with incomplete.
+        self._result_cache[cache_key] = _OwnershipCacheEntry(
+            cached_at=cached.cached_at if cached is not None else (redis_cached_at or now),
+            result=stale_complete,
+            last_failure_at=now,
+        )
+        return stale_complete
 
     def _compute(
         self,
@@ -561,15 +627,7 @@ class TwOwnershipConcentrationService:
                 reason="no_tdcc_dates",
             )
 
-        # Cache unique probe-date payloads within this compute.
-        probe_cache: dict[date, object] = {}
-        probes_used = 0
-        saw_error = False
-        saw_schema_error = False
-        saw_loaded_table = False
-        saw_symbol_absent = False
-        saw_no_data = False
-
+        state = _ForeignProbeState(stock_id=stock_id, symbol=symbol, board=board)
         for tdcc_iso in tdcc_dates:
             check_collector_deadline()
             try:
@@ -577,115 +635,10 @@ class TwOwnershipConcentrationService:
             except ValueError:
                 continue
 
-            resolved_percent: float | None = None
-            resolved_date: date | None = None
-            null_reason: str | None = None
-
-            for offset in range(self._foreign_lookback_days + 1):
-                if probes_used >= self._max_foreign_probes and (
-                    (tdcc_date - timedelta(days=offset)) not in probe_cache
-                ):
-                    null_reason = "probe_budget_exhausted"
-                    break
-
-                probe_date = tdcc_date - timedelta(days=offset)
-                if probe_date not in probe_cache:
-                    if probes_used >= self._max_foreign_probes:
-                        null_reason = "probe_budget_exhausted"
-                        break
-                    check_collector_deadline()
-                    probes_used += 1
-                    try:
-                        payload_map = self._foreign_ownership_fetcher(probe_date, board)
-                        probe_cache[probe_date] = payload_map
-                    except ForeignOwnershipSchemaError as exc:
-                        saw_error = True
-                        saw_schema_error = True
-                        probe_cache[probe_date] = _PROBE_ERROR
-                        logger.warning(
-                            "tw_ownership_concentration foreign_probe "
-                            "stock_id=%s symbol=%s board=%s requested_date=%s "
-                            "resolved_date=%s result=schema_error null_reason=%s",
-                            stock_id,
-                            symbol,
-                            board,
-                            tdcc_iso,
-                            probe_date.isoformat(),
-                            str(exc) or type(exc).__name__,
-                        )
-                        continue
-                    except (OSError, ValueError, RuntimeError) as exc:
-                        saw_error = True
-                        probe_cache[probe_date] = _PROBE_ERROR
-                        logger.warning(
-                            "tw_ownership_concentration foreign_probe "
-                            "stock_id=%s symbol=%s board=%s requested_date=%s "
-                            "resolved_date=%s result=error null_reason=%s",
-                            stock_id,
-                            symbol,
-                            board,
-                            tdcc_iso,
-                            probe_date.isoformat(),
-                            type(exc).__name__,
-                        )
-                        continue
-
-                cached_payload = probe_cache[probe_date]
-                if cached_payload is _PROBE_ERROR:
-                    saw_error = True
-                    null_reason = "upstream_error"
-                    continue
-                if cached_payload is None:
-                    saw_no_data = True
-                    null_reason = "no_data"
-                    logger.info(
-                        "tw_ownership_concentration foreign_probe "
-                        "stock_id=%s symbol=%s board=%s requested_date=%s "
-                        "resolved_date=%s result=no_data",
-                        stock_id,
-                        symbol,
-                        board,
-                        tdcc_iso,
-                        probe_date.isoformat(),
-                    )
-                    continue
-
-                saw_loaded_table = True
-                assert isinstance(cached_payload, dict)
-                percent = lookup_foreign_percent(cached_payload, symbol)
-                if percent is None:
-                    saw_symbol_absent = True
-                    null_reason = "symbol_absent"
-                    logger.info(
-                        "tw_ownership_concentration foreign_probe "
-                        "stock_id=%s symbol=%s board=%s requested_date=%s "
-                        "resolved_date=%s result=miss null_reason=symbol_absent",
-                        stock_id,
-                        symbol,
-                        board,
-                        tdcc_iso,
-                        probe_date.isoformat(),
-                    )
-                    # Published table omitted this security — do not attach an
-                    # older day's % to the TDCC date (holiday lookback is only
-                    # for official no_data / missing tables).
-                    break
-
-                resolved_percent = percent
-                resolved_date = probe_date
-                logger.info(
-                    "tw_ownership_concentration foreign_probe "
-                    "stock_id=%s symbol=%s board=%s requested_date=%s "
-                    "resolved_date=%s result=hit",
-                    stock_id,
-                    symbol,
-                    board,
-                    tdcc_iso,
-                    probe_date.isoformat(),
-                )
-                break
-
-            if resolved_percent is not None and resolved_date is not None:
+            resolved_percent, null_reason = self._resolve_foreign_percent(
+                state, tdcc_iso=tdcc_iso, tdcc_date=tdcc_date
+            )
+            if resolved_percent is not None:
                 results[tdcc_iso] = resolved_percent
             elif null_reason is not None:
                 logger.info(
@@ -699,50 +652,138 @@ class TwOwnershipConcentrationService:
                     null_reason,
                 )
 
-        if results:
-            if saw_error:
-                # Some dates resolved, but others hit schema/upstream failures —
-                # keep usable points and mark incomplete for short TTL / UI.
-                return _ForeignCollectionResult(
-                    by_tdcc_date=results,
-                    status="available",
-                    reason="partial_upstream_error",
+        return _foreign_collection_outcome(results, state)
+
+    def _resolve_foreign_percent(
+        self,
+        state: _ForeignProbeState,
+        *,
+        tdcc_iso: str,
+        tdcc_date: date,
+    ) -> tuple[float | None, str | None]:
+        """Walk the lookback window for one TDCC date; returns ``(percent, null_reason)``."""
+        null_reason: str | None = None
+        for offset in range(self._foreign_lookback_days + 1):
+            probe_date = tdcc_date - timedelta(days=offset)
+            load = self._load_foreign_probe(state, tdcc_iso=tdcc_iso, probe_date=probe_date)
+            if load == "exhausted":
+                return None, "probe_budget_exhausted"
+            if load == "failed":
+                continue
+
+            cached_payload = state.probe_cache[probe_date]
+            if cached_payload is _PROBE_ERROR:
+                state.saw_error = True
+                null_reason = "upstream_error"
+                continue
+            if cached_payload is None:
+                state.saw_no_data = True
+                null_reason = "no_data"
+                logger.info(
+                    "tw_ownership_concentration foreign_probe "
+                    "stock_id=%s symbol=%s board=%s requested_date=%s "
+                    "resolved_date=%s result=no_data",
+                    state.stock_id,
+                    state.symbol,
+                    state.board,
+                    tdcc_iso,
+                    probe_date.isoformat(),
                 )
-            return _ForeignCollectionResult(
-                by_tdcc_date=results,
-                status="available",
-                reason=None,
+                continue
+
+            state.saw_loaded_table = True
+            assert isinstance(cached_payload, dict)
+            percent = lookup_foreign_percent(cached_payload, state.symbol)
+            if percent is None:
+                state.saw_symbol_absent = True
+                logger.info(
+                    "tw_ownership_concentration foreign_probe "
+                    "stock_id=%s symbol=%s board=%s requested_date=%s "
+                    "resolved_date=%s result=miss null_reason=symbol_absent",
+                    state.stock_id,
+                    state.symbol,
+                    state.board,
+                    tdcc_iso,
+                    probe_date.isoformat(),
+                )
+                # Published table omitted this security — do not attach an
+                # older day's % to the TDCC date (holiday lookback is only
+                # for official no_data / missing tables).
+                return None, "symbol_absent"
+
+            logger.info(
+                "tw_ownership_concentration foreign_probe "
+                "stock_id=%s symbol=%s board=%s requested_date=%s "
+                "resolved_date=%s result=hit",
+                state.stock_id,
+                state.symbol,
+                state.board,
+                tdcc_iso,
+                probe_date.isoformat(),
             )
-        if saw_error and not saw_loaded_table:
-            return _ForeignCollectionResult(
-                by_tdcc_date={},
-                status="temporarily_unavailable",
-                reason="schema_error" if saw_schema_error else "upstream_timeout",
+            return percent, None
+        return None, null_reason
+
+    def _load_foreign_probe(
+        self,
+        state: _ForeignProbeState,
+        *,
+        tdcc_iso: str,
+        probe_date: date,
+    ) -> Literal["ready", "failed", "exhausted"]:
+        if probe_date in state.probe_cache:
+            return "ready"
+        if state.probes_used >= self._max_foreign_probes:
+            return "exhausted"
+        if self._probe_foreign_table(state, tdcc_iso=tdcc_iso, probe_date=probe_date):
+            return "ready"
+        return "failed"
+
+    def _probe_foreign_table(
+        self,
+        state: _ForeignProbeState,
+        *,
+        tdcc_iso: str,
+        probe_date: date,
+    ) -> bool:
+        """Fetch one probe date into ``state.probe_cache``; False when the fetch failed."""
+        check_collector_deadline()
+        state.probes_used += 1
+        try:
+            payload_map = self._foreign_ownership_fetcher(probe_date, state.board)
+            state.probe_cache[probe_date] = payload_map
+        except ForeignOwnershipSchemaError as exc:
+            state.saw_error = True
+            state.saw_schema_error = True
+            state.probe_cache[probe_date] = _PROBE_ERROR
+            logger.warning(
+                "tw_ownership_concentration foreign_probe "
+                "stock_id=%s symbol=%s board=%s requested_date=%s "
+                "resolved_date=%s result=schema_error null_reason=%s",
+                state.stock_id,
+                state.symbol,
+                state.board,
+                tdcc_iso,
+                probe_date.isoformat(),
+                str(exc) or type(exc).__name__,
             )
-        if saw_loaded_table and saw_symbol_absent:
-            # Inclusive MI_QFIIS ALL / TPEx QFII still omit some instruments.
-            return _ForeignCollectionResult(
-                by_tdcc_date={},
-                status="not_published",
-                reason="symbol_absent",
+            return False
+        except (OSError, ValueError, RuntimeError) as exc:
+            state.saw_error = True
+            state.probe_cache[probe_date] = _PROBE_ERROR
+            logger.warning(
+                "tw_ownership_concentration foreign_probe "
+                "stock_id=%s symbol=%s board=%s requested_date=%s "
+                "resolved_date=%s result=error null_reason=%s",
+                state.stock_id,
+                state.symbol,
+                state.board,
+                tdcc_iso,
+                probe_date.isoformat(),
+                type(exc).__name__,
             )
-        if saw_no_data and not saw_loaded_table:
-            return _ForeignCollectionResult(
-                by_tdcc_date={},
-                status="no_data_for_period",
-                reason="upstream_no_data",
-            )
-        if saw_error:
-            return _ForeignCollectionResult(
-                by_tdcc_date={},
-                status="temporarily_unavailable",
-                reason="upstream_error",
-            )
-        return _ForeignCollectionResult(
-            by_tdcc_date={},
-            status="no_data_for_period",
-            reason="foreign_empty",
-        )
+            return False
+        return True
 
     def _safe_closes(self, stock_id: str, requested_range: OwnershipRange) -> _CloseHistoryLoad:
         try:
@@ -771,6 +812,56 @@ class TwOwnershipConcentrationService:
             return {}
         _stock, candles = loaded
         return _closes_from_candles(candles)
+
+
+def _foreign_collection_outcome(
+    results: dict[str, float],
+    state: _ForeignProbeState,
+) -> _ForeignCollectionResult:
+    if results:
+        if state.saw_error:
+            # Some dates resolved, but others hit schema/upstream failures —
+            # keep usable points and mark incomplete for short TTL / UI.
+            return _ForeignCollectionResult(
+                by_tdcc_date=results,
+                status="available",
+                reason="partial_upstream_error",
+            )
+        return _ForeignCollectionResult(
+            by_tdcc_date=results,
+            status="available",
+            reason=None,
+        )
+    if state.saw_error and not state.saw_loaded_table:
+        return _ForeignCollectionResult(
+            by_tdcc_date={},
+            status="temporarily_unavailable",
+            reason="schema_error" if state.saw_schema_error else "upstream_timeout",
+        )
+    if state.saw_loaded_table and state.saw_symbol_absent:
+        # Inclusive MI_QFIIS ALL / TPEx QFII still omit some instruments.
+        return _ForeignCollectionResult(
+            by_tdcc_date={},
+            status="not_published",
+            reason="symbol_absent",
+        )
+    if state.saw_no_data and not state.saw_loaded_table:
+        return _ForeignCollectionResult(
+            by_tdcc_date={},
+            status="no_data_for_period",
+            reason="upstream_no_data",
+        )
+    if state.saw_error:
+        return _ForeignCollectionResult(
+            by_tdcc_date={},
+            status="temporarily_unavailable",
+            reason="upstream_error",
+        )
+    return _ForeignCollectionResult(
+        by_tdcc_date={},
+        status="no_data_for_period",
+        reason="foreign_empty",
+    )
 
 
 def normalize_ownership_symbol(value: object) -> str | None:
@@ -960,6 +1051,63 @@ def _result_to_redis_payload(
     }
 
 
+def _load_redis_result(
+    stock_id: str,
+    requested_range: OwnershipRange,
+) -> tuple[TaiwanOwnershipConcentrationResult | None, datetime | None]:
+    redis_payload = get_cached_json(ownership_cache_key(stock_id, requested_range))
+    redis_cached_at = parse_cached_at(redis_payload) if redis_payload else None
+    redis_result = (
+        _result_from_redis_payload(redis_payload)
+        if redis_payload is not None
+        else None
+    )
+    return redis_result, redis_cached_at
+
+
+def _point_from_redis(item: dict) -> TaiwanOwnershipConcentrationPoint:
+    return TaiwanOwnershipConcentrationPoint(
+        date=item["date"],
+        holders_400_lots_or_more_percent=optional_float(
+            item.get("holders400LotsOrMorePercent")
+        ),
+        foreign_ownership_percent=optional_float(item.get("foreignOwnershipPercent")),
+        investment_trust_ownership_percent=optional_float(
+            item.get("investmentTrustOwnershipPercent")
+        ),
+        dealer_ownership_percent=optional_float(item.get("dealerOwnershipPercent")),
+        director_ownership_percent=optional_float(item.get("directorOwnershipPercent")),
+        weekly_close=optional_float(item.get("weeklyClose")),
+    )
+
+
+def _data_status_from_redis(
+    raw_status: object,
+    points: list[TaiwanOwnershipConcentrationPoint],
+) -> OwnershipDataStatus:
+    if isinstance(raw_status, dict):
+        return OwnershipDataStatus(
+            tdcc=_component_from_redis(raw_status.get("tdcc")),
+            foreign_ownership=_component_from_redis(raw_status.get("foreignOwnership")),
+            weekly_close=_component_from_redis(raw_status.get("weeklyClose")),
+        )
+    # Legacy cache entries without dataStatus: infer conservatively.
+    has_holders = any(p.holders_400_lots_or_more_percent is not None for p in points)
+    has_foreign = any(p.foreign_ownership_percent is not None for p in points)
+    has_close = any(p.weekly_close is not None for p in points)
+    return OwnershipDataStatus(
+        tdcc=OwnershipComponentState(
+            status="available" if has_holders else "no_data_for_period"
+        ),
+        foreign_ownership=OwnershipComponentState(
+            status="available" if has_foreign else "no_data_for_period"
+        ),
+        weekly_close=OwnershipComponentState(
+            status="available" if has_close else "no_data_for_period"
+        ),
+    )
+
+
 def _result_from_redis_payload(payload: dict) -> TaiwanOwnershipConcentrationResult | None:
     stock_id = payload.get("stockId")
     range_name = payload.get("range")
@@ -968,51 +1116,15 @@ def _result_from_redis_payload(payload: dict) -> TaiwanOwnershipConcentrationRes
     raw_points = payload.get("points")
     if not isinstance(raw_points, list):
         return None
-    points: list[TaiwanOwnershipConcentrationPoint] = []
-    for item in raw_points:
-        if not isinstance(item, dict) or not isinstance(item.get("date"), str):
-            continue
-        points.append(
-            TaiwanOwnershipConcentrationPoint(
-                date=item["date"],
-                holders_400_lots_or_more_percent=_optional_float(
-                    item.get("holders400LotsOrMorePercent")
-                ),
-                foreign_ownership_percent=_optional_float(item.get("foreignOwnershipPercent")),
-                investment_trust_ownership_percent=_optional_float(
-                    item.get("investmentTrustOwnershipPercent")
-                ),
-                dealer_ownership_percent=_optional_float(item.get("dealerOwnershipPercent")),
-                director_ownership_percent=_optional_float(item.get("directorOwnershipPercent")),
-                weekly_close=_optional_float(item.get("weeklyClose")),
-            )
-        )
+    points = [
+        _point_from_redis(item)
+        for item in raw_points
+        if isinstance(item, dict) and isinstance(item.get("date"), str)
+    ]
     as_of = payload.get("asOf")
     source = payload.get("source")
     currency = payload.get("currency")
-    raw_status = payload.get("dataStatus")
-    if isinstance(raw_status, dict):
-        data_status = OwnershipDataStatus(
-            tdcc=_component_from_redis(raw_status.get("tdcc")),
-            foreign_ownership=_component_from_redis(raw_status.get("foreignOwnership")),
-            weekly_close=_component_from_redis(raw_status.get("weeklyClose")),
-        )
-    else:
-        # Legacy cache entries without dataStatus: infer conservatively.
-        has_holders = any(p.holders_400_lots_or_more_percent is not None for p in points)
-        has_foreign = any(p.foreign_ownership_percent is not None for p in points)
-        has_close = any(p.weekly_close is not None for p in points)
-        data_status = OwnershipDataStatus(
-            tdcc=OwnershipComponentState(
-                status="available" if has_holders else "no_data_for_period"
-            ),
-            foreign_ownership=OwnershipComponentState(
-                status="available" if has_foreign else "no_data_for_period"
-            ),
-            weekly_close=OwnershipComponentState(
-                status="available" if has_close else "no_data_for_period"
-            ),
-        )
+    data_status = _data_status_from_redis(payload.get("dataStatus"), points)
     return TaiwanOwnershipConcentrationResult(
         stock_id=stock_id,
         range=range_name,  # type: ignore[arg-type]
@@ -1023,15 +1135,6 @@ def _result_from_redis_payload(payload: dict) -> TaiwanOwnershipConcentrationRes
         data_status=data_status,
         currency=currency if isinstance(currency, str) else "TWD",
     )
-
-
-def _optional_float(value: object) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
 
 
 def clear_tdcc_open_data_cache() -> None:
@@ -1046,13 +1149,21 @@ def _parse_tdcc_open_data_publication_date(csv_body: str) -> str:
     for line in csv_body.splitlines()[:5]:
         cells = [cell.strip().strip('"') for cell in line.split(",")]
         for cell in cells:
-            if len(cell) >= 8 and cell[:4].isdigit():
-                normalized = cell.replace("/", "-")
-                if len(normalized) >= 10 and normalized[4] == "-" and normalized[7] == "-":
-                    return normalized[:10]
-                digits = "".join(ch for ch in cell if ch.isdigit())
-                if len(digits) >= 8:
-                    return f"{digits[0:4]}-{digits[4:6]}-{digits[6:8]}"
+            publication = _publication_date_from_cell(cell)
+            if publication:
+                return publication
+    return ""
+
+
+def _publication_date_from_cell(cell: str) -> str:
+    if len(cell) < 8 or not cell[:4].isdigit():
+        return ""
+    normalized = cell.replace("/", "-")
+    if len(normalized) >= 10 and normalized[4] == "-" and normalized[7] == "-":
+        return normalized[:10]
+    digits = "".join(ch for ch in cell if ch.isdigit())
+    if len(digits) >= 8:
+        return f"{digits[0:4]}-{digits[4:6]}-{digits[6:8]}"
     return ""
 
 
@@ -1067,61 +1178,39 @@ def _fetch_tdcc_open_data_csv() -> str:
     with _tdcc_open_data_lock:
         now = time.monotonic()
         cached = _tdcc_open_data_cache
-        if cached is not None:
-            cached_at, _pub, body = cached
-            if now - cached_at < _TDCC_OPEN_DATA_CACHE_TTL_SECONDS:
-                try:
-                    from app.services.http_client import record_provider_budget_event
+        if cached is not None and now - cached[0] < _TDCC_OPEN_DATA_CACHE_TTL_SECONDS:
+            with contextlib.suppress(Exception):
+                from app.services.http_client import record_provider_budget_event
 
-                    record_provider_budget_event("tdcc", cache_hits=1)
-                except Exception:  # noqa: BLE001
-                    pass
-                return body
+                record_provider_budget_event("tdcc", cache_hits=1)
+            return cached[2]
 
-        last_error: Exception | None = None
-        body = ""
-        for attempt in range(_TDCC_OPEN_DATA_MAX_ATTEMPTS):
-            check_collector_deadline()
-            try:
-                timeout = capped_request_timeout_seconds(_TDCC_OPEN_DATA_TIMEOUT_SECONDS)
-            except CollectorDeadlineExceeded:
-                raise
-            # Retries=0: we own the attempt loop so the deadline can stop us.
-            try:
-                body = fetch_text(
-                    _TDCC_OPEN_DATA_URL,
-                    params={"id": "1-5"},
-                    timeout_seconds=timeout,
-                    retries=0,
-                    encoding="utf-8-sig",
-                    provider_name="tdcc",
-                    operation_name="tdcc_shareholding_open_data",
-                    resource_id="1-5",
-                )
-                break
-            except (OSError, RuntimeError, HttpFetchError, CollectorDeadlineExceeded) as exc:
-                last_error = exc
-                if isinstance(exc, CollectorDeadlineExceeded):
-                    raise
-                if attempt + 1 >= _TDCC_OPEN_DATA_MAX_ATTEMPTS:
-                    raise
-                continue
-        else:
-            if last_error is not None:
-                raise last_error
-            raise RuntimeError("tdcc_open_data_fetch_failed")
-
+        body = _download_tdcc_open_data_csv()
         publication = _parse_tdcc_open_data_publication_date(body)
-        if (
-            cached is not None
-            and publication
-            and cached[1]
-            and publication != cached[1]
-        ):
-            # Publication moved — keep the fresh body (already fetched).
-            pass
         _tdcc_open_data_cache = (time.monotonic(), publication, body)
         return body
+
+
+def _download_tdcc_open_data_csv() -> str:
+    for attempt in range(_TDCC_OPEN_DATA_MAX_ATTEMPTS):
+        check_collector_deadline()
+        timeout = capped_request_timeout_seconds(_TDCC_OPEN_DATA_TIMEOUT_SECONDS)
+        # Retries=0: we own the attempt loop so the deadline can stop us.
+        try:
+            return fetch_text(
+                _TDCC_OPEN_DATA_URL,
+                params={"id": "1-5"},
+                timeout_seconds=timeout,
+                retries=0,
+                encoding="utf-8-sig",
+                provider_name="tdcc",
+                operation_name="tdcc_shareholding_open_data",
+                resource_id="1-5",
+            )
+        except (OSError, RuntimeError):
+            if attempt + 1 >= _TDCC_OPEN_DATA_MAX_ATTEMPTS:
+                raise
+    raise RuntimeError("tdcc_open_data_fetch_failed")
 
 
 def _fetch_tdcc_portal_history(
@@ -1179,36 +1268,12 @@ def _portal_request_with_retries(
     for attempt in range(attempts):
         check_collector_deadline()
         try:
-            request_timeout = httpx.Timeout(
-                capped_request_timeout_seconds(_PORTAL_TIMEOUT_SECONDS)
-            )
-            if method == "GET":
-                response = client.get(url, timeout=request_timeout)
-            else:
-                response = client.post(url, data=data, timeout=request_timeout)
-            if response.status_code in _PORTAL_RETRYABLE_STATUS_CODES:
-                retry_after = parse_retry_after_seconds(response.headers.get("retry-after"))
-                raise HttpFetchError(
-                    f"Retryable HTTP {response.status_code} from {url}",
-                    status_code=response.status_code,
-                    content_type=response.headers.get("content-type"),
-                    classification="rate_limited" if response.status_code == 429 else "http_error",
-                    retry_after_seconds=retry_after,
-                )
-            response.raise_for_status()
-            return response
+            return _portal_send(client, method=method, url=url, data=data)
         except CollectorDeadlineExceeded:
             raise
         except (httpx.HTTPError, HttpFetchError) as exc:
             last_error = exc
-            status_code = None
-            retry_after = None
-            if isinstance(exc, HttpFetchError):
-                status_code = exc.status_code
-                retry_after = exc.retry_after_seconds
-            elif isinstance(exc, httpx.HTTPStatusError):
-                status_code = exc.response.status_code
-                retry_after = parse_retry_after_seconds(exc.response.headers.get("retry-after"))
+            status_code, retry_after = _portal_error_retry_hints(exc)
             can_retry = attempt < attempts - 1 and (
                 status_code is None or status_code in _PORTAL_RETRYABLE_STATUS_CODES
             )
@@ -1228,6 +1293,45 @@ def _portal_request_with_retries(
             sleep_respecting_collector_deadline(sleep_seconds, sleep=time.sleep)
     assert last_error is not None
     raise last_error
+
+
+def _portal_send(
+    client: httpx.Client,
+    *,
+    method: Literal["GET", "POST"],
+    url: str,
+    data: dict[str, str] | None,
+) -> httpx.Response:
+    request_timeout = httpx.Timeout(capped_request_timeout_seconds(_PORTAL_TIMEOUT_SECONDS))
+    if method == "GET":
+        response = client.get(url, timeout=request_timeout)
+    else:
+        response = client.post(url, data=data, timeout=request_timeout)
+    if response.status_code in _PORTAL_RETRYABLE_STATUS_CODES:
+        retry_after = parse_retry_after_seconds(response.headers.get("retry-after"))
+        raise HttpFetchError(
+            f"Retryable HTTP {response.status_code} from {url}",
+            status_code=response.status_code,
+            content_type=response.headers.get("content-type"),
+            classification="rate_limited" if response.status_code == 429 else "http_error",
+            retry_after_seconds=retry_after,
+        )
+    response.raise_for_status()
+    return response
+
+
+def _portal_error_retry_hints(
+    exc: httpx.HTTPError | HttpFetchError,
+) -> tuple[int | None, float | None]:
+    """Return ``(status_code, retry_after_seconds)`` extracted from a portal failure."""
+    if isinstance(exc, HttpFetchError):
+        return exc.status_code, exc.retry_after_seconds
+    if isinstance(exc, httpx.HTTPStatusError):
+        return (
+            exc.response.status_code,
+            parse_retry_after_seconds(exc.response.headers.get("retry-after")),
+        )
+    return None, None
 
 
 def _portal_history_with_client(

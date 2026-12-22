@@ -16,7 +16,7 @@ Conventions (documented for reference matching):
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 from app.models.quote import CandleRecord
@@ -33,6 +33,7 @@ from app.services.tw_research.constants import (
     MIN_MONTHLY_BARS_FOR_MACD_KD,
     PRICE_BASIS,
 )
+from app.services.tw_research.coverage import candle_date
 
 PassStatus = Literal["pass", "fail", "unknown"]
 QualityStatus = Literal["ok", "insufficient_history", "unavailable"]
@@ -196,8 +197,8 @@ def assemble_monthly_candles(
 
     buckets: dict[tuple[int, int], list[CandleRecord]] = {}
     for candle in daily:
-        candle_date = _candle_date(candle)
-        key = (candle_date.year, candle_date.month)
+        day = candle_date(candle)
+        key = (day.year, day.month)
         if key == current_month:
             continue
         buckets.setdefault(key, []).append(candle)
@@ -232,8 +233,8 @@ def snapshot_from_candles(
             bar_count=0,
             calculated_at=calculated_at,
         )
-    first_bar = _candle_date(candles[0]).isoformat()
-    last_bar = _candle_date(candles[-1]).isoformat()
+    first_bar = candle_date(candles[0]).isoformat()
+    last_bar = candle_date(candles[-1]).isoformat()
     if len(candles) < min_bars:
         return _empty_snapshot(
             timeframe=timeframe,
@@ -377,10 +378,6 @@ def _empty_snapshot(
         last_bar_as_of=last_bar_as_of,
         calculated_at=calculated_at or datetime.now(UTC).isoformat(),
     )
-
-
-def _candle_date(candle: CandleRecord) -> date:
-    return datetime.fromisoformat(candle.time).date()
 
 
 def _month_end_iso(candle: CandleRecord) -> str:

@@ -26,6 +26,7 @@ from app.services.taiwan_signals_redis_cache import (
     set_cached_json,
 )
 from app.services.tw_profitability_yahoo import fetch_quarterly_income_statement
+from app.services.coerce import optional_float
 
 logger = logging.getLogger(__name__)
 
@@ -336,11 +337,11 @@ def _result_from_redis_payload(payload: dict) -> TaiwanProfitabilityResult | Non
             TaiwanProfitabilityPoint(
                 fiscal_quarter=fiscal,
                 period_end=period_end,
-                gross_margin_percent=_optional_float(item.get("grossMarginPercent")),
-                operating_margin_percent=_optional_float(item.get("operatingMarginPercent")),
-                pretax_margin_percent=_optional_float(item.get("pretaxMarginPercent")),
-                net_margin_percent=_optional_float(item.get("netMarginPercent")),
-                quarter_end_close=_optional_float(item.get("quarterEndClose")),
+                gross_margin_percent=optional_float(item.get("grossMarginPercent")),
+                operating_margin_percent=optional_float(item.get("operatingMarginPercent")),
+                pretax_margin_percent=optional_float(item.get("pretaxMarginPercent")),
+                net_margin_percent=optional_float(item.get("netMarginPercent")),
+                quarter_end_close=optional_float(item.get("quarterEndClose")),
             )
         )
     as_of = payload.get("asOf")
@@ -353,15 +354,6 @@ def _result_from_redis_payload(payload: dict) -> TaiwanProfitabilityResult | Non
         stale=False,
         points=tuple(points),
     )
-
-
-def _optional_float(value: object) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
 
 
 def build_profitability_points(
@@ -456,17 +448,7 @@ def _normalize_period_row_list(
 def _normalize_yfinance_statement(
     statement: Mapping[Any, Mapping[Any, Any]],
 ) -> dict[str, dict[str, float | None]]:
-    period_ends: set[str] = set()
-    labeled_rows: dict[str, Mapping[Any, Any]] = {}
-    for raw_label, series in statement.items():
-        label = str(raw_label).strip()
-        if not isinstance(series, Mapping):
-            continue
-        labeled_rows[label] = series
-        for period in series:
-            normalized = _period_end_key(period)
-            if normalized is not None:
-                period_ends.add(normalized)
+    labeled_rows, period_ends = _collect_statement_rows(statement)
 
     columns = {
         period: {
@@ -479,6 +461,35 @@ def _normalize_yfinance_statement(
         for period in period_ends
     }
 
+    for field, (_priority, series) in _select_best_series(labeled_rows).items():
+        for period, value in series.items():
+            period_end = _period_end_key(period)
+            if period_end is None or period_end not in columns:
+                continue
+            columns[period_end][field] = _as_float(value)
+    return columns
+
+
+def _collect_statement_rows(
+    statement: Mapping[Any, Mapping[Any, Any]],
+) -> tuple[dict[str, Mapping[Any, Any]], set[str]]:
+    period_ends: set[str] = set()
+    labeled_rows: dict[str, Mapping[Any, Any]] = {}
+    for raw_label, series in statement.items():
+        label = str(raw_label).strip()
+        if not isinstance(series, Mapping):
+            continue
+        labeled_rows[label] = series
+        for period in series:
+            normalized = _period_end_key(period)
+            if normalized is not None:
+                period_ends.add(normalized)
+    return labeled_rows, period_ends
+
+
+def _select_best_series(
+    labeled_rows: dict[str, Mapping[Any, Any]],
+) -> dict[str, tuple[int, Mapping[Any, Any]]]:
     # Prefer earlier aliases in each label tuple (e.g. Operating Income over EBIT).
     best_series: dict[str, tuple[int, Mapping[Any, Any]]] = {}
     for label, series in labeled_rows.items():
@@ -489,14 +500,7 @@ def _normalize_yfinance_statement(
         current = best_series.get(field)
         if current is None or priority < current[0]:
             best_series[field] = (priority, series)
-
-    for field, (_priority, series) in best_series.items():
-        for period, value in series.items():
-            period_end = _period_end_key(period)
-            if period_end is None or period_end not in columns:
-                continue
-            columns[period_end][field] = _as_float(value)
-    return columns
+    return best_series
 
 
 def convert_ytd_to_quarterly(

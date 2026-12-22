@@ -6,27 +6,52 @@ Cadence for [issue #236](https://github.com/henrybro64/real_time_stocks_data_exp
 
 | Field | Value |
 | --- | --- |
-| Date | 2026-10-07 |
-| Branch | `maintenance-cleanup-2026-10` |
-| Focus | Remove dead backend helpers and frontend exports found by `vulture` and `knip`, each confirmed by a repo-wide search |
-| Next suggested trigger | **~2026-12-01**, or sooner if another large feature cluster lands |
+| Date | 2026-12-21 |
+| Branches | `maintenance-cleanup-2026-12-dead-code` ([#400](https://github.com/henrybro64/real_time_stocks_data_explorer/pull/400)), `maintenance-cleanup-2026-12-dedup` ([#401](https://github.com/henrybro64/real_time_stocks_data_explorer/pull/401)) |
+| Focus | Tier A dead code + unused i18n keys; Tier D behavior-preserving dedup of identical helpers |
+| Next suggested trigger | **~2027-02-01**, or sooner if another large feature cluster lands |
 
 ### Removed in this pass
 
+Dead code (#400). Each item was confirmed by a repo-wide search, including string and dynamic uses.
+
 | Item | Evidence |
 | --- | --- |
-| `TaiwanMarketDataClient.fetch_twse_text` / `fetch_tpex_text` and the client's text-response path | No production callers; only tests used them. Every caller uses `fetch_*_data` (JSON). The cache-key test now covers the JSON path |
-| `RankingsArchiveService.any_settle_window_open` | Deprecated alias for `any_active_capture_window`; no callers |
-| `ArchiveCaptureTarget`, `RankingsArchiveService._provider_date_matches_target` | No references anywhere |
-| `RankingsExternalSource._read_cache` | No callers; `_read_cache_entry` remains |
-| `parse_tdcc_shareholding_rows` and its private row parsers | Production parses TDCC CSV and the QryStock HTML page only; the row parser was test-only |
-| `trim_moving_averages` | Test-only; `history_chart_service` aligns averages to the visible candles with `align_moving_averages_to_candles`. The warm-up assertion is kept against `build_moving_averages` |
-| `NewsService.select_for_analysis`, `fx_service._fetch_usd_twd_rate`, `tw_profitability_service._map_row_label` | One-line wrappers with no production callers; tests call the underlying functions |
-| Frontend `formatDateOnly` and the `isNullQuoteWarming` / `resolveWarmingTimeoutState` re-exports from `watchlistQuoteQuery.ts` | Unused per `knip`; callers import from `services/market-data/quoteWarming` directly |
+| `tw_provider` session-candle helpers, `TwResearchRepository.count_symbol_results` / `count_active_scan_batch_leases` / `fail_first_pass_job`, `ResearchRunStore` phase starters, `persistence.retention_cleanup`, `first_pass.collect_first_pass_for_universe`, institutional lots helpers, and small repository/auth helpers (about 416 backend lines) | No callers, or only test stubs. The stubs were removed and no test cases were deleted |
+| Legacy standalone-scan client functions in `frontend/src/services/api/twResearch.ts` and their `vi.fn` mocks | No production callers |
+| 15 frontend symbols un-exported; `BACKEND_QUOTE_REFRESHER_OPEN_POLL_MS` merged into `WATCHLIST_QUOTE_REFETCH_INTERVAL_OPEN_MS` | `knip` unused / duplicate export |
+| 52 i18n keys | `npm run i18n:unused` (new `frontend/scripts/find-unused-i18n-keys.mjs`): no reference in `src` or tests, no dynamic-prefix match |
 
-No docs were removed: every doc is linked, and their file paths and settings were checked against the code.
+Dedup (#401). Every move kept one copy and imported it, with no behavior change:
 
-**Verification (local, 2026-10-07):** `pytest backend/tests/unit` — 1330 passed (3 tests removed with the dead code); frontend `vitest` 425 passed; `tsc --noEmit` and `npm run build` passed. Integration tests skipped without `DATABASE_URL`.
+| Shared helper | Replaced copies |
+| --- | --- |
+| `schemas/stock.stock_to_response` | 7 identical StockRecord→StockResponse mappers (routes `themes`, `history`, `quotes`, `search`, `portfolio`, `alerts`; `rankings_service`) |
+| `schemas/quote.quote_to_response` (existing) | The `_quote_schema` wrappers in `routes/quotes.py` and `routes/portfolio.py` |
+| `quote_redis_cache.redis_get` / `redis_setex` | Private copies in `stock_analysis_redis_cache`, `taiwan_signals_redis_cache`, `rankings_external_source`, `tw_price_limit_rankings`; log labels unchanged |
+| `services/coerce.py` (`coerce_int`, `coerce_str`, `optional_float`) | Byte-identical copies in `stock_analysis_service`, `stock_analysis_fundamental`, `technical_results`, `tw_ownership_concentration_service`, `tw_profitability_service` |
+| `services/tw_chip_common.py`; `taiwan_market_data.default_quote_source` | Identical institutional / margin-short helpers |
+| `tw_research/repair_common.py` | Identical institutional / valuation repair helpers |
+| `backend/scripts/_repair_cli.py` | Shared path checks, argparse flags, apply guards and report writing in the two `reconcile_first_pass_*_evidence` CLIs |
+| Small pairs | `_default_*` loaders (kept in `enrichment`), `_theme_keys_for` (kept in `first_pass`), `candle_date` (kept in `coverage`), `_month_anchor` (kept in `tw_provider`), `yahoo_headers` (kept in `tw_profitability_yahoo`) |
+
+**Kept on purpose:**
+- The listed variants that differ (non-identical float coercers; `_source_for_market` / `_response_source`, which bind different per-module source labels).
+- `TwResearchRepository.delete_snapshots_older_than`, orphaned by this pass but in repository code that was out of scope. Candidate for the next pass. (`QuoteRefresherService._renew_locks_until`, also orphaned, was removed in #400: the shared lock heartbeat from #274 replaced it.)
+- `listQuery` and the recent-scan list error banner, which are intentional and tested.
+
+**Verification (local, 2026-12-21, both branches):**
+- `pytest backend/tests/unit`: 2435 passed.
+- Integration against `stocks_test`: 205 passed.
+- Frontend `vitest`: 702 passed; `tsc --noEmit` and `npm run build` passed.
+- `vulture --min-confidence 60`: 592 → 566 findings.
+- `knip`: unused exports and types went from 30 to 8, all in e2e fixtures.
+
+**Follow-up proposal (PR 3, not implemented):** remove the legacy standalone-scan endpoints and the #330 scheduler path, and resolve the unused AI-provider and Entra logout settings. `TW_CHIP_*_READY` turned out to be wired (`chip_evidence.publication_ready_time` reads the setting through `getattr`, which a name search misses); the proposal is to add a test for the settings path. See [#400](https://github.com/henrybro64/real_time_stocks_data_explorer/pull/400).
+
+### Previous pass (2026-10-07)
+
+Removed the unused TWSE/TPEx text-fetch path, `any_settle_window_open`, `ArchiveCaptureTarget`, `RankingsExternalSource._read_cache`, the TDCC row parser, `trim_moving_averages`, three test-only wrappers, and unused frontend `formatDateOnly` / quote-warming re-exports. Verification: unit pytest 1330 passed; frontend 425 passed; `tsc` and build passed; integration skipped without `DATABASE_URL`.
 
 ### Previous pass (2026-09-26)
 

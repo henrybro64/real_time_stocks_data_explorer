@@ -490,7 +490,7 @@ def test_resolve_taiwan_market_skips_default_quote_source_when_known_stocks_reso
 
     monkeypatch.setattr(
         taiwan_market_data,
-        "_default_quote_source",
+        "default_quote_source",
         fail_default_quote_source,
     )
 

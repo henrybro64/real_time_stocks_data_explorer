@@ -6,6 +6,7 @@ indicators or calls providers.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from app.services.tw_research.constants import (
@@ -25,7 +26,23 @@ from app.services.tw_research.constants import (
     TECHNICAL_STAGE_PENDING,
 )
 from app.services.tw_research.scan import ScanState, SymbolScanRecord
+from app.services.coerce import coerce_int
 
+_INSUFFICIENT_HISTORY = "insufficient_history"
+_PENDING_RESULT = "pending"
+_INSUFFICIENT_COVERAGE_REASONS = frozenset(
+    {_INSUFFICIENT_HISTORY, "insufficient_monthly_history"}
+)
+_STAGE_RESULTS = {
+    TECHNICAL_STAGE_DAILY_PASS: "pass",
+    TECHNICAL_STAGE_DAILY_FAIL: "fail",
+    TECHNICAL_STAGE_DAILY_NOT_RUN: "daily_not_run",
+    TECHNICAL_STAGE_DAILY_UNKNOWN: "daily_unknown",
+    TECHNICAL_STAGE_MONTHLY_PASS: "monthly_pass",
+    TECHNICAL_STAGE_MONTHLY_FAIL: "monthly_fail",
+    TECHNICAL_STAGE_MONTHLY_UNKNOWN: "monthly_unknown",
+    TECHNICAL_STAGE_DEFERRED: "deferred",
+}
 _PHASE2_TERMINAL_STATES = frozenset({"completed", "failed", "cancelled"})
 _BUDGET_RELATED_REASONS = frozenset(
     {
@@ -84,15 +101,6 @@ def _as_float(value: object) -> float | None:
         return None
 
 
-def _as_int(value: object) -> int | None:
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
 def _record_field(record: SymbolScanRecord | dict[str, Any], *names: str) -> Any:
     if isinstance(record, dict):
         for name in names:
@@ -135,7 +143,7 @@ def _indicator_payload(raw: object) -> dict[str, Any] | None:
         "osc": _as_float(raw.get("osc")),
         "k": _as_float(raw.get("k")),
         "d": _as_float(raw.get("d")),
-        "barCount": _as_int(raw.get("barCount")),
+        "barCount": coerce_int(raw.get("barCount")),
         "quality": raw.get("quality"),
         "passStatus": raw.get("passStatus"),
         "executionStatus": raw.get("executionStatus"),
@@ -203,6 +211,40 @@ def _coverage_budget_reason(coverage: dict[str, Any] | None) -> str | None:
     return None
 
 
+def _payload_insufficient_history(
+    payload: dict[str, Any] | None,
+) -> tuple[str | None, int | None]:
+    if not isinstance(payload, dict):
+        return None, None
+    if (
+        str(payload.get("quality") or "") != _INSUFFICIENT_HISTORY
+        and str(payload.get("executionStatus") or "") != _INSUFFICIENT_HISTORY
+    ):
+        return None, None
+    available = coerce_int(payload.get("barCount")) if "barCount" in payload else None
+    return _INSUFFICIENT_HISTORY, available
+
+
+def _coverage_insufficient_history(
+    coverage: dict[str, Any] | None,
+    *,
+    timeframe: str,
+    include_budget_exhausted: bool,
+) -> tuple[str | None, int | None]:
+    if not isinstance(coverage, dict):
+        return None, None
+    frame = coverage.get(timeframe)
+    if not isinstance(frame, dict):
+        return None, None
+    cov_reason = str(frame.get("reason") or "")
+    if cov_reason not in _INSUFFICIENT_COVERAGE_REASONS and not (
+        include_budget_exhausted and _is_budget_related_reason(cov_reason)
+    ):
+        return None, None
+    available = coerce_int(frame.get("barCount")) if "barCount" in frame else None
+    return cov_reason, available
+
+
 def _insufficient_history(
     *,
     timeframe: str,
@@ -216,35 +258,24 @@ def _insufficient_history(
         if timeframe == "monthly"
         else MIN_DAILY_BARS_FOR_MACD_KD
     )
-    available: int | None = None
-    reason: str | None = None
+    reason, available = _payload_insufficient_history(payload)
 
-    if isinstance(payload, dict):
-        if str(payload.get("quality") or "") == "insufficient_history":
-            reason = "insufficient_history"
-            if "barCount" in payload:
-                available = _as_int(payload.get("barCount"))
-        elif str(payload.get("executionStatus") or "") == "insufficient_history":
-            reason = "insufficient_history"
-            if "barCount" in payload:
-                available = _as_int(payload.get("barCount"))
+    cov_reason, cov_available = _coverage_insufficient_history(
+        coverage,
+        timeframe=timeframe,
+        include_budget_exhausted=include_budget_exhausted,
+    )
+    if cov_reason is not None:
+        reason = reason or cov_reason
+        if available is None:
+            available = cov_available
 
-    if isinstance(coverage, dict):
-        frame = coverage.get(timeframe)
-        if isinstance(frame, dict):
-            cov_reason = str(frame.get("reason") or "")
-            if cov_reason in {"insufficient_history", "insufficient_monthly_history"}:
-                reason = reason or cov_reason
-                if available is None and "barCount" in frame:
-                    available = _as_int(frame.get("barCount"))
-            elif include_budget_exhausted and _is_budget_related_reason(cov_reason):
-                reason = reason or cov_reason
-                if available is None and "barCount" in frame:
-                    available = _as_int(frame.get("barCount"))
-
-    if include_budget_exhausted and _is_budget_related_reason(rejection_reason):
-        if timeframe == "monthly":
-            reason = reason or HISTORY_BUDGET_EXHAUSTED_REASON
+    if (
+        include_budget_exhausted
+        and _is_budget_related_reason(rejection_reason)
+        and timeframe == "monthly"
+    ):
+        reason = reason or HISTORY_BUDGET_EXHAUSTED_REASON
 
     if reason is None:
         return None
@@ -339,40 +370,65 @@ def _overall_stage_result(
 ) -> str:
     if waiting_for_history:
         return "waiting_for_history"
-    if insufficient is not None:
-        return "insufficient_history"
-    if _is_budget_related_reason(rejection_reason):
-        return "insufficient_history"
+    if insufficient is not None or _is_budget_related_reason(rejection_reason):
+        return _INSUFFICIENT_HISTORY
     # Persisted loader/indicator failures are terminal for the symbol (no retry
     # via schedule_has_technical_work) — never label them pending.
     if _is_symbol_error_reason(rejection_reason):
         return "error"
     stage = str(technical_stage or "") or None
-    if stage == TECHNICAL_STAGE_DAILY_PASS:
-        return "pass"
-    if stage == TECHNICAL_STAGE_DAILY_FAIL:
-        return "fail"
-    if stage == TECHNICAL_STAGE_DAILY_NOT_RUN:
-        return "daily_not_run"
-    if stage == TECHNICAL_STAGE_DAILY_UNKNOWN:
-        return "daily_unknown"
-    if stage == TECHNICAL_STAGE_MONTHLY_PASS:
-        return "monthly_pass"
-    if stage == TECHNICAL_STAGE_MONTHLY_FAIL:
-        return "monthly_fail"
-    if stage == TECHNICAL_STAGE_MONTHLY_UNKNOWN:
-        return "monthly_unknown"
-    if stage == TECHNICAL_STAGE_DEFERRED:
-        return "deferred"
+    mapped = _STAGE_RESULTS.get(stage or "")
+    if mapped is not None:
+        return mapped
     if stage in {TECHNICAL_STAGE_PENDING, None, ""}:
-        if isinstance(monthly, dict) and str(monthly.get("quality") or "") == (
-            "insufficient_history"
-        ):
-            return "insufficient_history"
-        if _daily_not_run_reason(daily):
-            return "daily_not_run"
-        return "pending"
+        return _pending_stage_result(monthly=monthly, daily=daily)
     return stage
+
+
+def _pending_stage_result(
+    *,
+    monthly: dict[str, Any] | None,
+    daily: dict[str, Any] | None,
+) -> str:
+    if isinstance(monthly, dict) and str(monthly.get("quality") or "") == (
+        _INSUFFICIENT_HISTORY
+    ):
+        return _INSUFFICIENT_HISTORY
+    if _daily_not_run_reason(daily):
+        return _STAGE_RESULTS[TECHNICAL_STAGE_DAILY_NOT_RUN]
+    return _PENDING_RESULT
+
+
+def _optional_text(value: object) -> str | None:
+    if value is None:
+        return None
+    return str(value) or None
+
+
+def _record_insufficient_history(
+    *,
+    monthly: dict[str, Any] | None,
+    daily: dict[str, Any] | None,
+    coverage: dict[str, Any] | None,
+    rejection_reason: str | None,
+    include_budget_exhausted: bool,
+) -> dict[str, Any] | None:
+    insufficient = _insufficient_history(
+        timeframe="monthly",
+        payload=monthly,
+        coverage=coverage,
+        rejection_reason=rejection_reason,
+        include_budget_exhausted=include_budget_exhausted,
+    )
+    if insufficient is not None:
+        return insufficient
+    return _insufficient_history(
+        timeframe="daily",
+        payload=daily,
+        coverage=coverage,
+        rejection_reason=rejection_reason,
+        include_budget_exhausted=include_budget_exhausted,
+    )
 
 
 def map_symbol_technical_result(
@@ -385,10 +441,8 @@ def map_symbol_technical_result(
     name = _record_field(record, "stock_name", "stockName")
     technical_stage = _record_field(record, "technical_stage", "technicalStage")
     rejection_reason = _record_field(record, "rejection_reason", "rejectionReason")
-    if rejection_reason is not None:
-        rejection_reason = str(rejection_reason) or None
-    if technical_stage is not None:
-        technical_stage = str(technical_stage) or None
+    rejection_reason = _optional_text(rejection_reason)
+    technical_stage = _optional_text(technical_stage)
 
     monthly_raw = _record_field(record, "monthly")
     daily_raw = _record_field(record, "daily")
@@ -409,28 +463,16 @@ def map_symbol_technical_result(
 
     insufficient = None
     if not waiting_for_history:
-        insufficient = _insufficient_history(
-            timeframe="monthly",
-            payload=monthly,
+        insufficient = _record_insufficient_history(
+            monthly=monthly,
+            daily=daily_full,
             coverage=coverage,
             rejection_reason=rejection_reason,
             include_budget_exhausted=treat_budget_as_insufficient or not budget_signal,
         )
-        if insufficient is None:
-            insufficient = _insufficient_history(
-                timeframe="daily",
-                payload=daily_full,
-                coverage=coverage,
-                rejection_reason=rejection_reason,
-                include_budget_exhausted=treat_budget_as_insufficient
-                or not budget_signal,
-            )
 
     # Daily not-run-by-design: null indicators + notRunReason (never a fail).
-    if not_run_reason is not None:
-        daily_out: dict[str, Any] | None = None
-    else:
-        daily_out = daily_full
+    daily_out = None if not_run_reason is not None else daily_full
 
     overall = _overall_stage_result(
         technical_stage=technical_stage,
@@ -443,11 +485,7 @@ def map_symbol_technical_result(
 
     monthly_eval = _pass_evaluation(monthly) if monthly is not None else None
     daily_eval = (
-        None
-        if not_run_reason is not None
-        else _pass_evaluation(daily_full)
-        if daily_full is not None
-        else None
+        _pass_evaluation(daily_out) if daily_out is not None else None
     )
 
     return {
@@ -494,6 +532,121 @@ def resolve_technical_results_research_run_id(
     return text or None
 
 
+@dataclass
+class _OutcomeCounts:
+    calculated: int = 0
+    verified: int = 0
+    daily_skipped: int = 0
+    error: int = 0
+    insufficient: int = 0
+    waiting: int = 0
+    pending: int = 0
+    deferred: int = 0
+    unknown: int = 0
+
+
+def _technical_result_row(
+    state: ScanState,
+    stock_id: str,
+    phase2_execution: dict[str, Any] | None,
+) -> dict[str, Any]:
+    record = state.records.get(stock_id)
+    if record is None:
+        return {
+            "stockId": stock_id,
+            "name": None,
+            "monthly": None,
+            "daily": None,
+            "overallStageResult": _PENDING_RESULT,
+            "technicalStage": TECHNICAL_STAGE_PENDING,
+            "insufficientHistory": None,
+            "rejectionReason": None,
+            "dailyNotRunReason": None,
+            "monthlyPassEvaluation": None,
+            "dailyPassEvaluation": None,
+        }
+    return map_symbol_technical_result(record, phase2_execution=phase2_execution)
+
+
+def _tally_row_outcome(counts: _OutcomeCounts, row: dict[str, Any]) -> None:
+    overall = str(row.get("overallStageResult") or "")
+    if overall == _PENDING_RESULT:
+        counts.pending += 1
+    elif overall == "waiting_for_history":
+        counts.waiting += 1
+    elif overall == "error":
+        counts.error += 1
+    elif row.get("insufficientHistory") is not None or overall == _INSUFFICIENT_HISTORY:
+        counts.insufficient += 1
+    elif overall in _DEFERRED_INDICATOR_RESULTS:
+        counts.deferred += 1
+    elif overall in _UNKNOWN_INDICATOR_RESULTS:
+        counts.unknown += 1
+    elif overall in _DAILY_SKIPPED_RESULTS:
+        counts.daily_skipped += 1
+    elif overall in _CALCULATED_INDICATOR_RESULTS:
+        counts.calculated += 1
+        if overall in _VERIFIED_INDICATOR_RESULTS:
+            counts.verified += 1
+    else:
+        # Unclassified outcomes stay pending for reconciliation honesty.
+        counts.pending += 1
+
+
+def _apply_phase2_fallback_counts(
+    counts: _OutcomeCounts,
+    phase2_execution: dict[str, Any],
+) -> None:
+    try:
+        if phase2_execution.get("analyzedCount") is not None:
+            counts.calculated = int(phase2_execution["analyzedCount"])
+            counts.verified = counts.calculated
+    except (TypeError, ValueError):
+        pass
+    try:
+        if phase2_execution.get("insufficientHistoryCount") is not None:
+            counts.insufficient = int(phase2_execution["insufficientHistoryCount"])
+    except (TypeError, ValueError):
+        pass
+
+
+def _resolve_price_basis(snap: dict[str, Any], rows: list[dict[str, Any]]) -> Any:
+    price_basis = snap.get("priceBasis")
+    if not price_basis and rows:
+        monthly0 = rows[0].get("monthly")
+        if isinstance(monthly0, dict) and monthly0.get("priceBasis"):
+            price_basis = monthly0.get("priceBasis")
+    if not price_basis:
+        price_basis = PRICE_BASIS
+    return price_basis
+
+
+def _row_has_provider(row: dict[str, Any]) -> bool:
+    monthly = row.get("monthly")
+    daily = row.get("daily")
+    return bool(
+        (isinstance(monthly, dict) and monthly.get("sourceProvider"))
+        or (isinstance(daily, dict) and daily.get("sourceProvider"))
+    )
+
+
+def _row_has_range(row: dict[str, Any]) -> bool:
+    monthly = row.get("monthly")
+    daily = row.get("daily")
+    return bool(
+        (
+            isinstance(monthly, dict)
+            and monthly.get("firstBarAsOf")
+            and monthly.get("lastBarAsOf")
+        )
+        or (
+            isinstance(daily, dict)
+            and daily.get("firstBarAsOf")
+            and daily.get("lastBarAsOf")
+        )
+    )
+
+
 def build_technical_results_payload(
     *,
     run: Any | None,
@@ -504,113 +657,22 @@ def build_technical_results_payload(
 ) -> dict[str, Any]:
     """Assemble the GET technical-results response body from an owned scan."""
     snap = state.snapshot()
-    rows: list[dict[str, Any]] = []
-    for stock_id in state.stock_ids:
-        record = state.records.get(stock_id)
-        if record is None:
-            rows.append(
-                {
-                    "stockId": stock_id,
-                    "name": None,
-                    "monthly": None,
-                    "daily": None,
-                    "overallStageResult": "pending",
-                    "technicalStage": TECHNICAL_STAGE_PENDING,
-                    "insufficientHistory": None,
-                    "rejectionReason": None,
-                    "dailyNotRunReason": None,
-                    "monthlyPassEvaluation": None,
-                    "dailyPassEvaluation": None,
-                }
-            )
-            continue
-        rows.append(
-            map_symbol_technical_result(record, phase2_execution=phase2_execution)
-        )
+    rows = [
+        _technical_result_row(state, stock_id, phase2_execution)
+        for stock_id in state.stock_ids
+    ]
 
     # Prefer row-derived non-overlapping counts; fall back only when no rows.
-    calculated = 0
-    verified = 0
-    daily_skipped = 0
-    error_count = 0
-    insufficient_count = 0
-    waiting_count = 0
-    pending_count = 0
-    deferred_count = 0
-    unknown_count = 0
+    counts = _OutcomeCounts()
     if rows:
         for row in rows:
-            overall = str(row.get("overallStageResult") or "")
-            if overall == "pending":
-                pending_count += 1
-            elif overall == "waiting_for_history":
-                waiting_count += 1
-            elif overall == "error":
-                error_count += 1
-            elif (
-                row.get("insufficientHistory") is not None
-                or overall == "insufficient_history"
-            ):
-                insufficient_count += 1
-            elif overall in _DEFERRED_INDICATOR_RESULTS:
-                deferred_count += 1
-            elif overall in _UNKNOWN_INDICATOR_RESULTS:
-                unknown_count += 1
-            elif overall in _DAILY_SKIPPED_RESULTS:
-                daily_skipped += 1
-            elif overall in _CALCULATED_INDICATOR_RESULTS:
-                calculated += 1
-                if overall in _VERIFIED_INDICATOR_RESULTS:
-                    verified += 1
-            else:
-                # Unclassified outcomes stay pending for reconciliation honesty.
-                pending_count += 1
+            _tally_row_outcome(counts, row)
     elif isinstance(phase2_execution, dict):
-        try:
-            if phase2_execution.get("analyzedCount") is not None:
-                calculated = int(phase2_execution["analyzedCount"])
-                verified = calculated
-        except (TypeError, ValueError):
-            pass
-        try:
-            if phase2_execution.get("insufficientHistoryCount") is not None:
-                insufficient_count = int(phase2_execution["insufficientHistoryCount"])
-        except (TypeError, ValueError):
-            pass
+        _apply_phase2_fallback_counts(counts, phase2_execution)
 
-    price_basis = snap.get("priceBasis")
-    if not price_basis and rows:
-        monthly0 = rows[0].get("monthly")
-        if isinstance(monthly0, dict) and monthly0.get("priceBasis"):
-            price_basis = monthly0.get("priceBasis")
-    if not price_basis:
-        price_basis = PRICE_BASIS
+    price_basis = _resolve_price_basis(snap, rows)
 
     scan_updated_at = snap.get("updatedAt") or getattr(state, "updated_at", None)
-    def _row_has_provider(row: dict[str, Any]) -> bool:
-        monthly = row.get("monthly")
-        daily = row.get("daily")
-        return bool(
-            (isinstance(monthly, dict) and monthly.get("sourceProvider"))
-            or (isinstance(daily, dict) and daily.get("sourceProvider"))
-        )
-
-    def _row_has_range(row: dict[str, Any]) -> bool:
-        monthly = row.get("monthly")
-        daily = row.get("daily")
-        return bool(
-            (
-                isinstance(monthly, dict)
-                and monthly.get("firstBarAsOf")
-                and monthly.get("lastBarAsOf")
-            )
-            or (
-                isinstance(daily, dict)
-                and daily.get("firstBarAsOf")
-                and daily.get("lastBarAsOf")
-            )
-        )
-
     any_provider = any(_row_has_provider(row) for row in rows)
     any_range = any(_row_has_range(row) for row in rows)
     pass_rule = dict(_PASS_RULE_META)
@@ -633,16 +695,16 @@ def build_technical_results_payload(
         "processedCount": int(snap.get("processedCount") or 0),
         "remainingCount": int(snap.get("remainingCount") or 0),
         # analyzedCount kept as calculatedCount alias for existing consumers.
-        "analyzedCount": calculated,
-        "calculatedCount": calculated,
-        "verifiedCount": verified,
-        "dailySkippedCount": daily_skipped,
-        "errorCount": error_count,
-        "pendingCount": pending_count,
-        "deferredCount": deferred_count,
-        "unknownCount": unknown_count,
-        "insufficientHistoryCount": insufficient_count,
-        "waitingForHistoryCount": waiting_count,
+        "analyzedCount": counts.calculated,
+        "calculatedCount": counts.calculated,
+        "verifiedCount": counts.verified,
+        "dailySkippedCount": counts.daily_skipped,
+        "errorCount": counts.error,
+        "pendingCount": counts.pending,
+        "deferredCount": counts.deferred,
+        "unknownCount": counts.unknown,
+        "insufficientHistoryCount": counts.insufficient,
+        "waitingForHistoryCount": counts.waiting,
         "viewingHistorical": bool(viewing_historical),
         "isCurrentRunScan": bool(is_current_run_scan),
         "phase2Execution": phase2_execution if is_current_run_scan else None,

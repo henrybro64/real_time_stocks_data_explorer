@@ -19,7 +19,6 @@ Examples:
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import tempfile
 from datetime import date
@@ -34,32 +33,16 @@ from app.services.tw_research.valuation_evidence_repair import (
     ValuationRepairTarget,
     execute_valuation_repair,
 )
-
-
-def _is_under_root(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-        return True
-    except ValueError:
-        return False
-
-
-def _resolve_cli_json_path(raw: str, *, must_exist: bool = False) -> Path:
-    text = str(raw or "").strip()
-    if not text or "\x00" in text:
-        raise ValueError("invalid_plan_path")
-    candidate = Path(text).expanduser()
-    if any(part == ".." for part in candidate.parts):
-        raise ValueError("path_traversal_rejected")
-    resolved = candidate.resolve(strict=False)
-    if resolved.suffix.lower() != ".json":
-        raise ValueError("plan_path_must_end_with_json")
-    allowed_roots = (Path.cwd().resolve(), Path(tempfile.gettempdir()).resolve())
-    if not any(_is_under_root(resolved, root) for root in allowed_roots):
-        raise ValueError("plan_path_outside_allowed_roots")
-    if must_exist and not resolved.is_file():
-        raise FileNotFoundError(resolved)
-    return resolved
+from scripts._repair_cli import (
+    add_plan_arguments,
+    downstream_lister,
+    emit_report,
+    is_under_root,
+    print_error_report,
+    read_plan_json,
+    refuse_incomplete_apply,
+    resolve_plan_paths,
+)
 
 
 def _resolve_evidence_path(raw: str) -> Path:
@@ -73,7 +56,7 @@ def _resolve_evidence_path(raw: str) -> Path:
     if resolved.suffix.lower() != ".json":
         raise ValueError("evidence_path_must_end_with_json")
     allowed_roots = (Path.cwd().resolve(), Path(tempfile.gettempdir()).resolve())
-    if not any(_is_under_root(resolved, root) for root in allowed_roots):
+    if not any(is_under_root(resolved, root) for root in allowed_roots):
         raise ValueError("evidence_path_outside_allowed_roots")
     return resolved
 
@@ -136,35 +119,11 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="STOCK_ID@YYYY-MM-DD@SHA256; repeatable (dry-run)",
     )
-    parser.add_argument("--plan-out", help="Write dry-run plan JSON to this path")
-    parser.add_argument("--plan", help="Bound plan JSON from a prior dry-run (required with --apply)")
-    parser.add_argument("--expected-snapshot-id", help="Required with --apply")
-    parser.add_argument(
-        "--apply",
-        action="store_true",
-        help="Apply bound plan (default: dry-run)",
-    )
-    parser.add_argument(
-        "--acknowledge-supersession",
-        action="store_true",
-        help="Required when candidate sets / runs / exports still reference the old snapshot",
-    )
-    parser.add_argument(
-        "--i-understand",
-        action="store_true",
-        help="Required with --apply; acknowledges production write risk",
-    )
+    add_plan_arguments(parser)
     args = parser.parse_args(argv)
 
     if args.apply:
-        if not args.i_understand:
-            print("Refusing --apply without --i-understand", file=sys.stderr)
-            return 2
-        if not args.plan:
-            print("Refusing --apply without --plan", file=sys.stderr)
-            return 2
-        if not args.expected_snapshot_id:
-            print("Refusing --apply without --expected-snapshot-id", file=sys.stderr)
+        if refuse_incomplete_apply(args):
             return 2
     else:
         if not args.target:
@@ -175,29 +134,16 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     repo = tw_research_repository
-    plan_doc = None
-    plan_path: Path | None = None
-    plan_out_path: Path | None = None
     try:
-        if args.plan:
-            plan_path = _resolve_cli_json_path(args.plan, must_exist=True)
-        if args.plan_out:
-            plan_out_path = _resolve_cli_json_path(args.plan_out, must_exist=False)
+        plan_path, plan_out_path = resolve_plan_paths(args)
     except (ValueError, FileNotFoundError, OSError) as exc:
         print(f"Refusing plan path: {exc}", file=sys.stderr)
         return 2
-
-    if plan_path is not None:
-        plan_doc = ValuationRepairPlanDocument.from_dict(
-            json.loads(plan_path.read_text(encoding="utf-8"))
-        )
-
-    def list_downstream(user_id: str, snapshot_id: str, digest: str) -> dict[str, Any]:
-        return repo.list_first_pass_snapshot_dependents(
-            user_id=user_id,
-            snapshot_id=snapshot_id,
-            content_digest=digest,
-        )
+    plan_doc = (
+        ValuationRepairPlanDocument.from_dict(read_plan_json(plan_path))
+        if plan_path is not None
+        else None
+    )
 
     report: dict[str, Any]
     try:
@@ -214,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
             get_symbol_row=lambda job_id, stock_id: repo.get_first_pass_symbol(
                 job_id, stock_id
             ),
-            list_downstream=list_downstream,
+            list_downstream=downstream_lister(repo),
             resolve_evidence_path=_resolve_evidence_path,
             apply_atomic=repo.apply_first_pass_institutional_repair,
             apply=bool(args.apply),
@@ -223,18 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     except InstitutionalRepairError as exc:
         # ValuationRepairError is a subclass; also catch job_not_found /
         # job_not_completed / active_lease raised by assert_job_safe_for_repair.
-        report = dict(exc.report or {"error": {"code": exc.code, "detail": exc.detail}})
-        print(json.dumps(report, indent=2, sort_keys=True, default=str))
-        return 1
-
-    if plan_out_path is not None and report.get("plan"):
-        plan_out_path.parent.mkdir(parents=True, exist_ok=True)
-        plan_out_path.write_text(
-            json.dumps(report["plan"], indent=2, sort_keys=True, default=str) + "\n",
-            encoding="utf-8",
-        )
-    print(json.dumps(report, indent=2, sort_keys=True, default=str))
-    return 0
+        return print_error_report(exc)
+    return emit_report(report, plan_out_path)
 
 
 if __name__ == "__main__":

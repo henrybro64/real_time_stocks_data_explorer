@@ -34,8 +34,11 @@ from app.models.stock import StockRecord
 from app.schemas.rankings import RankingType
 from app.services.http_client import HttpFetchError, fetch_text
 from app.services.market_clock import is_market_open
+from app.services.quote_redis_cache import redis_get, redis_setex
 
 logger = logging.getLogger(__name__)
+
+_REDIS_LABEL = "rankings external"
 
 
 _BROWSER_USER_AGENT = (
@@ -109,36 +112,9 @@ class RankingsExternalSource:
             return None
 
         current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        cache_key = self._cache_key(market, ranking_type, tw_board)
-        shared_cache_key = (
-            self._cache_key(market, ranking_type, None)
-            if market == "TW" and tw_board in {"TWSE", "TPEx"}
-            else None
-        )
-
-        cached_entry = self._read_cache_entry(cache_key, current)
-        if cached_entry is None and shared_cache_key is not None:
-            cached_entry = self._read_cache_entry(shared_cache_key, current)
-        if cached_entry is not None:
-            board_filtered = self._filter_tw_board(cached_entry.envelopes, market, tw_board)
-            filtered = board_filtered[:limit]
-            if self._should_use_cached_envelopes(
-                cached_entry,
-                filtered,
-                limit,
-                board_filtered_count=len(board_filtered),
-            ):
-                logger.debug(
-                    "External rankings cache hit",
-                    extra={
-                        "event": "rankings.external.cache.hit",
-                        "market": market,
-                        "ranking_type": ranking_type.value,
-                        "tw_board": tw_board,
-                        "item_count": len(filtered),
-                    },
-                )
-                return filtered
+        cached = self._cached_filtered(market, ranking_type, limit, current, tw_board)
+        if cached is not None:
+            return cached
 
         envelopes = self._fetch_uncached(market, ranking_type, current, limit)
         if envelopes is None:
@@ -154,22 +130,7 @@ class RankingsExternalSource:
             )
             return None
 
-        if market == "TW":
-            self._write_cache(
-                self._cache_key(market, ranking_type, None),
-                envelopes,
-                current,
-                requested_limit=limit,
-            )
-            if tw_board in {"TWSE", "TPEx"}:
-                self._write_cache(
-                    cache_key,
-                    self._filter_tw_board(envelopes, market, tw_board),
-                    current,
-                    requested_limit=limit,
-                )
-        else:
-            self._write_cache(cache_key, envelopes, current, requested_limit=limit)
+        self._write_fetched_cache(market, ranking_type, limit, current, tw_board, envelopes)
         filtered = self._filter_tw_board(envelopes, market, tw_board)[:limit]
         logger.info(
             "External rankings fetch completed",
@@ -183,6 +144,74 @@ class RankingsExternalSource:
             },
         )
         return filtered
+
+    def _cached_filtered(
+        self,
+        market: str,
+        ranking_type: RankingType,
+        limit: int,
+        current: datetime,
+        tw_board: str | None,
+    ) -> list[tuple[StockRecord, QuoteRecord]] | None:
+        cache_key = self._cache_key(market, ranking_type, tw_board)
+        shared_cache_key = (
+            self._cache_key(market, ranking_type, None)
+            if market == "TW" and tw_board in {"TWSE", "TPEx"}
+            else None
+        )
+
+        cached_entry = self._read_cache_entry(cache_key, current)
+        if cached_entry is None and shared_cache_key is not None:
+            cached_entry = self._read_cache_entry(shared_cache_key, current)
+        if cached_entry is None:
+            return None
+        board_filtered = self._filter_tw_board(cached_entry.envelopes, market, tw_board)
+        filtered = board_filtered[:limit]
+        if not self._should_use_cached_envelopes(
+            cached_entry,
+            filtered,
+            limit,
+            board_filtered_count=len(board_filtered),
+        ):
+            return None
+        logger.debug(
+            "External rankings cache hit",
+            extra={
+                "event": "rankings.external.cache.hit",
+                "market": market,
+                "ranking_type": ranking_type.value,
+                "tw_board": tw_board,
+                "item_count": len(filtered),
+            },
+        )
+        return filtered
+
+    def _write_fetched_cache(
+        self,
+        market: str,
+        ranking_type: RankingType,
+        limit: int,
+        current: datetime,
+        tw_board: str | None,
+        envelopes: list[tuple[StockRecord, QuoteRecord]],
+    ) -> None:
+        cache_key = self._cache_key(market, ranking_type, tw_board)
+        if market != "TW":
+            self._write_cache(cache_key, envelopes, current, requested_limit=limit)
+            return
+        self._write_cache(
+            self._cache_key(market, ranking_type, None),
+            envelopes,
+            current,
+            requested_limit=limit,
+        )
+        if tw_board in {"TWSE", "TPEx"}:
+            self._write_cache(
+                cache_key,
+                self._filter_tw_board(envelopes, market, tw_board),
+                current,
+                requested_limit=limit,
+            )
 
     @staticmethod
     def _cache_key(
@@ -310,7 +339,7 @@ class RankingsExternalSource:
         entry = self._memory_cache.get(key)
         if entry is not None and now_epoch - entry.fetched_at < self._cache_ttl_seconds:
             return entry
-        raw = _redis_get(key)
+        raw = redis_get(_REDIS_LABEL, key)
         if raw is None:
             return None
         try:
@@ -350,7 +379,12 @@ class RankingsExternalSource:
             "requested_limit": requested_limit,
             "envelopes": _serialize_envelopes(envelopes),
         }
-        _redis_setex(key, self._cache_ttl_seconds, json.dumps(payload, ensure_ascii=False))
+        redis_setex(
+            _REDIS_LABEL,
+            key,
+            self._cache_ttl_seconds,
+            json.dumps(payload, ensure_ascii=False),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -452,74 +486,94 @@ def _parse_tw_rank_page(
         if idx == 0 or idx + 7 >= len(lines):
             continue
 
-        symbol = match.group(1)
-        exchange = "TPEx" if match.group(2) == "TWO" else "TWSE"
-        stock_id = f"TW:{symbol}"
+        stock_id = f"TW:{match.group(1)}"
         if stock_id in seen_ids:
             continue
 
-        name = lines[idx - 1]
-        if (
-            not name
-            or _TW_DECIMAL_PATTERN.match(name)
-            or _TW_PERCENT_PATTERN.match(name)
-            or len(name) > 30
-        ):
+        envelope = _parse_tw_rank_row(lines, idx, match, sign, market_open, quote_timestamp)
+        if envelope is None:
             continue
-
-        last_price = _parse_tw_decimal(lines[idx + 1])
-        change_abs_raw = _parse_tw_decimal(lines[idx + 2])
-        change_pct_token = lines[idx + 3]
-        high = _parse_tw_decimal(lines[idx + 4])
-        low = _parse_tw_decimal(lines[idx + 5])
-        volume_lots = _parse_tw_volume_lots(lines[idx + 7])
-
-        if (
-            last_price is None
-            or change_abs_raw is None
-            or not _TW_PERCENT_PATTERN.match(change_pct_token)
-        ):
-            continue
-        change_pct_value = _parse_tw_decimal(change_pct_token[:-1])
-        if change_pct_value is None:
-            continue
-
-        change_abs = sign * change_abs_raw
-        change_pct = sign * change_pct_value
-        previous_close = round(last_price - change_abs, 2)
-        if previous_close <= 0:
-            continue
-
-        volume_shares = volume_lots * 1000 if volume_lots is not None else None
-
-        stock = StockRecord(
-            id=stock_id,
-            market="TW",
-            symbol=symbol,
-            name=name,
-            exchange=exchange,
-            currency="TWD",
-            timezone="Asia/Taipei",
-            name_en=None,
-            name_zh_tw=name,
-        )
-        quote = QuoteRecord(
-            id=stock_id,
-            last_price=round(last_price, 2),
-            change=round(change_abs, 2),
-            change_percent=round(change_pct, 2),
-            previous_close=previous_close,
-            timestamp=quote_timestamp,
-            is_market_open=market_open,
-            open=None,
-            high=round(high, 2) if high is not None else None,
-            low=round(low, 2) if low is not None else None,
-            volume=volume_shares,
-        )
-        envelopes.append((stock, quote))
+        envelopes.append(envelope)
         seen_ids.add(stock_id)
 
     return envelopes
+
+
+def _is_tw_rank_name(name: str) -> bool:
+    return not (
+        not name
+        or _TW_DECIMAL_PATTERN.match(name)
+        or _TW_PERCENT_PATTERN.match(name)
+        or len(name) > 30
+    )
+
+
+def _parse_tw_rank_row(
+    lines: list[str],
+    idx: int,
+    match: re.Match[str],
+    sign: float,
+    market_open: bool,
+    quote_timestamp: str,
+) -> tuple[StockRecord, QuoteRecord] | None:
+    symbol = match.group(1)
+    exchange = "TPEx" if match.group(2) == "TWO" else "TWSE"
+    stock_id = f"TW:{symbol}"
+
+    name = lines[idx - 1]
+    if not _is_tw_rank_name(name):
+        return None
+
+    last_price = _parse_tw_decimal(lines[idx + 1])
+    change_abs_raw = _parse_tw_decimal(lines[idx + 2])
+    change_pct_token = lines[idx + 3]
+    high = _parse_tw_decimal(lines[idx + 4])
+    low = _parse_tw_decimal(lines[idx + 5])
+    volume_lots = _parse_tw_volume_lots(lines[idx + 7])
+
+    if (
+        last_price is None
+        or change_abs_raw is None
+        or not _TW_PERCENT_PATTERN.match(change_pct_token)
+    ):
+        return None
+    change_pct_value = _parse_tw_decimal(change_pct_token[:-1])
+    if change_pct_value is None:
+        return None
+
+    change_abs = sign * change_abs_raw
+    change_pct = sign * change_pct_value
+    previous_close = round(last_price - change_abs, 2)
+    if previous_close <= 0:
+        return None
+
+    volume_shares = volume_lots * 1000 if volume_lots is not None else None
+
+    stock = StockRecord(
+        id=stock_id,
+        market="TW",
+        symbol=symbol,
+        name=name,
+        exchange=exchange,
+        currency="TWD",
+        timezone="Asia/Taipei",
+        name_en=None,
+        name_zh_tw=name,
+    )
+    quote = QuoteRecord(
+        id=stock_id,
+        last_price=round(last_price, 2),
+        change=round(change_abs, 2),
+        change_percent=round(change_pct, 2),
+        previous_close=previous_close,
+        timestamp=quote_timestamp,
+        is_market_open=market_open,
+        open=None,
+        high=round(high, 2) if high is not None else None,
+        low=round(low, 2) if low is not None else None,
+        volume=volume_shares,
+    )
+    return stock, quote
 
 
 # ---------------------------------------------------------------------------
@@ -555,73 +609,96 @@ def _parse_us_screener_response(
     seen_ids: set[str] = set()
 
     for raw_quote in raw_quotes:
-        if not isinstance(raw_quote, dict):
-            continue
-        symbol = raw_quote.get("symbol")
-        if not isinstance(symbol, str) or not symbol:
-            continue
-        # Skip non-equity rows (ETF, mutual fund, etc.) — Yahoo includes
-        # mixed types in the predefined screeners for some queries.
-        quote_type = raw_quote.get("quoteType")
-        if isinstance(quote_type, str) and quote_type.upper() not in {"EQUITY", ""}:
+        symbol = _us_screener_equity_symbol(raw_quote)
+        if symbol is None:
             continue
         stock_id = f"US:{symbol}"
         if stock_id in seen_ids:
             continue
 
-        last_price = _coerce_float(raw_quote.get("regularMarketPrice"))
-        previous_close = _coerce_float(raw_quote.get("regularMarketPreviousClose"))
-        if last_price is None or previous_close is None or previous_close <= 0:
+        envelope = _parse_us_screener_row(raw_quote, symbol, now, market_open)
+        if envelope is None:
             continue
-        change_abs = _coerce_float(raw_quote.get("regularMarketChange"))
-        change_pct = _coerce_float(raw_quote.get("regularMarketChangePercent"))
-        if change_abs is None:
-            change_abs = last_price - previous_close
-        if change_pct is None:
-            change_pct = (change_abs / previous_close) * 100.0
-
-        market_time_raw = raw_quote.get("regularMarketTime")
-        if isinstance(market_time_raw, (int, float)) and market_time_raw > 0:
-            quote_time = datetime.fromtimestamp(market_time_raw, tz=_US_TZ)
-        else:
-            quote_time = now.astimezone(_US_TZ)
-
-        volume = raw_quote.get("regularMarketVolume")
-        name = (
-            raw_quote.get("shortName")
-            or raw_quote.get("longName")
-            or raw_quote.get("displayName")
-            or symbol
-        )
-
-        stock = StockRecord(
-            id=stock_id,
-            market="US",
-            symbol=symbol,
-            name=str(name),
-            exchange=_us_exchange(raw_quote.get("fullExchangeName") or raw_quote.get("exchange")),
-            currency=str(raw_quote.get("currency") or "USD"),
-            timezone="America/New_York",
-            name_en=str(name),
-            name_zh_tw=None,
-        )
-        quote = QuoteRecord(
-            id=stock_id,
-            last_price=round(float(last_price), 2),
-            change=round(float(change_abs), 2),
-            change_percent=round(float(change_pct), 2),
-            previous_close=round(float(previous_close), 2),
-            timestamp=quote_time.isoformat(),
-            is_market_open=market_open,
-            open=_coerce_float(raw_quote.get("regularMarketOpen")),
-            high=_coerce_float(raw_quote.get("regularMarketDayHigh")),
-            low=_coerce_float(raw_quote.get("regularMarketDayLow")),
-            volume=int(volume) if isinstance(volume, (int, float)) else None,
-        )
-        envelopes.append((stock, quote))
+        envelopes.append(envelope)
         seen_ids.add(stock_id)
 
     return envelopes
+
+
+def _us_screener_equity_symbol(raw_quote: Any) -> str | None:
+    if not isinstance(raw_quote, dict):
+        return None
+    symbol = raw_quote.get("symbol")
+    if not isinstance(symbol, str) or not symbol:
+        return None
+    # Skip non-equity rows (ETF, mutual fund, etc.) — Yahoo includes
+    # mixed types in the predefined screeners for some queries.
+    quote_type = raw_quote.get("quoteType")
+    if isinstance(quote_type, str) and quote_type.upper() not in {"EQUITY", ""}:
+        return None
+    return symbol
+
+
+def _us_screener_quote_time(raw_quote: dict[str, Any], now: datetime) -> datetime:
+    market_time_raw = raw_quote.get("regularMarketTime")
+    if isinstance(market_time_raw, (int, float)) and market_time_raw > 0:
+        return datetime.fromtimestamp(market_time_raw, tz=_US_TZ)
+    return now.astimezone(_US_TZ)
+
+
+def _parse_us_screener_row(
+    raw_quote: dict[str, Any],
+    symbol: str,
+    now: datetime,
+    market_open: bool,
+) -> tuple[StockRecord, QuoteRecord] | None:
+    stock_id = f"US:{symbol}"
+    last_price = _coerce_float(raw_quote.get("regularMarketPrice"))
+    previous_close = _coerce_float(raw_quote.get("regularMarketPreviousClose"))
+    if last_price is None or previous_close is None or previous_close <= 0:
+        return None
+    change_abs = _coerce_float(raw_quote.get("regularMarketChange"))
+    change_pct = _coerce_float(raw_quote.get("regularMarketChangePercent"))
+    if change_abs is None:
+        change_abs = last_price - previous_close
+    if change_pct is None:
+        change_pct = (change_abs / previous_close) * 100.0
+
+    quote_time = _us_screener_quote_time(raw_quote, now)
+
+    volume = raw_quote.get("regularMarketVolume")
+    name = (
+        raw_quote.get("shortName")
+        or raw_quote.get("longName")
+        or raw_quote.get("displayName")
+        or symbol
+    )
+
+    stock = StockRecord(
+        id=stock_id,
+        market="US",
+        symbol=symbol,
+        name=str(name),
+        exchange=_us_exchange(raw_quote.get("fullExchangeName") or raw_quote.get("exchange")),
+        currency=str(raw_quote.get("currency") or "USD"),
+        timezone="America/New_York",
+        name_en=str(name),
+        name_zh_tw=None,
+    )
+    quote = QuoteRecord(
+        id=stock_id,
+        last_price=round(float(last_price), 2),
+        change=round(float(change_abs), 2),
+        change_percent=round(float(change_pct), 2),
+        previous_close=round(float(previous_close), 2),
+        timestamp=quote_time.isoformat(),
+        is_market_open=market_open,
+        open=_coerce_float(raw_quote.get("regularMarketOpen")),
+        high=_coerce_float(raw_quote.get("regularMarketDayHigh")),
+        low=_coerce_float(raw_quote.get("regularMarketDayLow")),
+        volume=int(volume) if isinstance(volume, (int, float)) else None,
+    )
+    return stock, quote
 
 
 def _coerce_float(value: Any) -> float | None:
@@ -642,26 +719,6 @@ def _coerce_float(value: Any) -> float | None:
 # ---------------------------------------------------------------------------
 # Redis cache plumbing (shared client with quote_redis_cache)
 # ---------------------------------------------------------------------------
-
-
-def _redis_get(key: str) -> str | None:
-    from app.services.quote_redis_cache import run_redis  # pylint: disable=import-outside-toplevel
-
-    return run_redis(
-        f"rankings external get {key}",
-        lambda client: client.get(key),
-        kind="read",
-    )
-
-
-def _redis_setex(key: str, ttl_seconds: int, value: str) -> None:
-    from app.services.quote_redis_cache import run_redis  # pylint: disable=import-outside-toplevel
-
-    run_redis(
-        f"rankings external setex {key}",
-        lambda client: client.setex(key, ttl_seconds, value),
-        kind="write",
-    )
 
 
 def _serialize_envelopes(

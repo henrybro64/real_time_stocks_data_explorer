@@ -5,7 +5,6 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from app.api.deps import get_effective_user_id
 from app.db.models import PortfolioAsset, PortfolioPosition
 from app.models.quote import QuoteRecord
-from app.models.stock import StockRecord
 from app.schemas.portfolio import (
     ComputedPortfolioAnalysisResponse,
     PortfolioAnalysisCurrencyExposureResponse,
@@ -27,8 +26,8 @@ from app.schemas.portfolio import (
     PortfolioSummaryResponse,
 )
 from app.core.config import settings
-from app.schemas.quote import ChartLayoutResponse, QuoteResponse, quote_to_response
-from app.schemas.stock import StockResponse
+from app.schemas.quote import ChartLayoutResponse, quote_to_response
+from app.schemas.stock import stock_to_response
 from app.services.chart_layout import build_value_chart_layout
 from app.services.fx_service import get_usd_twd_fx_snapshot
 from app.services.portfolio_history_service import (
@@ -546,30 +545,12 @@ def _to_response(
         costBasis=portfolio_service.build_cost_basis(position),
         currency=position.currency,
         notes=position.notes,
-        stock=_stock_schema(stock),
-        quote=_quote_schema(quote) if quote is not None else None,
+        stock=stock_to_response(stock),
+        quote=quote_to_response(quote) if quote is not None else None,
         marketValue=market_value,
         unrealizedPl=unrealized_pl,
         unrealizedPlPercent=unrealized_pl_percent,
     )
-
-
-def _stock_schema(stock: StockRecord) -> StockResponse:
-    return StockResponse(
-        id=stock.id,
-        market=stock.market,
-        symbol=stock.symbol,
-        name=stock.name,
-        exchange=stock.exchange,
-        currency=stock.currency,
-        timezone=stock.timezone,
-        nameEn=stock.name_en,
-        nameZhTw=stock.name_zh_tw,
-    )
-
-
-def _quote_schema(quote: QuoteRecord) -> QuoteResponse:
-    return quote_to_response(quote)
 
 
 def _to_asset_response(asset: PortfolioAsset) -> PortfolioAssetResponse:

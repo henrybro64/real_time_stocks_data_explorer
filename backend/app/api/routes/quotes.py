@@ -4,10 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.api.deps import get_effective_user_id
 from app.core.config import settings
-from app.models.quote import QuoteRecord
-from app.models.stock import StockRecord
-from app.schemas.quote import QuoteEnvelope, QuoteFreshnessResponse, QuoteResponse, quote_to_response
-from app.schemas.stock import StockResponse
+from app.schemas.quote import QuoteEnvelope, QuoteFreshnessResponse, quote_to_response
+from app.schemas.stock import stock_to_response
 from app.services.quote_service import QuoteBatchItem, quote_service
 
 
@@ -35,7 +33,11 @@ router = APIRouter(
 )
 
 
-@router.get("", response_model=list[QuoteEnvelope])
+@router.get(
+    "",
+    response_model=list[QuoteEnvelope],
+    responses={422: {"description": "Invalid stock id or too many ids"}},
+)
 def get_quotes(ids: str = Query(...)) -> list[QuoteEnvelope]:
     raw_ids = [item.strip() for item in ids.split(",") if item.strip()]
     try:
@@ -58,6 +60,7 @@ def get_quotes(ids: str = Query(...)) -> list[QuoteEnvelope]:
     "/{stock_id}",
     responses={
         404: {"description": "Stock not found"},
+        422: {"description": "Invalid stock id format"},
         502: {"description": "Quote provider unavailable"},
     },
 )
@@ -78,8 +81,8 @@ def get_quote(stock_id: str) -> QuoteEnvelope:
 
 def _batch_item_schema(item: QuoteBatchItem) -> QuoteEnvelope:
     return QuoteEnvelope(
-        stock=_stock_schema(item.stock),
-        quote=_quote_schema(item.quote) if item.quote is not None else None,
+        stock=stock_to_response(item.stock),
+        quote=quote_to_response(item.quote) if item.quote is not None else None,
         freshness=QuoteFreshnessResponse(
             cachedAt=item.cached_at,
             ageSeconds=item.age_seconds,
@@ -88,21 +91,3 @@ def _batch_item_schema(item: QuoteBatchItem) -> QuoteEnvelope:
             refreshStatus=item.refresh_status,
         ),
     )
-
-
-def _stock_schema(stock: StockRecord) -> StockResponse:
-    return StockResponse(
-        id=stock.id,
-        market=stock.market,
-        symbol=stock.symbol,
-        name=stock.name,
-        exchange=stock.exchange,
-        currency=stock.currency,
-        timezone=stock.timezone,
-        nameEn=stock.name_en,
-        nameZhTw=stock.name_zh_tw,
-    )
-
-
-def _quote_schema(quote: QuoteRecord) -> QuoteResponse:
-    return quote_to_response(quote)

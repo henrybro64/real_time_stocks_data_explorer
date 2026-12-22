@@ -304,8 +304,8 @@ def test_parse_us_screener_skips_rows_missing_price() -> None:
 @pytest.fixture(autouse=True)
 def _no_redis(monkeypatch):
     """All cache tests run with Redis disabled (in-memory only)."""
-    monkeypatch.setattr(module, "_redis_get", lambda key: None)
-    monkeypatch.setattr(module, "_redis_setex", lambda key, ttl, value: None)
+    monkeypatch.setattr(module, "redis_get", lambda label, key: None)
+    monkeypatch.setattr(module, "redis_setex", lambda label, key, ttl, value: None)
 
 
 def test_fetch_returns_none_when_market_unsupported() -> None:
@@ -340,7 +340,8 @@ def test_fetch_caches_us_response_in_memory_until_ttl_expires() -> None:
     first = source.fetch("US", RankingType.volume, 5, now=base)
     second = source.fetch("US", RankingType.volume, 5, now=base.replace(minute=0, second=30))
 
-    assert first and second
+    assert first
+    assert second
     assert call_count["count"] == 1, "second call within TTL should reuse cached result"
 
 
@@ -412,7 +413,8 @@ def test_fetch_dispatches_tw_to_html_fetcher() -> None:
     )
 
     assert seen_slugs == ["change-up"]
-    assert result and result[0][0].symbol == "3481"
+    assert result
+    assert result[0][0].symbol == "3481"
 
 
 def test_fetch_reuses_exhausted_cache_when_source_returns_fewer_than_requested() -> None:
@@ -436,7 +438,8 @@ def test_fetch_reuses_exhausted_cache_when_source_returns_fewer_than_requested()
     first = source.fetch("US", RankingType.volume, 100, now=base)
     second = source.fetch("US", RankingType.volume, 50, now=base.replace(minute=0, second=30))
 
-    assert first and second
+    assert first
+    assert second
     assert len(first) == 2
     assert len(second) == 2
     assert call_count["count"] == 1

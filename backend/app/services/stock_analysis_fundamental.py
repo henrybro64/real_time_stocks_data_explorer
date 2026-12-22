@@ -7,6 +7,7 @@ import math
 from typing import Callable, NamedTuple
 
 from app.models.stock import StockRecord
+from app.services.coerce import coerce_int, coerce_str
 
 TwInsightsLoader = Callable[[StockRecord], dict[str, object]]
 
@@ -46,7 +47,7 @@ def build_fundamental_outlook(
     target_high = _coerce_float(info.get("targetHighPrice"))
     target_low = _coerce_float(info.get("targetLowPrice"))
     target_median = _coerce_float(info.get("targetMedianPrice"))
-    recommendation_key = _coerce_str(info.get("recommendationKey"))
+    recommendation_key = coerce_str(info.get("recommendationKey"))
     next_earnings = _format_earnings_date(info)
 
     missing = _missing_core_inputs(
@@ -300,11 +301,11 @@ def _summarize_tw_revenue(insights: dict[str, object]) -> dict[str, object] | No
     latest_month = None
     last = points[-1]
     if isinstance(last, dict):
-        latest_month = _coerce_str(last.get("month"))
+        latest_month = coerce_str(last.get("month"))
     return {
         "kind": "historical_monthly_revenue",
         "latestMonth": latest_month,
-        "latestRevenueK": _coerce_int(revenue.get("latestRevenueK")),
+        "latestRevenueK": coerce_int(revenue.get("latestRevenueK")),
         "latestMomPercent": _coerce_float(revenue.get("latestMomPercent")),
         "latestYoyPercent": _coerce_float(revenue.get("latestYoyPercent")),
         "momDirection": classify_monthly_revenue_direction(mom_values),
@@ -338,9 +339,9 @@ def _summarize_tw_peer(insights: dict[str, object]) -> dict[str, object] | None:
         return None
     return {
         "kind": "peer_relative_context",
-        "sector": _coerce_str(peer.get("sector")),
-        "asOf": _coerce_str(peer.get("asOf")),
-        "companyCount": _coerce_int(peer.get("companyCount")),
+        "sector": coerce_str(peer.get("sector")),
+        "asOf": coerce_str(peer.get("asOf")),
+        "companyCount": coerce_int(peer.get("companyCount")),
     }
 
 
@@ -359,7 +360,7 @@ def _earnings_date_from_value(value: object) -> str | None:
     epoch_date = _epoch_to_iso_date(value)
     if epoch_date is not None:
         return epoch_date
-    return _coerce_str(value)
+    return coerce_str(value)
 
 
 def _epoch_to_iso_date(value: object) -> str | None:
@@ -381,19 +382,3 @@ def _coerce_float(value: object) -> float | None:
     if math.isnan(number) or math.isinf(number):
         return None
     return round(number, 4)
-
-
-def _coerce_int(value: object) -> int | None:
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _coerce_str(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    cleaned = value.strip()
-    return cleaned or None

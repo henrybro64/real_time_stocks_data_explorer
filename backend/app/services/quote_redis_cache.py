@@ -18,7 +18,7 @@ import logging
 import random
 import threading
 import time
-from typing import Any, Callable, Literal, TypeVar
+from typing import Any, Callable, Literal, TypeVar, cast
 from uuid import uuid4
 
 from app.core.config import settings
@@ -438,6 +438,18 @@ def run_redis(
     return _run_redis(operation, fn, kind=kind)
 
 
+def redis_get(label: str, key: str) -> str | None:
+    return run_redis(f"{label} get {key}", lambda client: client.get(key), kind="read")
+
+
+def redis_setex(label: str, key: str, ttl_seconds: int, value: str) -> None:
+    run_redis(
+        f"{label} setex {key}",
+        lambda client: client.setex(key, ttl_seconds, value),
+        kind="write",
+    )
+
+
 def _serialize(quote: QuoteRecord, *, cached_at: datetime) -> dict[str, Any]:
     cached_at_utc = cached_at.astimezone(UTC)
     return {
@@ -512,7 +524,7 @@ def _with_live_market_open(
     try:
         quote_time = datetime.fromisoformat(quote.timestamp)
     except ValueError:
-        return replace(quote, is_market_open=False)
+        return cast(QuoteRecord, replace(quote, is_market_open=False))
     # Holiday calendars are preloaded before this runs under the cache lock.
     live = quote_session_is_live(
         market,
@@ -522,7 +534,7 @@ def _with_live_market_open(
     )
     if live == quote.is_market_open:
         return quote
-    return replace(quote, is_market_open=live)
+    return cast(QuoteRecord, replace(quote, is_market_open=live))
 
 
 def _parse_cached_at(raw: object, *, fallback: datetime) -> datetime:
