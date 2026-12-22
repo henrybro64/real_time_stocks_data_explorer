@@ -188,7 +188,7 @@ function isTerminalProgress(
 }
 
 /** Every attempted symbol failed and nothing verified/partial exists. */
-export function jobHasOnlyFailures(counts: InvestorSummaryCounts | null): boolean {
+function jobHasOnlyFailures(counts: InvestorSummaryCounts | null): boolean {
   if (!counts) return false;
   return (
     counts.processed > 0 &&
@@ -213,6 +213,107 @@ function unverifiedSchedulingBucket(options: PlainStatusOptions): string {
   return "scheduling_unverified";
 }
 
+type PlainStatusContext = {
+  status: string;
+  executionState: string;
+  counts: InvestorSummaryCounts | null;
+  terminal: boolean;
+  hasSnapshot: boolean;
+};
+
+function failedOrCancelledBucket(ctx: PlainStatusContext): string | null {
+  const { status, executionState, counts, terminal } = ctx;
+  // A finished First-Pass job stays authoritative if a later phase fails the run.
+  const firstPassFinishedOk =
+    terminal && status !== "failed" && status !== "cancelled";
+
+  if (
+    status === "failed" ||
+    status === "cancelled" ||
+    ((executionState === "failed" || executionState === "cancelled") &&
+      !firstPassFinishedOk)
+  ) {
+    return jobHasOnlyFailures(counts) ? "all_failed" : "failed";
+  }
+  return null;
+}
+
+function settledBucket(ctx: PlainStatusContext): string | null {
+  const { executionState, counts, terminal, hasSnapshot } = ctx;
+  if (executionState === "waiting_for_budget_window") {
+    return "budget_exhausted";
+  }
+
+  const awaitingCandidates =
+    executionState === "awaiting_analyst_candidate_selection";
+  // Zero usable rows beats the analyst gate (a snapshot can still be finalized).
+  // Honesty: HTTP-success jobs with 0 usable rows must not look ready.
+  if (jobHasOnlyFailures(counts) && (terminal || awaitingCandidates)) {
+    return "all_failed";
+  }
+  if (awaitingCandidates) {
+    return "ready_for_candidates";
+  }
+  // Completed but no snapshot yet: fall through — when stale, do not invent
+  // lease/drain claims from cached unfinished evidence.
+  if (terminal && hasSnapshot) return "ready_for_candidates";
+  return null;
+}
+
+function looksNotStarted(
+  status: string,
+  executionState: string,
+  processed: number,
+  cursor: number,
+): boolean {
+  const nothingProcessed = processed === 0 && cursor === 0;
+  return (
+    status === "pending" ||
+    status === "queued" ||
+    (executionState === "job_created" && nothingProcessed) ||
+    ((status === "running" || status === "partial") && nothingProcessed)
+  );
+}
+
+function schedulingBucket(options: PlainStatusOptions): string {
+  const readiness = resolveSchedulingReadiness(options);
+  if (readiness === "verified") {
+    return drainTickIsFresh(options.drain, options.now)
+      ? "paused_auto"
+      : "paused_auto_stale";
+  }
+  if (readiness === "paused") return "paused_manual";
+  return unverifiedSchedulingBucket(options);
+}
+
+function unfinishedBucket(
+  progress: FirstPassProgressLike | null | undefined,
+  ctx: PlainStatusContext,
+  options: PlainStatusOptions,
+): string {
+  const { status, executionState, counts } = ctx;
+  const lastKnownActive =
+    Boolean(progress?.leaseActive) || executionState === "actively_collecting";
+  if (lastKnownActive) return "collecting_now";
+
+  if (status === "deferred" || executionState === "waiting_for_retry") {
+    return "waiting_retry";
+  }
+  const processed = counts?.processed ?? 0;
+  const cursor = Number(progress?.cursor ?? 0);
+  if (looksNotStarted(status, executionState, processed, cursor)) {
+    return resolveSchedulingReadiness(options) === "unknown"
+      ? "not_started_unverified"
+      : "not_started";
+  }
+
+  if (executionState === "stalled") return "stalled_unverified";
+  if (executionState === "executor_not_ticking") return "scheduling_unverified_stale";
+  if (executionState === "executor_unavailable") return "paused_manual";
+
+  return schedulingBucket(options);
+}
+
 /**
  * Map durable job status into investor-facing buckets.
  *
@@ -231,8 +332,6 @@ export function firstPassPlainStatusKey(
 ): string {
   const status = String(progress?.status ?? "").trim().toLowerCase();
   const counts = normalizeFirstPassCounts(progress);
-  const processed = counts?.processed ?? 0;
-  const cursor = Number(progress?.cursor ?? 0);
   const hasSnapshot = Boolean(progress?.activeSnapshotId);
   const executionState = executionStateOf(options);
 
@@ -244,78 +343,21 @@ export function firstPassPlainStatusKey(
     return "budget_exhausted";
   }
 
-  const terminal = isTerminalProgress(status, counts, hasSnapshot);
-  // A finished First-Pass job stays authoritative if a later phase fails the run.
-  const firstPassFinishedOk =
-    terminal && status !== "failed" && status !== "cancelled";
-
-  if (
-    status === "failed" ||
-    status === "cancelled" ||
-    ((executionState === "failed" || executionState === "cancelled") &&
-      !firstPassFinishedOk)
-  ) {
-    return jobHasOnlyFailures(counts) ? "all_failed" : "failed";
-  }
-  if (executionState === "waiting_for_budget_window") {
-    return "budget_exhausted";
-  }
-
-  // Zero usable rows beats the analyst gate (a snapshot can still be finalized).
-  if (
-    jobHasOnlyFailures(counts) &&
-    (terminal || executionState === "awaiting_analyst_candidate_selection")
-  ) {
-    return "all_failed";
-  }
-  if (executionState === "awaiting_analyst_candidate_selection") {
-    return "ready_for_candidates";
-  }
-
-  if (terminal) {
-    // Honesty: HTTP-success jobs with 0 usable rows must not look ready.
-    if (jobHasOnlyFailures(counts)) return "all_failed";
-    if (hasSnapshot) return "ready_for_candidates";
-    // Completed but no snapshot yet: fall through — when stale, do not invent
-    // lease/drain claims from cached unfinished evidence.
-  }
+  const ctx: PlainStatusContext = {
+    status,
+    executionState,
+    counts,
+    terminal: isTerminalProgress(status, counts, hasSnapshot),
+    hasSnapshot,
+  };
+  const finishedBucket = failedOrCancelledBucket(ctx) ?? settledBucket(ctx);
+  if (finishedBucket) return finishedBucket;
 
   // Failed refresh: keep saved counts/timestamps visible, but do not claim
   // collecting-now, idle-now, paused-now, or unverified-idle (#371 / #383).
   if (options.stale) return "execution_unknown";
 
-  const lastKnownActive =
-    Boolean(progress?.leaseActive) || executionState === "actively_collecting";
-  if (lastKnownActive) return "collecting_now";
-
-  if (status === "deferred" || executionState === "waiting_for_retry") {
-    return "waiting_retry";
-  }
-  if (
-    status === "pending" ||
-    status === "queued" ||
-    (executionState === "job_created" && processed === 0 && cursor === 0) ||
-    ((status === "running" || status === "partial") &&
-      processed === 0 &&
-      cursor === 0)
-  ) {
-    return resolveSchedulingReadiness(options) === "unknown"
-      ? "not_started_unverified"
-      : "not_started";
-  }
-
-  if (executionState === "stalled") return "stalled_unverified";
-  if (executionState === "executor_not_ticking") return "scheduling_unverified_stale";
-  if (executionState === "executor_unavailable") return "paused_manual";
-
-  const readiness = resolveSchedulingReadiness(options);
-  if (readiness === "verified") {
-    return drainTickIsFresh(options.drain, options.now)
-      ? "paused_auto"
-      : "paused_auto_stale";
-  }
-  if (readiness === "paused") return "paused_manual";
-  return unverifiedSchedulingBucket(options);
+  return unfinishedBucket(progress, ctx, options);
 }
 
 /** True while the job still has symbols to collect (retry-scheduled included). */
@@ -529,7 +571,8 @@ export function normalizeFailureClass(
   meta?: { retryExhausted?: unknown },
 ): FailureReasonClass {
   if (meta?.retryExhausted === true) return "retry_exhausted";
-  const value = String(raw ?? "").trim().toLowerCase();
+  const text: unknown = raw ?? "";
+  const value = String(text).trim().toLowerCase();
   if (value === "rate_limited") return "rate_limited";
   if (value === "programming_error") return "programming_error";
   if (value === "permanent") return "permanent";

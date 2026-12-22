@@ -228,10 +228,6 @@ def test_progress_uses_lean_evaluation_fields_not_full_ledger() -> None:
                 },
             ]
 
-        def count_symbol_results(self, scan_id: str) -> int:
-            calls.append("count_symbol_results")
-            return 2
-
     progress = persistence_module.load_scan_progress(
         "scan-lean",
         user_id="user-1",

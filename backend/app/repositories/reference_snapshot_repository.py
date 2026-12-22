@@ -22,16 +22,6 @@ class ReferenceSnapshotRepository(SessionBoundRepository):
                 return None
             return dict(row.payload), row.updated_at
 
-    def get_payload(self, cache_key: str) -> dict | None:
-        session_factory = self._session_factory()
-        with session_factory() as session:
-            row = session.execute(
-                select(ReferenceSnapshot).where(ReferenceSnapshot.cache_key == cache_key)
-            ).scalar_one_or_none()
-            if row is None or not isinstance(row.payload, dict):
-                return None
-            return dict(row.payload)
-
     def put_payload(self, cache_key: str, payload: dict) -> None:
         session_factory = self._session_factory()
         with session_factory() as session:

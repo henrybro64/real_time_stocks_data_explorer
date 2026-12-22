@@ -11,10 +11,11 @@ export {
 } from "../../services/market-data/quoteWarming";
 
 /**
- * Matches backend `QUOTE_REFRESHER_OPEN_POLL_SECONDS` (default 45).
- * Frontend open polling must not outpace the refresher for owns-upstream queues.
+ * Visible-tab polling while any tracked market is open. Matches backend
+ * `QUOTE_REFRESHER_OPEN_POLL_SECONDS` (default 45): frontend open polling must
+ * not outpace the refresher for owns-upstream queues.
  */
-export const BACKEND_QUOTE_REFRESHER_OPEN_POLL_MS = 45_000;
+export const WATCHLIST_QUOTE_REFETCH_INTERVAL_OPEN_MS = 45_000;
 
 /** Browser-side freshness while a tracked market is open (complements Redis TTL). */
 export const WATCHLIST_QUOTE_STALE_TIME_OPEN_MS = 30_000;
@@ -22,8 +23,6 @@ export const WATCHLIST_QUOTE_STALE_TIME_OPEN_MS = 30_000;
 export const WATCHLIST_QUOTE_STALE_TIME_CLOSED_MS = 120_000;
 /** Short staleTime while a cold quote is queued/refreshing so focus/remount can retry soon. */
 export const WATCHLIST_QUOTE_STALE_TIME_WARMING_MS = 2_000;
-/** Visible-tab polling while any tracked market is open (aligned with refresher). */
-export const WATCHLIST_QUOTE_REFETCH_INTERVAL_OPEN_MS = BACKEND_QUOTE_REFRESHER_OPEN_POLL_MS;
 /** Visible-tab polling when all tracked markets are closed and quotes are fresh. */
 export const WATCHLIST_QUOTE_REFETCH_INTERVAL_CLOSED_MS = 180_000;
 /**

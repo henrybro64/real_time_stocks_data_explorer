@@ -10,42 +10,11 @@ const TW_RESEARCH_ROWS = [
     "Collect Taiwan stock research data, review quality gaps, then choose which symbols need deeper analysis. This app never auto-publishes a trading report.",
     "收集台股研究資料、檢查資料缺口，再選擇需要更深入分析的股票。本系統不會自動產生或發布交易報告。",
   ],
-  ["research.tw.universeMode", "Stock selection", "股票範圍"],
-  ["research.tw.modePreset", "Optional starter 14-sector preset", "可選 14 產業起始預設"],
-  ["research.tw.modeThemes", "Optional theme / sector keys", "可選主題／產業鍵"],
-  ["research.tw.modeIds", "Explicit canonical stock IDs", "明確股票代號"],
-  [
-    "research.tw.stockIds",
-    "Stock IDs (any valid TWSE/TPEx symbols)",
-    "股票代號（任何有效上市櫃代號）",
-  ],
-  ["research.tw.themeKeys", "Theme keys (one per line)", "主題鍵（每行一個）"],
-  [
-    "research.tw.themeKeysHint",
-    "Optional filters only — not an allowlist. Available TW keys: {keys}",
-    "僅為選用篩選，不是白名單。可用台股鍵：{keys}",
-  ],
-  [
-    "research.tw.targetCount",
-    "Output target (does not relax pass rules)",
-    "輸出目標（不放寬通過條件）",
-  ],
-  ["research.tw.createScan", "Create scan", "建立掃描"],
-  ["research.tw.runBatch", "Run scan batch", "執行掃描批次"],
-  ["research.tw.resumeBudget", "Resume budget window", "恢復歷史預算視窗"],
-  [
-    "research.tw.errorResume",
-    "Resume budget window",
-    "恢復歷史預算視窗",
-  ],
   [
     "research.tw.evaluationLine",
     "Definitive {definitive} · budget-exhausted {budget} · incomplete {incomplete} · unresolved {unresolved} · unprocessed {unprocessed}. Processed {processed} is not the same as valid results.",
     "確定結果 {definitive} · 預算耗盡 {budget} · 不完整 {incomplete} · 未解決 {unresolved} · 未處理 {unprocessed}。已處理 {processed} 不等於有效結果。",
   ],
-  ["research.tw.runEnrichment", "Fill missing data", "補齊缺漏資料"],
-  ["research.tw.refresh", "Refresh saved results", "重新整理已儲存結果"],
-  ["research.tw.working", "Working…", "處理中…"],
   ["research.tw.scanId", "Research record id", "研究紀錄編號"],
   [
     "research.tw.statusLineDailyFirst",
@@ -58,19 +27,9 @@ const TW_RESEARCH_ROWS = [
     "狀態 {status}。已處理 {processed}/{universe}（剩餘 {remaining}）。月線通過 {monthPass}，日線通過 {dayPass}，雙通過 {qualified}，日線暫緩 {deferred}。目標 {target} 不會湊數。",
   ],
   [
-    "research.tw.statusLine",
-    "Status {status}. Processed {processed}/{universe} (remaining {remaining}). Day pass {dayPass}, dual-pass {qualified}. Target {target} is not padded.",
-    "狀態 {status}。已處理 {processed}/{universe}（剩餘 {remaining}）。日線通過 {dayPass}，雙通過 {qualified}。目標 {target} 不會湊數。",
-  ],
-  [
     "research.tw.targetNote",
     "If fewer stocks pass than the target, the actual pass count is shown. Missing themes are Unclassified.",
     "若通過數少於目標，顯示實際通過數。沒有主題的股票顯示為未分類。",
-  ],
-  [
-    "research.tw.fundamentalsTitle",
-    "Fundamental-first research",
-    "基本面優先研究",
   ],
   [
     "research.tw.fundamentalsNote",
@@ -81,12 +40,6 @@ const TW_RESEARCH_ROWS = [
   ["research.tw.previewMembership", "Preview membership", "預覽成員變更"],
   ["research.tw.saveMembership", "Save membership", "儲存成員"],
   ["research.tw.resetMembership", "Reset to starter", "重設為起始預設"],
-  ["research.tw.startFirstPass", "Start first-round data collection", "開始第一輪資料收集"],
-  [
-    "research.tw.execution.executorUnavailable",
-    "Progress is saved. Automatic collection is paused because background processing is not enabled. No new data is expected until it is enabled.",
-    "進度已保存。自動收集目前暫停：背景處理服務尚未啟用。在此之前不會有新資料。",
-  ],
   [
     "research.tw.execution.awaitingStartToArm",
     "Collection is ready. Press Start to authorize automatic collection.",
@@ -158,19 +111,9 @@ const TW_RESEARCH_ROWS = [
     "重試載入工作詳情",
   ],
   [
-    "research.tw.execution.authorizedWaiting",
-    "Progress is saved and no batch is running; it has not been confirmed whether automatic collection will continue. This is not a failure.",
-    "進度已保存，目前沒有批次正在執行；尚未確認自動收集是否會繼續。這不是失敗。",
-  ],
-  [
     "research.tw.execution.activelyCollecting",
     "Collection is running in the background. You can close this page; progress is saved.",
     "正在背景收集資料。可關閉此頁，進度會自動儲存。",
-  ],
-  [
-    "research.tw.execution.executorNotTicking",
-    "Progress is saved, no batch is running, and there is no recent run record; automatic collection has not been confirmed to continue.",
-    "進度已保存，目前沒有批次正在執行，也沒有近期執行紀錄；尚未確認自動收集是否會繼續。",
   ],
   [
     "research.tw.execution.waitingForRetry",
@@ -181,11 +124,6 @@ const TW_RESEARCH_ROWS = [
     "research.tw.execution.waitingForRetryNoTime",
     "Collection paused after a rate limit or temporary error and is waiting to retry. Retry time appears when the server schedules one — this is not an executor failure.",
     "因速率限制或暫時錯誤而暫停收集，正在等待重試。重試時間會在伺服器排定後顯示——這不是執行器故障。",
-  ],
-  [
-    "research.tw.execution.stalled",
-    "This job is still unfinished and progress is saved. No batch is running; automatic collection has not been confirmed to continue.",
-    "這份工作仍在中途，進度已保存。目前沒有批次正在執行；尚未確認自動收集是否會繼續。",
   ],
   [
     "research.tw.exampleHelpTitle",
@@ -241,11 +179,6 @@ const TW_RESEARCH_ROWS = [
     "research.tw.resumeCollectionModalTitle",
     "Resume this collection",
     "接續這個收集工作",
-  ],
-  [
-    "research.tw.adoptConflict",
-    "Cannot resume: {reason}",
-    "無法接續：{reason}",
   ],
   [
     "research.tw.adoptConflictGeneric",
@@ -448,11 +381,6 @@ const TW_RESEARCH_ROWS = [
     "research.tw.flow.aria",
     "Research workflow stages",
     "研究流程階段",
-  ],
-  [
-    "research.tw.flow.secondaryHistory",
-    "Past research records",
-    "過往研究紀錄",
   ],
   [
     "research.tw.flow.secondaryProgress",
@@ -741,7 +669,6 @@ const TW_RESEARCH_ROWS = [
     "First-round data id: {snapshot} · page size {limit}",
     "第一輪資料編號：{snapshot} · 每頁 {limit} 筆",
   ],
-  ["research.tw.stageLabels", "Workflow stages", "流程階段"],
   [
     "research.tw.stageHint",
     "Steps: collect & check data → choose stocks for deeper analysis → review results / watchlist. Final trading picks are never automatic here.",
@@ -808,11 +735,6 @@ const TW_RESEARCH_ROWS = [
     "Latest verified summary JSON",
     "最新已驗證摘要 JSON",
   ],
-  ["research.tw.errorTitle", "Taiwan research request failed", "台股研究請求失敗"],
-  ["research.tw.errorCreate", "Create scan", "建立掃描"],
-  ["research.tw.errorBatch", "Scan batch", "掃描批次"],
-  ["research.tw.errorEnrich", "Fill-missing-data batch", "補齊資料批次"],
-  ["research.tw.errorRefresh", "Refresh saved results", "重新整理已儲存結果"],
   ["research.tw.errorManifest", "Export summary", "匯出摘要"],
   ["research.tw.errorAgent", "Export JSON", "匯出 JSON"],
   ["research.tw.errorLatestManifest", "Latest verified summary", "最新已驗證摘要"],
@@ -822,12 +744,6 @@ const TW_RESEARCH_ROWS = [
     "First-round data batch",
     "第一輪資料批次",
   ],
-  [
-    "research.tw.existingScanKept",
-    "This selection already has an active scan. Change the stock selection or target to create another. Another browser session may still create its own scan.",
-    "這個選擇已有進行中的掃描。請變更股票範圍或目標才會再建立。其他瀏覽器工作階段仍可能自行建立掃描。",
-  ],
-  ["research.tw.historyLabel", "Recent scans", "最近的掃描"],
   ["research.tw.progressTitle", "Scan progress", "掃描進度"],
   ["research.tw.errorScan", "Saved scan", "已儲存的掃描"],
   ["research.tw.errorList", "Recent scans", "最近的掃描"],
@@ -943,25 +859,13 @@ const TW_RESEARCH_ROWS = [
     "Historical-data budget is exhausted. Resume is not available from this page.",
     "歷史資料預算已用盡。此頁面無法接續。",
   ],
-  ["research.tw.tabsAria", "Taiwan research workspace tabs", "台股研究工作區分頁"],
-  [
-    "research.tw.tabEvidence",
-    "Collect & check data",
-    "收集與檢查資料",
-  ],
   ["research.tw.tabWatchlist", "Watchlist / results", "觀察清單／結果"],
-  [
-    "research.tw.tabProgress",
-    "Progress & data quality",
-    "進度與資料品質",
-  ],
   [
     "research.tw.watchlistNote",
     "Saved first-round stock set plus technical deferrals. Being on the watchlist is not a trading recommendation.",
     "已儲存的第一輪研究股票範圍與技術延後項目。列入觀察清單不是交易建議。",
   ],
   ["research.tw.showArchivedJobs", "Show archived jobs", "顯示封存工作"],
-  ["research.tw.manageJob", "Manage job", "管理工作"],
   ["research.tw.cancelJob", "Stop collection", "取消執行"],
   [
     "research.tw.cancelJobConfirm",
@@ -977,11 +881,6 @@ const TW_RESEARCH_ROWS = [
   ["research.tw.unarchiveJob", "Restore", "還原"],
   ["research.tw.deleteJob", "Delete permanently", "永久刪除"],
   ["research.tw.deleteFullResearch", "Delete entire research", "刪除整筆研究"],
-  [
-    "research.tw.deleteJobConfirm",
-    "Permanently delete this job and its job-owned rows from the database? This cannot be undone. Archive instead if you only want to hide it.",
-    "永久刪除此工作及其專屬資料列？此操作無法復原。若只要隱藏，請改用封存。",
-  ],
   [
     "research.tw.deleteModalTitle",
     "Confirm permanent deletion",
@@ -1194,7 +1093,6 @@ const TW_RESEARCH_ROWS = [
   ],
   ["research.tw.colTechnicalStage", "Technical stage", "技術階段"],
   ["research.tw.colBasis", "Price basis", "相對價位"],
-  ["research.tw.colPe", "Official PE", "官方本益比"],
   ["research.tw.expandDetails", "Details", "細節"],
   [
     "research.tw.expandHint",
@@ -1562,31 +1460,6 @@ const TW_RESEARCH_ROWS = [
     "research.tw.historicalJobsLabel",
     "Other saved jobs (browse only — does not change the active research run)",
     "其他已儲存工作（僅瀏覽，不會變更目前研究）",
-  ],
-  [
-    "research.tw.statusVerified",
-    "Data verified",
-    "資料已確認",
-  ],
-  [
-    "research.tw.statusPartial",
-    "Some data missing",
-    "部分資料缺少",
-  ],
-  [
-    "research.tw.statusUnavailable",
-    "Temporarily unavailable",
-    "暫時無法取得",
-  ],
-  [
-    "research.tw.statusPending",
-    "Not processed yet",
-    "尚未處理",
-  ],
-  [
-    "research.tw.statusFailed",
-    "Processing failed",
-    "處理失敗",
   ],
   [
     "research.tw.glossaryFundamentals",

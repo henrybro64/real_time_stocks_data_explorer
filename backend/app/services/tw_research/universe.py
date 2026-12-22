@@ -54,14 +54,6 @@ class ResolvedUniverse:
     notes: tuple[str, ...] = ()
 
 
-@dataclass
-class UniverseResolveStats:
-    requested: int = 0
-    accepted: int = 0
-    rejected: int = 0
-    duplicates_dropped: int = 0
-
-
 def resolve_universe(
     selector: UniverseSelector,
     *,

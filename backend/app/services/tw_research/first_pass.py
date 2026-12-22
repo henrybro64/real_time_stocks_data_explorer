@@ -15,7 +15,7 @@ import traceback
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict, Unpack
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +53,6 @@ from app.services.tw_research.price_basis import (
     RelativePriceBasisEvidence,
     evaluate_relative_price_basis,
 )
-from app.services.tw_research.universe import resolve_universe, UniverseSelector
 
 StockLoader = Callable[[str], StockRecord | None]
 HistoryCandlesLoader = Callable[[StockRecord], list[CandleRecord]]
@@ -598,24 +597,71 @@ def _try_reuse_step(
     return True
 
 
-def _collect_symbol_with_diagnostics(  # NOSONAR(S107) mirrors _collect_one loader fan-in
+@dataclass(frozen=True, slots=True)
+class _SymbolLoaders:
+    stock_loader: StockLoader
+    candles_loader: HistoryCandlesLoader
+    institutional_loader: InstitutionalLoader
+    margin_loader: MarginLoader
+    ownership_loader: OwnershipLoader
+    key_stats_loader: KeyStatsLoader
+    profitability_loader: ProfitabilityLoader | None
+    theme_keys_loader: ThemeKeysLoader
+
+
+@dataclass(frozen=True, slots=True)
+class _SymbolCollectContext:
+    include_nonofficial_margins: bool
+    captured_at: str
+    now: datetime | None
+    job_id: str | None = None
+    symbol_deadline_seconds: float | None = None
+    clock: Callable[[], float] | None = None
+
+
+class FirstPassLoaderOverrides(TypedDict, total=False):
+    """Optional loader injection for ``collect_first_pass_batch`` (None = default)."""
+
+    stock_loader: StockLoader | None
+    candles_loader: HistoryCandlesLoader | None
+    institutional_loader: InstitutionalLoader | None
+    margin_loader: MarginLoader | None
+    ownership_loader: OwnershipLoader | None
+    key_stats_loader: KeyStatsLoader | None
+    profitability_loader: ProfitabilityLoader | None
+    theme_keys_loader: ThemeKeysLoader | None
+
+
+_FIRST_PASS_LOADER_OVERRIDE_KEYS = frozenset(FirstPassLoaderOverrides.__annotations__)
+
+
+def _resolve_symbol_loaders(overrides: Mapping[str, Any]) -> _SymbolLoaders:
+    for key in overrides:
+        if key not in _FIRST_PASS_LOADER_OVERRIDE_KEYS:
+            raise TypeError(
+                f"collect_first_pass_batch() got an unexpected keyword argument '{key}'"
+            )
+    candles_loader = overrides.get("candles_loader")
+    institutional_loader = overrides.get("institutional_loader")
+    theme_keys_loader = overrides.get("theme_keys_loader")
+    return _SymbolLoaders(
+        stock_loader=overrides.get("stock_loader") or quote_service.get_catalog_stock,
+        candles_loader=candles_loader or _default_stored_candles_loader,
+        institutional_loader=institutional_loader or _default_institutional,
+        margin_loader=overrides.get("margin_loader") or _default_margin,
+        ownership_loader=overrides.get("ownership_loader") or _default_ownership,
+        key_stats_loader=overrides.get("key_stats_loader") or _default_key_stats,
+        profitability_loader=overrides.get("profitability_loader"),
+        theme_keys_loader=theme_keys_loader or (lambda sid: list(_theme_keys_for(sid))),
+    )
+
+
+def _collect_symbol_with_diagnostics(
     stock_id: str,
     *,
-    stock_loader: StockLoader,
-    candles_loader: HistoryCandlesLoader,
-    institutional_loader: InstitutionalLoader,
-    margin_loader: MarginLoader,
-    ownership_loader: OwnershipLoader,
-    key_stats_loader: KeyStatsLoader,
-    profitability_loader: ProfitabilityLoader | None,
-    theme_keys_loader: ThemeKeysLoader,
-    include_nonofficial_margins: bool,
-    captured_at: str,
-    now: datetime | None,
+    loaders: _SymbolLoaders,
+    context: _SymbolCollectContext,
     previous_fields: Mapping[str, Any] | None,
-    job_id: str | None,
-    symbol_deadline_seconds: float | None,
-    clock: Callable[[], float],
 ) -> FirstPassSymbolRecord:
     """Collect one symbol and attach per-symbol provider budget deltas (#362)."""
     from app.services.http_client import (
@@ -629,21 +675,9 @@ def _collect_symbol_with_diagnostics(  # NOSONAR(S107) mirrors _collect_one load
     try:
         record = _collect_one(
             stock_id,
-            stock_loader=stock_loader,
-            candles_loader=candles_loader,
-            institutional_loader=institutional_loader,
-            margin_loader=margin_loader,
-            ownership_loader=ownership_loader,
-            key_stats_loader=key_stats_loader,
-            profitability_loader=profitability_loader,
-            theme_keys_loader=theme_keys_loader,
-            include_nonofficial_margins=include_nonofficial_margins,
-            captured_at=captured_at,
-            now=now,
+            loaders=loaders,
+            context=context,
             previous_fields=previous_fields,
-            job_id=job_id,
-            symbol_deadline_seconds=symbol_deadline_seconds,
-            clock=clock,
         )
     except Exception as exc:  # noqa: BLE001 — isolate unexpected per-symbol faults
         if is_infrastructure_failure(exc):
@@ -655,7 +689,7 @@ def _collect_symbol_with_diagnostics(  # NOSONAR(S107) mirrors _collect_one load
             source="collect_first_pass_batch",
             exc=exc,
             reason=reason,
-            job_id=job_id,
+            job_id=context.job_id,
         )
         record = FirstPassSymbolRecord(
             stock_id=stock_id,
@@ -680,18 +714,10 @@ def _collect_symbol_with_diagnostics(  # NOSONAR(S107) mirrors _collect_one load
     return record
 
 
-def collect_first_pass_batch(  # NOSONAR(S3776, S107) loader fan-in API; body extracted
+def collect_first_pass_batch(  # NOSONAR(S3776) loader fan-in API; body extracted
     stock_ids: Sequence[str],
     *,
     universe_version: str | None = None,
-    stock_loader: StockLoader | None = None,
-    candles_loader: HistoryCandlesLoader | None = None,
-    institutional_loader: InstitutionalLoader | None = None,
-    margin_loader: MarginLoader | None = None,
-    ownership_loader: OwnershipLoader | None = None,
-    key_stats_loader: KeyStatsLoader | None = None,
-    profitability_loader: ProfitabilityLoader | None = None,
-    theme_keys_loader: ThemeKeysLoader | None = None,
     include_nonofficial_margins: bool = False,
     now: datetime | None = None,
     previous_fields_by_stock: Mapping[str, Mapping[str, Any]] | None = None,
@@ -702,6 +728,7 @@ def collect_first_pass_batch(  # NOSONAR(S3776, S107) loader fan-in API; body ex
     lease_lost_check: Callable[[], bool] | None = None,
     symbol_deadline_seconds: float | None = DEFAULT_SYMBOL_DEADLINE_SECONDS,
     on_symbol_collected: Callable[[FirstPassSymbolRecord], bool] | None = None,
+    **loader_overrides: Unpack[FirstPassLoaderOverrides],
 ) -> FirstPassBatchResult:
     """Collect first-pass evidence for a **deduplicated** ID list.
 
@@ -737,14 +764,20 @@ def collect_first_pass_batch(  # NOSONAR(S3776, S107) loader fan-in API; body ex
     (upsert fence / generation mismatch).
     """
     deduped = dedupe_stock_ids(stock_ids)
-    loader = stock_loader or quote_service.get_catalog_stock
-    themes = theme_keys_loader or (lambda sid: list(_theme_keys_for(sid)))
+    loaders = _resolve_symbol_loaders(loader_overrides)
     version = universe_version or f"first-pass:{len(deduped)}"
     captured_at = datetime.now(UTC).isoformat()
-    calculation_now = now
     prior_map = previous_fields_by_stock or {}
     records: list[FirstPassSymbolRecord] = []
     clock = monotonic_clock or time.monotonic
+    context = _SymbolCollectContext(
+        include_nonofficial_margins=include_nonofficial_margins,
+        captured_at=captured_at,
+        now=now,
+        job_id=job_id,
+        symbol_deadline_seconds=symbol_deadline_seconds,
+        clock=clock,
+    )
     started_at = clock()
     budget_stopped = False
     lease_lost = False
@@ -771,21 +804,9 @@ def collect_first_pass_batch(  # NOSONAR(S3776, S107) loader fan-in API; body ex
                 break
         record = _collect_symbol_with_diagnostics(
             stock_id,
-            stock_loader=loader,
-            candles_loader=candles_loader or _default_stored_candles_loader,
-            institutional_loader=institutional_loader or _default_institutional,
-            margin_loader=margin_loader or _default_margin,
-            ownership_loader=ownership_loader or _default_ownership,
-            key_stats_loader=key_stats_loader or _default_key_stats,
-            profitability_loader=profitability_loader,
-            theme_keys_loader=themes,
-            include_nonofficial_margins=include_nonofficial_margins,
-            captured_at=captured_at,
-            now=calculation_now,
+            loaders=loaders,
+            context=context,
             previous_fields=prior_map.get(stock_id),
-            job_id=job_id,
-            symbol_deadline_seconds=symbol_deadline_seconds,
-            clock=clock,
         )
         records.append(record)
         # Renew/check **before** incremental persist so a lost lease never writes.
@@ -832,27 +853,6 @@ def collect_first_pass_batch(  # NOSONAR(S3776, S107) loader fan-in API; body ex
         released_unstarted=released_unstarted,
         duration_ms=duration_ms,
         lease_lost=lease_lost,
-    )
-
-
-def collect_first_pass_for_universe(
-    selector: UniverseSelector,
-    *,
-    stock_ids_override: Sequence[str] | None = None,
-    **kwargs: Any,
-) -> FirstPassBatchResult:
-    """Resolve universe (dedupe) then collect first-pass evidence."""
-    if stock_ids_override is not None:
-        resolved_ids = _dedupe_stock_ids(stock_ids_override)
-        version = f"explicit:{len(resolved_ids)}"
-    else:
-        resolved = resolve_universe(selector)
-        resolved_ids = list(resolved.stock_ids)
-        version = resolved.universe_version
-    return collect_first_pass_batch(
-        resolved_ids,
-        universe_version=version,
-        **kwargs,
     )
 
 
@@ -930,26 +930,17 @@ def _attach_monthly_revenue_field(  # NOSONAR(S3776) pre-existing revenue field 
     )
 
 
-def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not restructured in #362
+def _collect_one(  # NOSONAR(S3776) pre-existing collector fan-in; not restructured in #362
     stock_id: str,
     *,
-    stock_loader: StockLoader,
-    candles_loader: HistoryCandlesLoader,
-    institutional_loader: InstitutionalLoader,
-    margin_loader: MarginLoader,
-    ownership_loader: OwnershipLoader,
-    key_stats_loader: KeyStatsLoader,
-    profitability_loader: ProfitabilityLoader | None,
-    theme_keys_loader: ThemeKeysLoader,
-    include_nonofficial_margins: bool,
-    captured_at: str,
-    now: datetime | None,
+    loaders: _SymbolLoaders,
+    context: _SymbolCollectContext,
     previous_fields: Mapping[str, Any] | None = None,
-    job_id: str | None = None,
-    symbol_deadline_seconds: float | None = None,
-    clock: Callable[[], float] | None = None,
 ) -> FirstPassSymbolRecord:
-    stock = stock_loader(stock_id)
+    captured_at = context.captured_at
+    job_id = context.job_id
+    symbol_deadline_seconds = context.symbol_deadline_seconds
+    stock = loaders.stock_loader(stock_id)
     if stock is None:
         record = FirstPassSymbolRecord(
             stock_id=stock_id,
@@ -972,14 +963,14 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
         name_source="catalog",
         exchange=stock.exchange,
         market=stock.market,
-        sector_theme_keys=list(theme_keys_loader(stock.id)),
+        sector_theme_keys=list(loaders.theme_keys_loader(stock.id)),
     )
 
     prior_fields = dict(previous_fields or {})
 
     # Reuse enrichment step helpers via a temporary EnrichmentResult.
     scratch = EnrichmentResult(stock_id=stock.id, qualified=True)
-    mono = clock or time.monotonic
+    mono = context.clock or time.monotonic
     deadline_at = (
         mono() + float(symbol_deadline_seconds)
         if symbol_deadline_seconds is not None
@@ -993,7 +984,7 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
             lambda: _enrich_institutional(
                 scratch,
                 stock.id,
-                loader=institutional_loader,
+                loader=loaders.institutional_loader,
                 captured_at=captured_at,
                 symbol=stock.symbol,
             ),
@@ -1005,7 +996,7 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
             lambda: _enrich_margin(
                 scratch,
                 stock.id,
-                loader=margin_loader,
+                loader=loaders.margin_loader,
                 captured_at=captured_at,
             ),
         ),
@@ -1018,7 +1009,7 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
             lambda: _enrich_ownership_with_deadline(
                 scratch,
                 stock.id,
-                loader=ownership_loader,
+                loader=loaders.ownership_loader,
                 captured_at=captured_at,
                 deadline_at=deadline_at,
                 clock=mono,
@@ -1031,7 +1022,7 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
             lambda: _enrich_valuation(
                 scratch,
                 stock.id,
-                loader=key_stats_loader,
+                loader=loaders.key_stats_loader,
                 captured_at=captured_at,
             ),
         ),
@@ -1179,8 +1170,8 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
         _apply_margins(
             scratch,
             stock_id=stock.id,
-            include_nonofficial_margins=include_nonofficial_margins,
-            profitability_loader=profitability_loader,
+            include_nonofficial_margins=context.include_nonofficial_margins,
+            profitability_loader=loaders.profitability_loader,
             captured_at=captured_at,
         )
 
@@ -1218,7 +1209,7 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
         try:
             with collector_deadline_scope(deadline_at, mono):
                 check_collector_deadline()
-                candles = list(candles_loader(stock) or [])
+                candles = list(loaders.candles_loader(stock) or [])
             # Soft deadline cannot interrupt blocked I/O; overwrite late returns.
             if deadline_at is not None and mono() >= float(deadline_at):
                 raise CollectorDeadlineExceeded(COLLECTOR_DEADLINE_EXCEEDED_REASON)
@@ -1255,7 +1246,7 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
             )
             candles = []
         else:
-            completed = completed_daily_candles(candles, "TW", now=now)
+            completed = completed_daily_candles(candles, "TW", now=context.now)
             if completed:
                 as_of = datetime.fromisoformat(completed[-1].time).date().isoformat()
                 scratch.fields["latest_completed_close"] = ProvenanceField(
@@ -1303,7 +1294,7 @@ def _collect_one(  # NOSONAR(S3776, S107) pre-existing collector fan-in; not res
                 basis: RelativePriceBasisEvidence = evaluate_relative_price_basis(
                     candles,
                     market="TW",
-                    now=now,
+                    now=context.now,
                     official_pe=pe_value,
                 )
                 record.relative_price_basis = basis.as_dict()

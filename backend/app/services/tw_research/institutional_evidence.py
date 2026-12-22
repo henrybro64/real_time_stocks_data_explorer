@@ -8,9 +8,8 @@ compare and patch session points without inventing market data.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
-from app.services.taiwan_market_data import net_shares_to_lots
 from app.services.tw_research.enrichment import _institutional_point
 
 INSTITUTIONAL_FIELD = "institutional_5d"
@@ -61,10 +60,6 @@ def institutional_point_from_shares(
     return _institutional_point(row, symbol)
 
 
-def lots_for_shares(shares: object, *, symbol: str) -> float | None:
-    return net_shares_to_lots(shares, symbol=symbol)
-
-
 def _session_list(field_value: object) -> list[dict[str, Any]]:
     if not isinstance(field_value, list):
         return []
@@ -81,6 +76,35 @@ def find_session_point(
     return None
 
 
+def _store_shares_by_lot_key(
+    store_row: StoreInstitutionalShares | None,
+) -> dict[str, int | None]:
+    if store_row is None:
+        return dict.fromkeys(
+            ("foreignNetLots", "trustNetLots", "dealerNetLots", "totalNetLots")
+        )
+    return {
+        "foreignNetLots": store_row.foreign_net_shares,
+        "trustNetLots": store_row.investment_trust_net_shares,
+        "dealerNetLots": store_row.dealer_net_shares,
+        "totalNetLots": store_row.total_net_shares,
+    }
+
+
+def _first_pass_lots(point: dict[str, Any] | None, key: str) -> float | None:
+    value = None if point is None else point.get(key)
+    if isinstance(value, (int, float)):
+        return float(value)
+    return None
+
+
+def _expected_lots(expected: dict[str, Any] | None, key: str) -> Any:
+    value = None if expected is None else expected.get(key)
+    if isinstance(value, (int, float)):
+        return float(value)
+    return value
+
+
 def diff_institutional_session(
     *,
     stock_id: str,
@@ -95,33 +119,20 @@ def diff_institutional_session(
     expected = (
         institutional_point_from_shares(store_row, symbol=symbol) if store_row is not None else None
     )
-    share_by_lot_key = {
-        "foreignNetLots": None if store_row is None else store_row.foreign_net_shares,
-        "trustNetLots": None if store_row is None else store_row.investment_trust_net_shares,
-        "dealerNetLots": None if store_row is None else store_row.dealer_net_shares,
-        "totalNetLots": None if store_row is None else store_row.total_net_shares,
-    }
+    share_by_lot_key = _store_shares_by_lot_key(store_row)
     diffs: list[InstitutionalSessionDiff] = []
     for key in lot_keys:
         if key not in REPAIRABLE_LOT_KEYS:
             raise ValueError(f"unsupported_institutional_lot_key:{key}")
-        fp_lots = None if point is None else point.get(key)
-        if isinstance(fp_lots, (int, float)):
-            fp_lots = float(fp_lots)
-        elif fp_lots is not None:
-            fp_lots = None
-        expected_lots = None if expected is None else expected.get(key)
-        if isinstance(expected_lots, (int, float)):
-            expected_lots = float(expected_lots)
         diffs.append(
             InstitutionalSessionDiff(
                 stock_id=stock_id,
                 symbol=symbol,
                 date=date,
                 field=key,
-                first_pass_lots=fp_lots,
+                first_pass_lots=_first_pass_lots(point, key),
                 store_shares=share_by_lot_key.get(key),
-                expected_lots=expected_lots,
+                expected_lots=_expected_lots(expected, key),
             )
         )
     return diffs
@@ -155,48 +166,6 @@ def apply_institutional_session_patch(
     if not found:
         raise KeyError(f"institutional_session_not_found:{target}")
     return patched
-
-
-def guard_unexpected_old_lots(
-    *,
-    point: Mapping[str, Any] | None,
-    expected_old: Mapping[str, float | None],
-) -> list[str]:
-    """Return mismatch reasons when First-Pass lots are not the expected before-state."""
-    problems: list[str] = []
-    if point is None:
-        return ["first_pass_session_missing"]
-    for key, expected in expected_old.items():
-        actual = point.get(key)
-        if expected is None:
-            if actual is not None:
-                problems.append(f"{key}:expected_null_got_{actual}")
-            continue
-        if actual is None:
-            problems.append(f"{key}:expected_{expected}_got_null")
-            continue
-        try:
-            if float(actual) != float(expected):
-                problems.append(f"{key}:expected_{expected}_got_{actual}")
-        except (TypeError, ValueError):
-            problems.append(f"{key}:non_numeric_actual_{actual!r}")
-    return problems
-
-
-def diffs_as_dicts(diffs: Iterable[InstitutionalSessionDiff]) -> list[dict[str, Any]]:
-    return [
-        {
-            "stockId": item.stock_id,
-            "symbol": item.symbol,
-            "date": item.date,
-            "field": item.field,
-            "firstPassLots": item.first_pass_lots,
-            "storeShares": item.store_shares,
-            "expectedLots": item.expected_lots,
-            "differs": item.differs,
-        }
-        for item in diffs
-    ]
 
 
 def normalize_taiwan_board(value: object) -> str | None:

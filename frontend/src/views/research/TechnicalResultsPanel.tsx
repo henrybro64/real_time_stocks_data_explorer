@@ -36,7 +36,7 @@ export function formatIndicatorValue(value: number | null | undefined): string {
   return Number(value).toFixed(2);
 }
 
-export function insufficientHistoryReasonText(
+function insufficientHistoryReasonText(
   row: TwResearchTechnicalResultCandidate,
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string,
 ): string | null {
@@ -53,7 +53,7 @@ export function insufficientHistoryReasonText(
   });
 }
 
-export function dailyNotRunReasonText(
+function dailyNotRunReasonText(
   row: TwResearchTechnicalResultCandidate,
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string,
 ): string | null {
@@ -63,7 +63,7 @@ export function dailyNotRunReasonText(
   return t("research.tw.technicalResults.dailyNotRun");
 }
 
-export function isTechnicalResultsNotFound(error: unknown): boolean {
+function isTechnicalResultsNotFound(error: unknown): boolean {
   const apiError = error instanceof ApiError ? error : toApiError(error);
   return apiError.status === 404;
 }
@@ -109,6 +109,11 @@ function passChipLabel(
   return key ? t(key) : result;
 }
 
+function passMark(passed: boolean | null | undefined): string {
+  if (passed == null) return "?";
+  return passed ? "✓" : "✗";
+}
+
 function formatPassEvaluation(
   evaluation: TwResearchTechnicalPassEvaluation | null | undefined,
 ): string | null {
@@ -118,8 +123,7 @@ function formatPassEvaluation(
     .map((item) => {
       const value =
         item.value == null || item.missing ? "—" : formatIndicatorValue(item.value);
-      const mark =
-        item.passed == null ? "?" : item.passed ? "✓" : "✗";
+      const mark = passMark(item.passed);
       return `${item.component.toUpperCase()} ${value} ${item.threshold} ${mark}`;
     })
     .join(" · ");
@@ -132,14 +136,14 @@ function IndicatorBlock({
   emptyReason,
   evaluation,
   unavailableLabel,
-}: {
+}: Readonly<{
   label: string;
   snapshot: TwResearchTechnicalIndicatorSnapshot | null | undefined;
   asOfLabel: string;
   emptyReason: string | null;
   evaluation?: TwResearchTechnicalPassEvaluation | null;
   unavailableLabel: string;
-}) {
+}>) {
   if (!snapshot) {
     return (
       <div className={styles.indicatorBlock} data-testid="tw-research-tech-indicator-empty">
@@ -200,10 +204,10 @@ function IndicatorBlock({
 function ResultCard({
   row,
   t,
-}: {
+}: Readonly<{
   row: TwResearchTechnicalResultCandidate;
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string;
-}) {
+}>) {
   const insufficient = insufficientHistoryReasonText(row, t);
   const dailyNotRun = dailyNotRunReasonText(row, t);
   const unavailable = t("research.tw.technicalResults.provenanceUnavailable");
@@ -254,6 +258,213 @@ function ResultCard({
   );
 }
 
+function ResultsIdentity({
+  results,
+  viewingHistorical,
+  t,
+}: Readonly<{
+  results: TwResearchTechnicalResults;
+  viewingHistorical: boolean;
+  t: (key: TranslationKey, vars?: Record<string, string | number>) => string;
+}>) {
+  const passRule = results.passRule;
+  const histogramNote =
+    typeof passRule?.macdHistogramConvention === "string"
+      ? passRule.macdHistogramConvention
+      : null;
+  const passRuleText =
+    typeof passRule?.passRule === "string" ? passRule.passRule : null;
+  const monthlyPolicy =
+    typeof passRule?.monthlyAsOfPolicy === "string"
+      ? passRule.monthlyAsOfPolicy
+      : null;
+
+  return (
+    <div
+      className="cds--helper-text-01"
+      data-testid="tw-research-technical-results-identity"
+    >
+      <p>
+        {t("research.tw.technicalResults.scanIdentity", {
+          scanId: results.technicalScanId,
+          tradingDay: results.tradingDay ?? "—",
+        })}
+      </p>
+      {viewingHistorical || results.viewingHistorical ? (
+        <p data-testid="tw-research-technical-results-historical-badge">
+          {t("research.tw.technicalResults.viewingHistorical")}
+        </p>
+      ) : null}
+      <p data-testid="tw-research-technical-results-meta">
+        {t("research.tw.technicalResults.calcMeta", {
+          version: results.calculationVersion ?? "—",
+          priceBasis: results.priceBasis ?? "—",
+          updatedAt: results.scanUpdatedAt ?? "—",
+        })}
+      </p>
+      <p data-testid="tw-research-technical-results-counts">
+        {t("research.tw.technicalResults.counts", {
+          calculated: Number(
+            results.calculatedCount ?? results.analyzedCount ?? 0,
+          ),
+          verified: Number(results.verifiedCount ?? 0),
+          dailySkipped: Number(results.dailySkippedCount ?? 0),
+          errors: Number(results.errorCount ?? 0),
+          deferred: Number(results.deferredCount ?? 0),
+          unknown: Number(results.unknownCount ?? 0),
+          waiting: Number(results.waitingForHistoryCount ?? 0),
+          insufficient: Number(results.insufficientHistoryCount ?? 0),
+          pending: Number(results.pendingCount ?? 0),
+          processed: Number(results.processedCount ?? 0),
+        })}
+      </p>
+      {histogramNote ? (
+        <p data-testid="tw-research-technical-results-histogram">{histogramNote}</p>
+      ) : null}
+      {passRuleText ? (
+        <p data-testid="tw-research-technical-results-pass-rule">{passRuleText}</p>
+      ) : null}
+      {monthlyPolicy ? (
+        <p data-testid="tw-research-technical-results-monthly-policy">
+          {monthlyPolicy}
+        </p>
+      ) : null}
+      <p data-testid="tw-research-technical-results-provenance-limits">
+        {t("research.tw.technicalResults.provenanceLimits")}
+      </p>
+    </div>
+  );
+}
+
+function ResultsTable({
+  candidates,
+  t,
+}: Readonly<{
+  candidates: TwResearchTechnicalResultCandidate[];
+  t: (key: TranslationKey, vars?: Record<string, string | number>) => string;
+}>) {
+  return (
+    <div className={styles.desktopTable} data-testid="tw-research-technical-results-table">
+      <TableContainer>
+        <Table size="sm">
+          <TableHead>
+            <TableRow>
+              <TableHeader>{t("research.tw.colStock")}</TableHeader>
+              <TableHeader>{t("research.tw.technicalResults.monthly")}</TableHeader>
+              <TableHeader>{t("research.tw.technicalResults.daily")}</TableHeader>
+              <TableHeader>{t("research.tw.technicalResults.result")}</TableHeader>
+              <TableHeader>{t("research.tw.technicalResults.bars")}</TableHeader>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {candidates.map((row) => {
+              const insufficient = insufficientHistoryReasonText(row, t);
+              const dailyNotRun = dailyNotRunReasonText(row, t);
+              const monthlyEval = formatPassEvaluation(row.monthlyPassEvaluation);
+              const dailyEval = formatPassEvaluation(row.dailyPassEvaluation);
+              return (
+                <TableRow
+                  key={row.stockId}
+                  data-testid="tw-research-technical-result-row"
+                  data-stock-id={row.stockId}
+                >
+                  <TableCell>{stockLabel(row.stockId, row.name)}</TableCell>
+                  <TableCell>
+                    {row.monthly ? (
+                      <div>
+                        <div>
+                          {t("research.tw.technicalResults.asOfMonth")}:{" "}
+                          {row.monthly.asOf ?? "—"}
+                        </div>
+                        <div>
+                          DIF {formatIndicatorValue(row.monthly.dif)} / Signal{" "}
+                          {formatIndicatorValue(row.monthly.signal)} / OSC{" "}
+                          {formatIndicatorValue(row.monthly.osc)}
+                        </div>
+                        <div>
+                          K {formatIndicatorValue(row.monthly.k)} / D{" "}
+                          {formatIndicatorValue(row.monthly.d)}
+                        </div>
+                        {monthlyEval ? (
+                          <div
+                            className={styles.reason}
+                            data-testid="tw-research-tech-pass-eval"
+                          >
+                            {monthlyEval}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <div>
+                        <div>—</div>
+                        {insufficient ? (
+                          <div
+                            className={styles.reason}
+                            data-testid="tw-research-tech-insufficient-reason"
+                          >
+                            {insufficient}
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    {row.daily ? (
+                      <div>
+                        <div>
+                          {t("research.tw.technicalResults.asOfDate")}:{" "}
+                          {row.daily.asOf ?? "—"}
+                        </div>
+                        <div>
+                          DIF {formatIndicatorValue(row.daily.dif)} / Signal{" "}
+                          {formatIndicatorValue(row.daily.signal)} / OSC{" "}
+                          {formatIndicatorValue(row.daily.osc)}
+                        </div>
+                        <div>
+                          K {formatIndicatorValue(row.daily.k)} / D{" "}
+                          {formatIndicatorValue(row.daily.d)}
+                        </div>
+                        {dailyEval ? (
+                          <div
+                            className={styles.reason}
+                            data-testid="tw-research-tech-pass-eval"
+                          >
+                            {dailyEval}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <div>
+                        <div>—</div>
+                        {dailyNotRun ? (
+                          <div
+                            className={styles.reason}
+                            data-testid="tw-research-tech-daily-not-run-reason"
+                          >
+                            {dailyNotRun}
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <Tag size="sm" type={passChipKind(row.overallStageResult)}>
+                      {passChipLabel(row.overallStageResult, t)}
+                    </Tag>
+                  </TableCell>
+                  <TableCell>
+                    {row.monthly?.barCount ?? row.daily?.barCount ?? "—"}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </TableContainer>
+    </div>
+  );
+}
+
 export type TechnicalResultsPanelProps = {
   results: TwResearchTechnicalResults | null | undefined;
   phase2Message?: string | null;
@@ -268,24 +479,12 @@ export function TechnicalResultsPanel({
   empty = false,
   error = null,
   viewingHistorical = false,
-}: TechnicalResultsPanelProps) {
+}: Readonly<TechnicalResultsPanelProps>) {
   const { t } = useLanguage();
   const candidates = results?.candidates ?? [];
   const showError = Boolean(error) && !isTechnicalResultsNotFound(error);
   const showEmpty =
     !showError && (empty || (!results && !error) || candidates.length === 0);
-  const passRule = results?.passRule;
-  const histogramNote =
-    typeof passRule?.macdHistogramConvention === "string"
-      ? passRule.macdHistogramConvention
-      : null;
-  const passRuleText =
-    typeof passRule?.passRule === "string" ? passRule.passRule : null;
-  const monthlyPolicy =
-    typeof passRule?.monthlyAsOfPolicy === "string"
-      ? passRule.monthlyAsOfPolicy
-      : null;
-
   return (
     <Tile data-testid="tw-research-technical-results">
       <Stack gap={3}>
@@ -298,59 +497,11 @@ export function TechnicalResultsPanel({
           </p>
         </div>
         {results ? (
-          <div
-            className="cds--helper-text-01"
-            data-testid="tw-research-technical-results-identity"
-          >
-            <p>
-              {t("research.tw.technicalResults.scanIdentity", {
-                scanId: results.technicalScanId,
-                tradingDay: results.tradingDay ?? "—",
-              })}
-            </p>
-            {viewingHistorical || results.viewingHistorical ? (
-              <p data-testid="tw-research-technical-results-historical-badge">
-                {t("research.tw.technicalResults.viewingHistorical")}
-              </p>
-            ) : null}
-            <p data-testid="tw-research-technical-results-meta">
-              {t("research.tw.technicalResults.calcMeta", {
-                version: results.calculationVersion ?? "—",
-                priceBasis: results.priceBasis ?? "—",
-                updatedAt: results.scanUpdatedAt ?? "—",
-              })}
-            </p>
-            <p data-testid="tw-research-technical-results-counts">
-              {t("research.tw.technicalResults.counts", {
-                calculated: Number(
-                  results.calculatedCount ?? results.analyzedCount ?? 0,
-                ),
-                verified: Number(results.verifiedCount ?? 0),
-                dailySkipped: Number(results.dailySkippedCount ?? 0),
-                errors: Number(results.errorCount ?? 0),
-                deferred: Number(results.deferredCount ?? 0),
-                unknown: Number(results.unknownCount ?? 0),
-                waiting: Number(results.waitingForHistoryCount ?? 0),
-                insufficient: Number(results.insufficientHistoryCount ?? 0),
-                pending: Number(results.pendingCount ?? 0),
-                processed: Number(results.processedCount ?? 0),
-              })}
-            </p>
-            {histogramNote ? (
-              <p data-testid="tw-research-technical-results-histogram">{histogramNote}</p>
-            ) : null}
-            {passRuleText ? (
-              <p data-testid="tw-research-technical-results-pass-rule">{passRuleText}</p>
-            ) : null}
-            {monthlyPolicy ? (
-              <p data-testid="tw-research-technical-results-monthly-policy">
-                {monthlyPolicy}
-              </p>
-            ) : null}
-            <p data-testid="tw-research-technical-results-provenance-limits">
-              {t("research.tw.technicalResults.provenanceLimits")}
-            </p>
-          </div>
+          <ResultsIdentity
+            results={results}
+            viewingHistorical={viewingHistorical}
+            t={t}
+          />
         ) : null}
         {phase2Message ? (
           <p
@@ -381,124 +532,7 @@ export function TechnicalResultsPanel({
         ) : null}
         {!showError && !showEmpty ? (
           <>
-            <div className={styles.desktopTable} data-testid="tw-research-technical-results-table">
-              <TableContainer>
-                <Table size="sm">
-                  <TableHead>
-                    <TableRow>
-                      <TableHeader>{t("research.tw.colStock")}</TableHeader>
-                      <TableHeader>{t("research.tw.technicalResults.monthly")}</TableHeader>
-                      <TableHeader>{t("research.tw.technicalResults.daily")}</TableHeader>
-                      <TableHeader>{t("research.tw.technicalResults.result")}</TableHeader>
-                      <TableHeader>{t("research.tw.technicalResults.bars")}</TableHeader>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {candidates.map((row) => {
-                      const insufficient = insufficientHistoryReasonText(row, t);
-                      const dailyNotRun = dailyNotRunReasonText(row, t);
-                      const monthlyEval = formatPassEvaluation(row.monthlyPassEvaluation);
-                      const dailyEval = formatPassEvaluation(row.dailyPassEvaluation);
-                      return (
-                        <TableRow
-                          key={row.stockId}
-                          data-testid="tw-research-technical-result-row"
-                          data-stock-id={row.stockId}
-                        >
-                          <TableCell>{stockLabel(row.stockId, row.name)}</TableCell>
-                          <TableCell>
-                            {row.monthly ? (
-                              <div>
-                                <div>
-                                  {t("research.tw.technicalResults.asOfMonth")}:{" "}
-                                  {row.monthly.asOf ?? "—"}
-                                </div>
-                                <div>
-                                  DIF {formatIndicatorValue(row.monthly.dif)} / Signal{" "}
-                                  {formatIndicatorValue(row.monthly.signal)} / OSC{" "}
-                                  {formatIndicatorValue(row.monthly.osc)}
-                                </div>
-                                <div>
-                                  K {formatIndicatorValue(row.monthly.k)} / D{" "}
-                                  {formatIndicatorValue(row.monthly.d)}
-                                </div>
-                                {monthlyEval ? (
-                                  <div
-                                    className={styles.reason}
-                                    data-testid="tw-research-tech-pass-eval"
-                                  >
-                                    {monthlyEval}
-                                  </div>
-                                ) : null}
-                              </div>
-                            ) : (
-                              <div>
-                                <div>—</div>
-                                {insufficient ? (
-                                  <div
-                                    className={styles.reason}
-                                    data-testid="tw-research-tech-insufficient-reason"
-                                  >
-                                    {insufficient}
-                                  </div>
-                                ) : null}
-                              </div>
-                            )}
-                          </TableCell>
-                          <TableCell>
-                            {row.daily ? (
-                              <div>
-                                <div>
-                                  {t("research.tw.technicalResults.asOfDate")}:{" "}
-                                  {row.daily.asOf ?? "—"}
-                                </div>
-                                <div>
-                                  DIF {formatIndicatorValue(row.daily.dif)} / Signal{" "}
-                                  {formatIndicatorValue(row.daily.signal)} / OSC{" "}
-                                  {formatIndicatorValue(row.daily.osc)}
-                                </div>
-                                <div>
-                                  K {formatIndicatorValue(row.daily.k)} / D{" "}
-                                  {formatIndicatorValue(row.daily.d)}
-                                </div>
-                                {dailyEval ? (
-                                  <div
-                                    className={styles.reason}
-                                    data-testid="tw-research-tech-pass-eval"
-                                  >
-                                    {dailyEval}
-                                  </div>
-                                ) : null}
-                              </div>
-                            ) : (
-                              <div>
-                                <div>—</div>
-                                {dailyNotRun ? (
-                                  <div
-                                    className={styles.reason}
-                                    data-testid="tw-research-tech-daily-not-run-reason"
-                                  >
-                                    {dailyNotRun}
-                                  </div>
-                                ) : null}
-                              </div>
-                            )}
-                          </TableCell>
-                          <TableCell>
-                            <Tag size="sm" type={passChipKind(row.overallStageResult)}>
-                              {passChipLabel(row.overallStageResult, t)}
-                            </Tag>
-                          </TableCell>
-                          <TableCell>
-                            {row.monthly?.barCount ?? row.daily?.barCount ?? "—"}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            </div>
+            <ResultsTable candidates={candidates} t={t} />
             <div className={styles.mobileCards} data-testid="tw-research-technical-results-cards">
               {candidates.map((row) => (
                 <ResultCard key={row.stockId} row={row} t={t} />

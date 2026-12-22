@@ -41,6 +41,19 @@ _GATING_FORMATTED_SECTION = {
     "tdcc_holders_ge_400_lots": "tdcc",
 }
 
+_MISSING_CHIP_WARNING = "first_pass_chip_fields_missing"
+_CANDIDATE_CHIP_WARNING = "candidate_chip_fields_stale_or_missing"
+_UNVERIFIABLE_STALE_CHECK_WARNINGS = {
+    "calendar_unavailable": "chip_staleness_unverifiable_calendar_unavailable",
+    "capture_time_unavailable": "chip_staleness_unverifiable_capture_time_unavailable",
+}
+# Order in which blocking chip warnings are appended to quality_warnings.
+_CHIP_BLOCKING_WARNINGS = (
+    _MISSING_CHIP_WARNING,
+    _CANDIDATE_CHIP_WARNING,
+    *_UNVERIFIABLE_STALE_CHECK_WARNINGS.values(),
+)
+
 # Approximate Asia/Taipei publication-ready cutoffs (institutional T86 ≈ 15:00–16:00,
 # margin ≈ 21:00–21:30). Override via TW_CHIP_INSTITUTIONAL_READY / TW_CHIP_MARGIN_READY
 # (HH:MM) or settings.tw_chip_*_ready.
@@ -143,6 +156,24 @@ def chip_fields_from_record(record: dict[str, Any] | None) -> dict[str, Any]:
     return {key: fields.get(key) for key in CHIP_FIELD_KEYS}
 
 
+def _count_chip_field(bucket: dict[str, int], payload: Any) -> None:
+    if not isinstance(payload, dict):
+        bucket["not_fetched"] += 1
+        bucket["missing"] += 1
+        return
+    status = str(payload.get("status") or "unavailable")
+    if status == "stale" or bool(payload.get("stale")):
+        bucket["stale"] += 1
+        return
+    if status == "not_fetched":
+        bucket["not_fetched"] += 1
+        bucket["missing"] += 1
+        return
+    if status not in bucket:
+        status = "unavailable"
+    bucket[status] += 1
+
+
 def summarize_chip_coverage(records: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate coverage counts for handoff verification (#347)."""
     total = len(records)
@@ -160,22 +191,7 @@ def summarize_chip_coverage(records: list[dict[str, Any]]) -> dict[str, Any]:
     for record in records:
         fields = chip_fields_from_record(record)
         for key in CHIP_FIELD_KEYS:
-            payload = fields.get(key)
-            if not isinstance(payload, dict):
-                counts[key]["not_fetched"] += 1
-                counts[key]["missing"] += 1
-                continue
-            status = str(payload.get("status") or "unavailable")
-            if status == "stale" or bool(payload.get("stale")):
-                counts[key]["stale"] += 1
-                continue
-            if status == "not_fetched":
-                counts[key]["not_fetched"] += 1
-                counts[key]["missing"] += 1
-                continue
-            if status not in counts[key]:
-                status = "unavailable"
-            counts[key][status] += 1
+            _count_chip_field(counts[key], fields.get(key))
     return {
         "recordCount": total,
         "fieldCoverage": counts,
@@ -211,11 +227,6 @@ def reference_day_from_snapshot(
             return str(value).strip()[:10]
 
     return _created_at_to_taipei_date(created_at)
-
-
-def capture_at_from_snapshot(*, created_at: Any = None) -> datetime | None:
-    """Parse snapshot ``created_at`` as timezone-aware Asia/Taipei datetime."""
-    return _parse_created_at(created_at)
 
 
 def resolve_chip_capture_at(
@@ -388,18 +399,11 @@ def apply_chip_coverage_warnings(
         key: {} for key in GATING_CHIP_FIELD_KEYS
     }
     gap_items: list[dict[str, Any]] = []
-    missing_block = False
-    candidate_block = False
-    calendar_block = False
-    capture_time_block = False
-    unverifiable_checks = {
-        "calendar_unavailable": "calendar",
-        "capture_time_unavailable": "capture_time",
-    }
+    blocking_warnings: set[str] = set()
 
     for record in records:
         stock_id = str(record.get("stockId") or record.get("stock_id") or "")
-        stock_key = stock_id.upper()
+        is_candidate = full_two_pass and stock_id.upper() in candidate_ids
         summary = format_chip_evidence(
             record,
             reference_day=reference_day,
@@ -409,78 +413,21 @@ def apply_chip_coverage_warnings(
         )
         raw_fields = chip_fields_from_record(record)
         for key in GATING_CHIP_FIELD_KEYS:
-            section = summary.get(_GATING_FORMATTED_SECTION[key])
-            if not isinstance(section, dict):
-                status = "not_fetched"
-                reason = None
-                stale_check = None
-            else:
-                status = str(section.get("status") or "unavailable")
-                reason = section.get("reason")
-                stale_check = section.get("staleCheck")
-                # Backward compatible: honor explicit raw stale flag.
-                raw = raw_fields.get(key)
-                if (
-                    isinstance(raw, dict)
-                    and bool(raw.get("stale"))
-                    and status not in {"not_fetched", "stale"}
-                ):
-                    status = "stale"
-                if reason is not None and str(reason).strip() == "":
-                    reason = None
-
-            if stale_check in unverifiable_checks:
-                if full_two_pass and stock_key in candidate_ids:
-                    if unverifiable_checks[stale_check] == "calendar":
-                        calendar_block = True
-                    else:
-                        capture_time_block = True
-                else:
-                    gap_status = "stale_check_unavailable"
-                    bucket = gap_counts.setdefault(key, {})
-                    bucket[gap_status] = int(bucket.get(gap_status) or 0) + 1
-                    gap_items.append(
-                        {
-                            "stockId": stock_id,
-                            "field": key,
-                            "status": gap_status,
-                            "reason": reason,
-                        }
-                    )
-                continue
-
-            if status == "ok":
-                continue
-
-            if status == "not_fetched":
-                missing_block = True
-                if full_two_pass and stock_key in candidate_ids:
-                    candidate_block = True
-            elif status in {"unavailable", "partial"} and reason is None:
-                missing_block = True
-            elif full_two_pass and stock_key in candidate_ids and status == "stale":
-                candidate_block = True
-
-            # Non-blocking reasoned gaps + non-candidate stale → chipGaps.
-            blocking_here = (
-                status == "not_fetched"
-                or (status in {"unavailable", "partial"} and reason is None)
-                or (
-                    full_two_pass
-                    and stock_key in candidate_ids
-                    and status in {"stale", "not_fetched"}
-                )
+            status, reason, stale_check = _gating_field_state(
+                summary.get(_GATING_FORMATTED_SECTION[key]), raw_fields.get(key)
             )
-            if not blocking_here:
-                bucket = gap_counts.setdefault(key, {})
-                bucket[status] = int(bucket.get(status) or 0) + 1
-                gap_items.append(
-                    {
-                        "stockId": stock_id,
-                        "field": key,
-                        "status": status,
-                        "reason": reason,
-                    }
+            field_warnings, gap_status = _classify_gating_field(
+                status, reason, stale_check, is_candidate=is_candidate
+            )
+            blocking_warnings.update(field_warnings)
+            if gap_status is not None:
+                _append_chip_gap(
+                    gap_counts,
+                    gap_items,
+                    stock_id=stock_id,
+                    key=key,
+                    status=gap_status,
+                    reason=reason,
                 )
 
     gap_items.sort(key=lambda item: (str(item.get("stockId") or ""), str(item.get("field"))))
@@ -491,25 +438,75 @@ def apply_chip_coverage_warnings(
         "truncated": truncated,
     }
 
-    if missing_block and "first_pass_chip_fields_missing" not in quality_warnings:
-        quality_warnings.append("first_pass_chip_fields_missing")
-    if (
-        candidate_block
-        and "candidate_chip_fields_stale_or_missing" not in quality_warnings
-    ):
-        quality_warnings.append("candidate_chip_fields_stale_or_missing")
-    if (
-        calendar_block
-        and "chip_staleness_unverifiable_calendar_unavailable" not in quality_warnings
-    ):
-        quality_warnings.append("chip_staleness_unverifiable_calendar_unavailable")
-    if (
-        capture_time_block
-        and "chip_staleness_unverifiable_capture_time_unavailable"
-        not in quality_warnings
-    ):
-        quality_warnings.append("chip_staleness_unverifiable_capture_time_unavailable")
+    for warning in _CHIP_BLOCKING_WARNINGS:
+        if warning in blocking_warnings and warning not in quality_warnings:
+            quality_warnings.append(warning)
     return coverage
+
+
+def _gating_field_state(section: Any, raw: Any) -> tuple[str, Any, Any]:
+    if not isinstance(section, dict):
+        return "not_fetched", None, None
+    status = str(section.get("status") or "unavailable")
+    reason = section.get("reason")
+    stale_check = section.get("staleCheck")
+    # Backward compatible: honor explicit raw stale flag.
+    if (
+        isinstance(raw, dict)
+        and bool(raw.get("stale"))
+        and status not in {"not_fetched", "stale"}
+    ):
+        status = "stale"
+    if reason is not None and str(reason).strip() == "":
+        reason = None
+    return status, reason, stale_check
+
+
+def _classify_gating_field(
+    status: str,
+    reason: Any,
+    stale_check: Any,
+    *,
+    is_candidate: bool,
+) -> tuple[tuple[str, ...], str | None]:
+    """Return (blocking warnings, chipGaps status or None) for one gating field."""
+    if stale_check in _UNVERIFIABLE_STALE_CHECK_WARNINGS:
+        if is_candidate:
+            return (_UNVERIFIABLE_STALE_CHECK_WARNINGS[stale_check],), None
+        return (), "stale_check_unavailable"
+    if status == "ok":
+        return (), None
+    if status == "not_fetched":
+        if is_candidate:
+            return (_MISSING_CHIP_WARNING, _CANDIDATE_CHIP_WARNING), None
+        return (_MISSING_CHIP_WARNING,), None
+    if status in {"unavailable", "partial"} and reason is None:
+        return (_MISSING_CHIP_WARNING,), None
+    if is_candidate and status == "stale":
+        return (_CANDIDATE_CHIP_WARNING,), None
+    # Non-blocking reasoned gaps + non-candidate stale → chipGaps.
+    return (), status
+
+
+def _append_chip_gap(
+    gap_counts: dict[str, dict[str, int]],
+    gap_items: list[dict[str, Any]],
+    *,
+    stock_id: str,
+    key: str,
+    status: str,
+    reason: Any,
+) -> None:
+    bucket = gap_counts.setdefault(key, {})
+    bucket[status] = int(bucket.get(status) or 0) + 1
+    gap_items.append(
+        {
+            "stockId": stock_id,
+            "field": key,
+            "status": status,
+            "reason": reason,
+        }
+    )
 
 
 def _prov(field: Any, *, present: bool) -> dict[str, Any]:
@@ -551,20 +548,48 @@ def _apply_stale(
     source_as_of = _as_date(base.get("sourceAsOf"))
     tdcc_ref = reference_day or (capture_at.astimezone(_TAIPEI).date() if capture_at else None)
     if kind == "tdcc":
-        if tdcc_ref is None or source_as_of is None:
-            if base.get("stale"):
-                base["status"] = "stale"
-            return base
-        if source_as_of < (tdcc_ref - timedelta(days=10)) or base.get("stale"):
-            base["stale"] = True
-            base["status"] = "stale"
-            base["reason"] = base.get("reason") or "tdcc_source_as_of_older_than_10_calendar_days"
-        base["staleCheck"] = "verified"
-        return base
+        return _apply_tdcc_stale(base, source_as_of=source_as_of, tdcc_ref=tdcc_ref)
 
     if kind not in {"institutional", "margin"}:
         return base
 
+    return _apply_session_stale(
+        base,
+        source_as_of=source_as_of,
+        kind=kind,
+        calendar_known=calendar_known,
+        capture_at=capture_at,
+        date_only=date_only,
+    )
+
+
+def _apply_tdcc_stale(
+    base: dict[str, Any],
+    *,
+    source_as_of: date | None,
+    tdcc_ref: date | None,
+) -> dict[str, Any]:
+    if tdcc_ref is None or source_as_of is None:
+        if base.get("stale"):
+            base["status"] = "stale"
+        return base
+    if source_as_of < (tdcc_ref - timedelta(days=10)) or base.get("stale"):
+        base["stale"] = True
+        base["status"] = "stale"
+        base["reason"] = base.get("reason") or "tdcc_source_as_of_older_than_10_calendar_days"
+    base["staleCheck"] = "verified"
+    return base
+
+
+def _apply_session_stale(
+    base: dict[str, Any],
+    *,
+    source_as_of: date | None,
+    kind: str,
+    calendar_known: bool | None,
+    capture_at: datetime | None,
+    date_only: bool,
+) -> dict[str, Any]:
     if calendar_known is False:
         # Fail closed honestly — do not invent weekday trading sessions.
         base["staleCheck"] = "calendar_unavailable"

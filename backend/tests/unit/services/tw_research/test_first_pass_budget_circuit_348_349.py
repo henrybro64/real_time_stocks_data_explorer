@@ -323,7 +323,8 @@ def test_programming_error_field_only_is_partial_with_peers_ok(monkeypatch) -> N
     assert result.get("systemicProgrammingError") is None
     bad = repo.get_first_pass_symbol(job["job_id"], "TW:2317")
     good = repo.get_first_pass_symbol(job["job_id"], "TW:2330")
-    assert bad is not None and good is not None
+    assert bad is not None
+    assert good is not None
     assert bad["status"] == "partial"
     assert bad["payload"]["failureClass"] == "programming_error"
     assert good["status"] == "ok"
@@ -786,10 +787,13 @@ def test_sanitize_log_text_and_traceback_helpers() -> None:
     raw = _SECRET_URL_MESSAGE + " " + "x" * 400
     short = sanitize_log_text(raw)
     assert len(short) <= 200
-    assert "abc" not in short and "xyz" not in short and "?" not in short
+    assert "abc" not in short
+    assert "xyz" not in short
+    assert "?" not in short
     full = sanitize_log_text(raw, limit=None)
     assert len(full) > 200
-    assert "<redacted>" in full and "xyz" not in full
+    assert "<redacted>" in full
+    assert "xyz" not in full
 
     tb = "\n".join(
         [
@@ -799,8 +803,10 @@ def test_sanitize_log_text_and_traceback_helpers() -> None:
         ]
     )
     cleaned = sanitize_traceback(tb)
-    assert "TypeError" in cleaned and 'File "x.py"' in cleaned
-    assert "abc" not in cleaned and "xyz" not in cleaned
+    assert "TypeError" in cleaned
+    assert 'File "x.py"' in cleaned
+    assert "abc" not in cleaned
+    assert "xyz" not in cleaned
     assert len(sanitize_traceback("a\n" * 5000, max_chars=100)) == 100
 
 
@@ -829,7 +835,8 @@ def test_log_isolated_fault_programming_error_never_logs_raw_exc_info(caplog) ->
     assert not record.exc_info
     traceback_text = getattr(record, "traceback_sanitized", "")
     assert "TypeError" in traceback_text
-    assert 'File "' in traceback_text and "_raise_secret_typeerror" in traceback_text
+    assert 'File "' in traceback_text
+    assert "_raise_secret_typeerror" in traceback_text
     assert len(traceback_text) <= 4000
 
     json_line = JsonLogFormatter().format(record)
@@ -862,7 +869,8 @@ def test_formatters_sanitize_raw_exc_info_from_other_loggers() -> None:
     json_line = JsonLogFormatter().format(record)
     console_line = ConsoleLogFormatter().format(record)
     for rendered in (json_line, console_line):
-        assert "abc" not in rendered and "xyz" not in rendered
+        assert "abc" not in rendered
+        assert "xyz" not in rendered
         assert "TypeError" in rendered
         assert "_raise_secret_typeerror" in rendered
     assert "TypeError" in json.loads(json_line)["exception"]
@@ -872,14 +880,12 @@ def test_systemic_batch_completes_atomically_with_terminal_error(monkeypatch) ->
     _, repo = _install_job_repo(monkeypatch, "owner-atomic")
     from app.services.tw_research.first_pass_job import FirstPassJobService
 
-    def _boom(*_a, **_k):
-        raise AssertionError("fail_first_pass_job must not run on the systemic path")
-
-    monkeypatch.setattr(repo, "fail_first_pass_job", _boom)
     seen: dict = {}
+    complete_calls: list[str] = []
     real_complete = repo.complete_first_pass_batch
 
     def spy_complete(job_id, **kwargs):
+        complete_calls.append(job_id)
         seen.update(kwargs)
         return real_complete(job_id, **kwargs)
 
@@ -898,6 +904,8 @@ def test_systemic_batch_completes_atomically_with_terminal_error(monkeypatch) ->
         collectors=_typeerror_collectors(),
     )
     systemic = "systemic_programming_error:tdcc_holders_ge_400_lots:TypeError"
+    # The systemic failure is the single locked completion, not a separate write.
+    assert complete_calls == [job["job_id"]]
     assert seen["terminal_error"] == systemic
     assert result["jobFailed"] is True
     assert result["leaseLost"] is False
@@ -958,11 +966,6 @@ def test_systemic_generation_mismatch_reports_lease_lost_not_job_failed(
     from app.db.models import TwResearchFirstPassJob
     from app.services.tw_research.first_pass_job import FirstPassJobService
 
-    monkeypatch.setattr(
-        repo,
-        "fail_first_pass_job",
-        lambda *a, **k: (_ for _ in ()).throw(AssertionError("not expected")),
-    )
     real_complete = repo.complete_first_pass_batch
 
     def raced_complete(job_id, **kwargs):
@@ -1347,4 +1350,5 @@ def test_portal_friday_loop_stops_at_soft_deadline(monkeypatch) -> None:
         end_date=date(2024, 6, 30),
         max_weeks=8,
     )
-    assert points == [] and posts["n"] == 8
+    assert points == []
+    assert posts["n"] == 8

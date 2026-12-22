@@ -13,7 +13,7 @@ export function parseDateOnly(value: string): Date {
   return new Date(year, month - 1, day);
 }
 
-export function startOfDay(date: Date): Date {
+function startOfDay(date: Date): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
 }
 
@@ -31,7 +31,7 @@ export function subtractCalendarMonths(date: Date, months: number): Date {
   return result;
 }
 
-export function periodStartDate(period: RealizedGainPeriod, today: Date): Date {
+function periodStartDate(period: RealizedGainPeriod, today: Date): Date {
   switch (period) {
     case "1M":
       return subtractCalendarMonths(today, 1);

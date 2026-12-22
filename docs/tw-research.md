@@ -78,7 +78,7 @@ Confirm and reuse — do not reimplement:
 - Stock Ticker publishes immutable snapshots independently whenever research data is ready or changes. Prior snapshots are never mutated. Consumers choose which snapshot to read; Stock Ticker does not track acknowledgment and never writes Notion.
 - Zero qualifying stocks is a valid published outcome when evaluation finished. Incomplete coverage is labeled, not padded to fill `target_count`.
 - All scan and snapshot routes are **user-scoped** (no cross-user fallback).
-- Retention helper: `persistence.retention_cleanup(retention_days=30)` deletes aged snapshots first, then aged scans. Snapshot `scan_id` uses `ON DELETE SET NULL`.
+- Snapshot `scan_id` uses `ON DELETE SET NULL`.
 
 ## Deterministic universe + immutable exports (#319)
 
