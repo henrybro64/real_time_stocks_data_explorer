@@ -7,7 +7,7 @@ Cadence for [issue #236](https://github.com/henrybro64/real_time_stocks_data_exp
 | Field | Value |
 | --- | --- |
 | Date | 2026-12-21 |
-| Branches | `maintenance-cleanup-2026-12-dead-code` ([#400](https://github.com/henrybro64/real_time_stocks_data_explorer/pull/400)), `maintenance-cleanup-2026-12-dedup` |
+| Branches | `maintenance-cleanup-2026-12-dead-code` ([#400](https://github.com/henrybro64/real_time_stocks_data_explorer/pull/400)), `maintenance-cleanup-2026-12-dedup` ([#401](https://github.com/henrybro64/real_time_stocks_data_explorer/pull/401)) |
 | Focus | Tier A dead code + unused i18n keys; Tier D behavior-preserving dedup of identical helpers |
 | Next suggested trigger | **~2027-02-01**, or sooner if another large feature cluster lands |
 
@@ -22,7 +22,7 @@ Dead code (#400). Each item was confirmed by a repo-wide search, including strin
 | 15 frontend symbols un-exported; `BACKEND_QUOTE_REFRESHER_OPEN_POLL_MS` merged into `WATCHLIST_QUOTE_REFETCH_INTERVAL_OPEN_MS` | `knip` unused / duplicate export |
 | 52 i18n keys | `npm run i18n:unused` (new `frontend/scripts/find-unused-i18n-keys.mjs`): no reference in `src` or tests, no dynamic-prefix match |
 
-Dedup (`maintenance-cleanup-2026-12-dedup`). Every move kept one copy and imported it, with no behavior change:
+Dedup (#401). Every move kept one copy and imported it, with no behavior change:
 
 | Shared helper | Replaced copies |
 | --- | --- |
@@ -37,7 +37,7 @@ Dedup (`maintenance-cleanup-2026-12-dedup`). Every move kept one copy and import
 
 **Kept on purpose:**
 - The listed variants that differ (non-identical float coercers; `_source_for_market` / `_response_source`, which bind different per-module source labels).
-- `TwResearchRepository.delete_snapshots_older_than` and `QuoteRefresherService._renew_locks_until`, both orphaned by this pass but in lock/repository code that was out of scope.
+- `TwResearchRepository.delete_snapshots_older_than`, orphaned by this pass but in repository code that was out of scope. Candidate for the next pass. (`QuoteRefresherService._renew_locks_until`, also orphaned, was removed in #400: the shared lock heartbeat from #274 replaced it.)
 - `listQuery` and the recent-scan list error banner, which are intentional and tested.
 
 **Verification (local, 2026-12-21, both branches):**
@@ -47,7 +47,7 @@ Dedup (`maintenance-cleanup-2026-12-dedup`). Every move kept one copy and import
 - `vulture --min-confidence 60`: 592 → 566 findings.
 - `knip`: unused exports and types went from 30 to 8, all in e2e fixtures.
 
-**Follow-up proposal (PR 3, not implemented):** remove the legacy standalone-scan endpoints and the #330 scheduler path, and resolve the unused AI-provider and Entra logout settings. See [#400](https://github.com/henrybro64/real_time_stocks_data_explorer/pull/400).
+**Follow-up proposal (PR 3, not implemented):** remove the legacy standalone-scan endpoints and the #330 scheduler path, and resolve the unused AI-provider and Entra logout settings. `TW_CHIP_*_READY` turned out to be wired (`chip_evidence.publication_ready_time` reads the setting through `getattr`, which a name search misses); the proposal is to add a test for the settings path. See [#400](https://github.com/henrybro64/real_time_stocks_data_explorer/pull/400).
 
 ### Previous pass (2026-10-07)
 
