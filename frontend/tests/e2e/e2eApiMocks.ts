@@ -390,6 +390,16 @@ export type E2eTwResearchFirstPassFixture = {
   batchResult?: Record<string, unknown> | null;
   /** Optional GET .../symbols result (for failed-batch name lookup). */
   symbolsResult?: Record<string, unknown> | null;
+  /** Apply `q` / `status` query params to symbolsResult.records (artifact browser). */
+  filterSymbols?: boolean;
+  /** Optional GET .../pipeline response (#379-B); absent → 404. */
+  pipeline?: Record<string, unknown> | null;
+  /** Optional GET .../ticks rows (#379-B); absent → 404. */
+  ticks?: Array<Record<string, unknown>> | null;
+  /** Live per-stock artifacts keyed by stockId (#379-B). */
+  liveArtifacts?: Record<string, Record<string, unknown>>;
+  /** Snapshot per-stock artifacts keyed by stockId (#379-B). */
+  snapshotArtifacts?: Record<string, Record<string, unknown>>;
   /** Optional deletion preview for a first-pass job. */
   deletionPreview?: Record<string, unknown> | null;
   /** Optional DELETE job response (200 deleted or 202 requested). */
@@ -1438,7 +1448,21 @@ export async function installE2eApiMocks(page: Page): Promise<void> {
       request.method() === "GET"
     ) {
       if (state.twResearchFirstPass?.symbolsResult) {
-        await fulfillJson(route, { result: state.twResearchFirstPass.symbolsResult });
+        const result = state.twResearchFirstPass.symbolsResult;
+        if (state.twResearchFirstPass.filterSymbols) {
+          const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
+          const status = url.searchParams.get("status") ?? "";
+          const records = ((result.records ?? []) as Array<Record<string, unknown>>).filter(
+            (record) =>
+              (!status || record.status === status) &&
+              (!q ||
+                String(record.stockId ?? "").toLowerCase().includes(q) ||
+                String(record.stockName ?? "").toLowerCase().includes(q)),
+          );
+          await fulfillJson(route, { result: { ...result, records, total: records.length } });
+          return;
+        }
+        await fulfillJson(route, { result });
         return;
       }
       if (state.twResearchFirstPass) {
@@ -1453,6 +1477,59 @@ export async function installE2eApiMocks(page: Page): Promise<void> {
         return;
       }
       await route.continue();
+      return;
+    }
+    const pipelineMatch = path.match(/^\/api\/tw-research\/first-pass\/jobs\/([^/]+)\/pipeline$/);
+    if (pipelineMatch && request.method() === "GET") {
+      const pipeline = state.twResearchFirstPass?.pipeline;
+      if (pipeline) {
+        await fulfillJson(route, pipeline);
+      } else {
+        await fulfillJson(route, { detail: "first_pass_job_not_found" }, 404);
+      }
+      return;
+    }
+    const ticksMatch = path.match(/^\/api\/tw-research\/first-pass\/jobs\/([^/]+)\/ticks$/);
+    if (ticksMatch && request.method() === "GET") {
+      const ticks = state.twResearchFirstPass?.ticks;
+      if (!ticks) {
+        await fulfillJson(route, { detail: "first_pass_job_not_found" }, 404);
+        return;
+      }
+      const limit = Number(url.searchParams.get("limit") ?? "50");
+      const newestFirst = [...ticks].sort((a, b) => Number(b.id) - Number(a.id));
+      await fulfillJson(route, {
+        jobId: decodeURIComponent(ticksMatch[1]),
+        limit,
+        retentionPerJob: 500,
+        ticks: newestFirst.slice(0, limit),
+      });
+      return;
+    }
+    const artifactMatch = path.match(
+      /^\/api\/tw-research\/first-pass\/(jobs|snapshots)\/([^/]+)\/stocks\/([^/]+)\/artifact$/,
+    );
+    if (artifactMatch && request.method() === "GET") {
+      const [, kind, owner, encodedStock] = artifactMatch;
+      const stockId = decodeURIComponent(encodedStock);
+      const artifacts =
+        kind === "snapshots"
+          ? state.twResearchFirstPass?.snapshotArtifacts
+          : state.twResearchFirstPass?.liveArtifacts;
+      const artifact = artifacts?.[stockId];
+      if (!artifact) {
+        await fulfillJson(route, { detail: "first_pass_artifact_not_found" }, 404);
+        return;
+      }
+      const code = stockId.replace(/^TW:/, "");
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        headers: {
+          "content-disposition": `attachment; filename=TW-${code}-first-pass-${decodeURIComponent(owner)}.json`,
+        },
+        body: JSON.stringify(artifact, null, 2),
+      });
       return;
     }
     if (

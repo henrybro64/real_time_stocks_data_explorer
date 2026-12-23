@@ -379,6 +379,38 @@ export async function requestJson<T>(path: string, init?: RequestInit): Promise<
   return (await response.json()) as T;
 }
 
+/** `filename` from a Content-Disposition header (RFC 6266 `filename*` preferred). */
+export function contentDispositionFilename(header: string | null): string | null {
+  if (!header) return null;
+  const extended = /filename\*\s*=\s*([^']*)'[^']*'([^;]+)/i.exec(header);
+  if (extended) {
+    try {
+      return decodeURIComponent(extended[2].trim());
+    } catch {
+      return null;
+    }
+  }
+  const plain = /filename\s*=\s*("([^"]*)"|[^;]+)/i.exec(header);
+  if (!plain) return null;
+  const value = (plain[2] ?? plain[1]).trim();
+  return value || null;
+}
+
+export type DownloadedFile = {
+  blob: Blob;
+  /** Server-provided filename, or null when the header is absent/unreadable. */
+  filename: string | null;
+};
+
+/** Raw response body for a browser download; same credentials as JSON requests. */
+export async function requestDownload(path: string, init?: RequestInit): Promise<DownloadedFile> {
+  const response = await request(path, init);
+  return {
+    blob: await response.blob(),
+    filename: contentDispositionFilename(response.headers.get("content-disposition")),
+  };
+}
+
 export async function requestVoid(path: string, init?: RequestInit): Promise<void> {
   await request(path, init);
 }

@@ -1,4 +1,12 @@
-import { ApiError, apiUrl, requestJson, requestJsonWithBody, toApiError } from "./client";
+import {
+  ApiError,
+  apiUrl,
+  requestDownload,
+  requestJson,
+  requestJsonWithBody,
+  toApiError,
+  type DownloadedFile,
+} from "./client";
 
 type TwResearchUniverseMode = "starter_preset" | "theme_keys" | "stock_ids";
 
@@ -485,6 +493,138 @@ export async function fetchTwResearchFirstPassChipEvidence(
   }>(
     `/tw-research/first-pass/snapshots/${encodeURIComponent(snapshotId)}/chip-evidence?${params}`,
   );
+}
+
+/** Stage states returned by GET .../pipeline (#379-A). */
+export type FirstPassPipelineStageState =
+  | "success"
+  | "running"
+  | "waiting"
+  | "partial"
+  | "failed"
+  | "blocked"
+  | "unknown";
+
+export type FirstPassPipelineStageKey =
+  | "preflight"
+  | "source_datasets"
+  | "stock_collection"
+  | "quality_gate"
+  | "analyst_gate";
+
+export type FirstPassPipelineStage = {
+  key: string;
+  state: string;
+  reason?: string | null;
+  /** Null unless durably recorded; never derived client-side. */
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  evidence?: Record<string, unknown> | null;
+};
+
+export type FirstPassSourceDataset = {
+  dataset: string;
+  market: string;
+  state: string;
+  reason?: string | null;
+  persisted?: boolean;
+  latestFinalDay?: string | null;
+  expectedLatestFinalDay?: string | null;
+  finalRowCount?: number;
+  latestPeriod?: string | null;
+  rowCount?: number;
+  revisionCount?: number;
+};
+
+export type FirstPassPipeline = {
+  schemaVersion?: string;
+  jobId: string;
+  researchRunId?: string | null;
+  isCurrentResearchRun?: boolean;
+  generatedAt?: string;
+  /** Null for a job that the current research run does not own. */
+  executionStatus?: (Record<string, unknown> & { state?: string | null }) | null;
+  dataQuality?: { state?: string | null; qualityStatus?: string | null } | null;
+  stages: FirstPassPipelineStage[];
+  notes?: string[];
+};
+
+export type FirstPassTick = {
+  id: number;
+  jobId: string;
+  researchRunId?: string | null;
+  leaseGeneration?: number | null;
+  trigger?: string | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  outcome: string;
+  batchCount?: number;
+  batchIds?: string[];
+  counts?: { ok?: number; partial?: number; failed?: number };
+  budgetStopped?: boolean;
+  releasedUnstarted?: number;
+  durationMs?: number | null;
+  cursorAfter?: number | null;
+  reserveCursorAfter?: number | null;
+  providerDiagnostics?: Record<string, Record<string, number>> | null;
+};
+
+export type FirstPassTicksResponse = {
+  jobId: string;
+  limit: number;
+  retentionPerJob?: number;
+  ticks: FirstPassTick[];
+};
+
+/** Schema ``tw-first-pass-stock-artifact-v1``; fields are copied from storage as-is. */
+export type FirstPassStockArtifact = Record<string, unknown> & {
+  schemaVersion?: string;
+  mutability?: string;
+  contentSha256?: string;
+  rowUpdatedAt?: string | null;
+  snapshotId?: string | null;
+  snapshotCreatedAt?: string | null;
+  stockId?: string;
+  stockName?: string | null;
+};
+
+export type FirstPassArtifactSource =
+  | { kind: "snapshot"; snapshotId: string }
+  | { kind: "live"; jobId: string };
+
+function firstPassArtifactPath(source: FirstPassArtifactSource, stockId: string): string {
+  const stock = encodeURIComponent(stockId);
+  return source.kind === "snapshot"
+    ? `/tw-research/first-pass/snapshots/${encodeURIComponent(source.snapshotId)}/stocks/${stock}/artifact`
+    : `/tw-research/first-pass/jobs/${encodeURIComponent(source.jobId)}/stocks/${stock}/artifact`;
+}
+
+export async function fetchTwResearchFirstPassPipeline(jobId: string) {
+  return requestJson<FirstPassPipeline>(
+    `/tw-research/first-pass/jobs/${encodeURIComponent(jobId)}/pipeline`,
+  );
+}
+
+export async function fetchTwResearchFirstPassTicks(jobId: string, limit = 50) {
+  const bounded = Math.min(200, Math.max(1, Math.trunc(limit)));
+  return requestJson<FirstPassTicksResponse>(
+    `/tw-research/first-pass/jobs/${encodeURIComponent(jobId)}/ticks?limit=${bounded}`,
+  );
+}
+
+export async function fetchTwResearchFirstPassArtifact(
+  source: FirstPassArtifactSource,
+  stockId: string,
+) {
+  return requestJson<FirstPassStockArtifact>(firstPassArtifactPath(source, stockId));
+}
+
+/** Server bytes and server filename (Content-Disposition), credentials included. */
+export async function downloadTwResearchFirstPassArtifact(
+  source: FirstPassArtifactSource,
+  stockId: string,
+): Promise<DownloadedFile> {
+  return requestDownload(firstPassArtifactPath(source, stockId));
 }
 
 export async function submitTwResearchCandidateSet(body: {

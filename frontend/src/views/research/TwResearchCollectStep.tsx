@@ -27,6 +27,7 @@ import {
 import type { TwResearchUiStage } from "./TwResearchPage";
 import { TwResearchChipEvidenceTile } from "./TwResearchChipEvidenceTile";
 import { TwResearchJobModals } from "./TwResearchJobModals";
+import { TwResearchPipelinePanel } from "./TwResearchPipelinePanel";
 import { PAGE_SIZE, describeResearchFailure } from "./twResearchFormat";
 
 type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string;
@@ -91,6 +92,8 @@ export type TwResearchCollectStepModel = {
   setIncludeArchivedJobs: StateSetter<boolean>;
   selectedJobMissingFromList: boolean;
   selectedFirstPassJob: Record<string, unknown> | null;
+  /** Completed snapshot of the selected job, from polled progress first, then the job list. */
+  artifactSnapshotId: string | null;
   runOwnsSelectedFirstPassJob: boolean;
   runOwnedFirstPassJobId: string | null;
   runOwnedStale: boolean;
@@ -169,6 +172,7 @@ export function TwResearchCollectStep({ model }: { model: TwResearchCollectStepM
     setIncludeArchivedJobs,
     selectedJobMissingFromList,
     selectedFirstPassJob,
+    artifactSnapshotId,
     runOwnsSelectedFirstPassJob,
     runOwnedFirstPassJobId,
     runOwnedStale,
@@ -649,6 +653,15 @@ export function TwResearchCollectStep({ model }: { model: TwResearchCollectStepM
             readOnly
             rows={6}
           />
+          {firstPassJobId ? (
+            <TwResearchPipelinePanel
+              key={firstPassJobId}
+              jobId={firstPassJobId}
+              activeSnapshotId={artifactSnapshotId}
+              t={t}
+              language={language}
+            />
+          ) : null}
         </AdvancedDetailsDisclosure>
         <TwResearchChipEvidenceTile model={model} />
       </Stack>
