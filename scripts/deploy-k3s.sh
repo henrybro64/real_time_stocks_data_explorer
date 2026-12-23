@@ -193,7 +193,7 @@ build_images() {
       && [[ "${frontend_build_sha}" != *-dirty ]]; then
       frontend_build_sha="${frontend_build_sha}-dirty"
       echo "Uncommitted changes under backend/, frontend/ or packages/ (image will be marked -dirty):"
-      printf '%s\n' "${image_dirty_paths}" | head -20
+      printf '%s\n' "${image_dirty_paths}" | sed -n '1,20p'
     fi
     local frontend_build_time="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
     echo "Building frontend image: ${FRONTEND_IMAGE} (BUILD_SHA=${frontend_build_sha})"
