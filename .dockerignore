@@ -9,3 +9,11 @@
 **/*.pyc
 **/*.pyo
 **/*.pyd
+# Database dumps and operator evidence at the repo root: never send them to
+# the Docker build context (the Dockerfiles only COPY backend/, frontend/ and
+# packages/, but the whole context is uploaded on every build).
+*.sql
+*.sql.gz
+*.dump
+.issue-*
+.issue*-evidence-*.jsonl

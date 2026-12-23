@@ -193,6 +193,11 @@ if git -C "${ROOT_DIR}" fetch --quiet origin main 2>/dev/null; then
   fi
 else
   note "skipping origin/main fetch (offline or no remote access)"
+  if [[ "${EUID}" -eq 0 ]]; then
+    # Under sudo, git uses root's SSH keys/known_hosts, so the stale-checkout
+    # check silently never runs. kubectl falls back to sudo k3s on its own.
+    note "WARNING: running as root; run this script without sudo so git can use your GitHub credentials"
+  fi
 fi
 
 version_json="$(

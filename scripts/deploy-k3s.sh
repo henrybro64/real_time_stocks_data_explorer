@@ -183,11 +183,17 @@ build_images() {
     # path forgot --build-arg or an old image is still being served.
     local frontend_build_sha="${BUILD_SHA:-$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
     # Dirty working tree must not look like a clean published SHA (#357).
+    # Only paths the Dockerfiles COPY count: an untracked dump or a local k8s
+    # Secret edit at the repo root cannot change what the images contain.
+    local image_dirty_paths
+    image_dirty_paths="$(git -C "${ROOT_DIR}" status --porcelain -- backend frontend packages 2>/dev/null || true)"
     if [[ -z "${BUILD_SHA:-}" ]] \
-      && [[ -n "$(git -C "${ROOT_DIR}" status --porcelain 2>/dev/null || true)" ]] \
+      && [[ -n "${image_dirty_paths}" ]] \
       && [[ "${frontend_build_sha}" != unknown ]] \
       && [[ "${frontend_build_sha}" != *-dirty ]]; then
       frontend_build_sha="${frontend_build_sha}-dirty"
+      echo "Uncommitted changes under backend/, frontend/ or packages/ (image will be marked -dirty):"
+      printf '%s\n' "${image_dirty_paths}" | head -20
     fi
     local frontend_build_time="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
     echo "Building frontend image: ${FRONTEND_IMAGE} (BUILD_SHA=${frontend_build_sha})"

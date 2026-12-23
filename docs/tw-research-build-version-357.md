@@ -19,7 +19,7 @@ docker build \
 
 `frontend/Dockerfile` sets `ENV NEXT_PUBLIC_BUILD_SHA` / `NEXT_PUBLIC_BUILD_TIME` **before** `npm run build`.
 
-`scripts/deploy-k3s.sh` passes `--build-arg BUILD_SHA` / `BUILD_TIME` (from git HEAD, or override via `BUILD_SHA` / `BUILD_TIME` env). When `BUILD_SHA` is unset and `git status --porcelain` is non-empty, the script appends `-dirty` so a dirty working tree cannot look like a clean published SHA.
+`scripts/deploy-k3s.sh` passes `--build-arg BUILD_SHA` / `BUILD_TIME` (from git HEAD, or override via `BUILD_SHA` / `BUILD_TIME` env). When `BUILD_SHA` is unset and `git status --porcelain -- backend frontend packages` is non-empty, the script appends `-dirty` (and lists the files) so uncommitted image content cannot look like a clean published SHA. Only those paths count because the Dockerfiles copy nothing else; untracked dumps or local k8s edits at the repo root no longer mark the image dirty.
 
 ## Verify (read-only)
 
@@ -40,7 +40,7 @@ cd /path/to/real_time_stocks_data_explorer
 git fetch --quiet origin main
 git rev-parse --short HEAD
 git rev-parse --short origin/main
-git status --porcelain   # must be empty for a clean BUILD_SHA (no -dirty)
+git status --porcelain -- backend frontend packages   # must be empty for a clean BUILD_SHA (no -dirty)
 # Optional pin:
 # EXPECTED_BUILD_SHA=$(git rev-parse --short HEAD) ./scripts/verify-k3s-post-deploy.sh
 ```
