@@ -350,11 +350,13 @@ export function AdvancedDetailsDisclosure({
   defaultOpen = false,
   titleKey = "research.tw.advancedTitle",
   hintKey = "research.tw.advancedHint",
+  onToggle,
 }: {
   children: ReactNode;
   defaultOpen?: boolean;
   titleKey?: TranslationKey;
   hintKey?: TranslationKey;
+  onToggle?: (open: boolean) => void;
 }) {
   const { t } = useLanguage();
   return (
@@ -362,6 +364,11 @@ export function AdvancedDetailsDisclosure({
       data-testid="tw-research-advanced-details"
       open={defaultOpen || undefined}
       style={{ marginTop: 8 }}
+      onToggle={
+        onToggle
+          ? (event) => onToggle((event.currentTarget as HTMLDetailsElement).open)
+          : undefined
+      }
     >
       <summary className="cds--productive-heading-01">{t(titleKey)}</summary>
       <p className="cds--helper-text-01">{t(hintKey)}</p>

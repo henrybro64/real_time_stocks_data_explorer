@@ -27,6 +27,7 @@ import {
 import type { TwResearchUiStage } from "./TwResearchPage";
 import { TwResearchChipEvidenceTile } from "./TwResearchChipEvidenceTile";
 import { TwResearchJobModals } from "./TwResearchJobModals";
+import { TwResearchPipelinePanel } from "./TwResearchPipelinePanel";
 import { PAGE_SIZE, describeResearchFailure } from "./twResearchFormat";
 
 type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string;
@@ -206,8 +207,22 @@ export function TwResearchCollectStep({ model }: { model: TwResearchCollectStepM
       <Stack gap={4}>
         <div>
           <h2 className="cds--productive-heading-03">{t("research.tw.flow.stage2")}</h2>
-          <p className="cds--helper-text-01">{t("research.tw.startFirstPassHint")}</p>
-        </div>
+            <p className="cds--helper-text-01">{t("research.tw.startFirstPassHint")}</p>
+          </div>
+          {firstPassJobId ? (
+            <TwResearchPipelinePanel
+              key={firstPassJobId}
+              jobId={firstPassJobId}
+              activeSnapshotId={
+                typeof selectedFirstPassJob?.activeSnapshotId === "string" &&
+                selectedFirstPassJob.activeSnapshotId
+                  ? selectedFirstPassJob.activeSnapshotId
+                  : null
+              }
+              t={t}
+              language={language}
+            />
+          ) : null}
         <Stack gap={3} orientation="horizontal">
           <Button
             kind="tertiary"
