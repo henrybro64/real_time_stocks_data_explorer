@@ -193,6 +193,11 @@ if git -C "${ROOT_DIR}" fetch --quiet origin main 2>/dev/null; then
   fi
 else
   note "skipping origin/main fetch (offline or no remote access)"
+  if [[ "${EUID}" -eq 0 ]]; then
+    # Under sudo, git uses root's SSH keys/known_hosts, so the stale-checkout
+    # check silently never runs. kubectl falls back to sudo k3s on its own.
+    note "WARNING: running as root; run this script without sudo so git can use your GitHub credentials"
+  fi
 fi
 
 version_json="$(
@@ -229,15 +234,11 @@ else
     if [[ "${served_sha_base}" != "${origin_main_sha}" && "${served_sha_base}" != "${origin_main_sha:0:${#served_sha_base}}" && "${origin_main_sha}" != "${served_sha_base:0:${#origin_main_sha}}" ]]; then
       fail "frontend BUILD_SHA differs from origin/main: served=${served_sha} origin/main=${origin_main_sha} (set EXPECTED_BUILD_SHA to override)"
     fi
-    if [[ -n "${local_head_sha}" && "${served_sha_base}" == "${local_head_sha}" ]]; then
-      if ! git -C "${ROOT_DIR}" merge-base --is-ancestor HEAD origin/main 2>/dev/null \
-        || [[ "$(git -C "${ROOT_DIR}" rev-parse HEAD 2>/dev/null)" != "$(git -C "${ROOT_DIR}" rev-parse origin/main 2>/dev/null)" ]]; then
-        # Warn when local HEAD matches served but is behind origin/main.
-        if git -C "${ROOT_DIR}" merge-base --is-ancestor HEAD origin/main 2>/dev/null \
-          && [[ "$(git -C "${ROOT_DIR}" rev-parse HEAD)" != "$(git -C "${ROOT_DIR}" rev-parse origin/main)" ]]; then
-          note "WARNING: served SHA matches local HEAD but HEAD is behind origin/main (${origin_main_sha})"
-        fi
-      fi
+    # Warn when local HEAD matches served but is behind origin/main.
+    if [[ -n "${local_head_sha}" && "${served_sha_base}" == "${local_head_sha}" ]] \
+      && git -C "${ROOT_DIR}" merge-base --is-ancestor HEAD origin/main 2>/dev/null \
+      && [[ "$(git -C "${ROOT_DIR}" rev-parse HEAD)" != "$(git -C "${ROOT_DIR}" rev-parse origin/main)" ]]; then
+      note "WARNING: served SHA matches local HEAD but HEAD is behind origin/main (${origin_main_sha})"
     fi
   fi
 fi
@@ -398,7 +399,8 @@ redis_info="$(
   ${KUBECTL_CMD} -n "${NAMESPACE}" exec deploy/stock-ticker-redis -c redis -- redis-cli INFO 2>&1 || true
 )"
 redis_line() {
-  printf '%s\n' "${redis_info}" | tr -d '\r' | awk -F: -v key="$1" '$1 == key {print $2}'
+  local key="$1"
+  printf '%s\n' "${redis_info}" | tr -d '\r' | awk -F: -v key="${key}" '$1 == key {print $2}'
 }
 used_memory="$(redis_line used_memory_human)"
 max_memory="$(redis_line maxmemory_human)"

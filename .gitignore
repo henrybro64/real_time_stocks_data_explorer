@@ -184,3 +184,14 @@ site/
 
 # Local probe / bench outputs (never commit measured JSONL)
 backend/scripts/out/
+
+# -----------------------------------------------------------------------------
+# Database dumps and operator evidence (contain user data; public repo).
+# Keep them outside the repo, e.g. ~/backups/stock-ticker (chmod 700).
+# -----------------------------------------------------------------------------
+*.sql
+*.sql.gz
+*.dump
+.issue-*-backup.*/
+.issue-*-revalidation.*/
+.issue*-evidence-*.jsonl
