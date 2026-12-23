@@ -1260,26 +1260,38 @@ def _run_drain_batches(
 ) -> FirstPassDrainResult:
     started_at = datetime.now(UTC)
     provider_totals = _ProviderTotals()
-    result = _drain_batch_loop(
-        owner=owner,
-        run=run,
-        target_job=target_job,
-        notes=notes,
-        max_batches=max_batches,
-        batch_size=batch_size,
-        time_budget_seconds=time_budget_seconds,
-        on_provider_summary=provider_totals.add,
-    )
-    _record_batch_event(
-        build_batch_event_row(
-            result=result,
-            trigger=trigger,
-            started_at=started_at,
-            finished_at=datetime.now(UTC),
-            provider_totals=provider_totals.measured(),
+    result: FirstPassDrainResult | None = None
+    try:
+        result = _drain_batch_loop(
+            owner=owner,
+            run=run,
+            target_job=target_job,
+            notes=notes,
+            max_batches=max_batches,
+            batch_size=batch_size,
+            time_budget_seconds=time_budget_seconds,
+            on_provider_summary=provider_totals.add,
         )
-    )
-    return result
+        return result
+    except Exception as exc:
+        result = FirstPassDrainResult(
+            outcome=f"error:{type(exc).__name__}",
+            user_id=owner,
+            research_run_id=run.research_run_id,
+            job_id=target_job,
+        )
+        raise
+    finally:
+        if result is not None:
+            _record_batch_event(
+                build_batch_event_row(
+                    result=result,
+                    trigger=trigger,
+                    started_at=started_at,
+                    finished_at=datetime.now(UTC),
+                    provider_totals=provider_totals.measured(),
+                )
+            )
 
 
 def _drain_batch_loop(  # NOSONAR(S3776) batch loop control flow; #362 wires provider summary

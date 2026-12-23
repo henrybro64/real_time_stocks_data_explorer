@@ -276,3 +276,55 @@ def test_drain_route_records_cronjob_token_trigger(monkeypatch) -> None:
     )
     assert response.status_code == 200
     assert captured["trigger"] == "cronjob_token"
+
+
+def test_raising_drain_loop_records_one_error_event_and_propagates(monkeypatch, tmp_path) -> None:
+    pipeline_repo = _arm(monkeypatch, tmp_path, "fpj_err")
+    calls = {"n": 0}
+
+    def _run_batch(job_id: str, **_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _batch(
+                job_id,
+                ids=["TW:2330"],
+                counts={"ok": 1, "partial": 0, "failed": 0},
+                generation=2,
+                cursor=1,
+                providers={"twse": {"requests": 3, "timeouts": 0, "rate_limited": 0}},
+            )
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(
+        "app.services.tw_research.first_pass_drain.first_pass_job_service.run_batch",
+        _run_batch,
+    )
+
+    with pytest.raises(RuntimeError, match="boom"):
+        drain_authorized_first_pass(
+            user_id="owner", enabled=True, max_batches=2, batch_size=5, trigger="cronjob_token"
+        )
+
+    events = pipeline_repo.list_batch_events("fpj_err")
+    assert len(events) == 1
+    event = events[0]
+    assert event["outcome"] == "error:RuntimeError"
+    assert event["trigger"] == "cronjob_token"
+    assert event["batchCount"] == 0
+    assert event["batchIds"] == []
+    assert event["providerDiagnostics"] == {
+        "twse": {"requests": 3, "timeouts": 0, "rate_limited": 0}
+    }
+    assert event["startedAt"] <= event["finishedAt"]
+
+    # Recording failure on the error path must never mask the original exception.
+    monkeypatch.setattr(
+        pipeline_repo,
+        "record_batch_event",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("db down")),
+    )
+    calls["n"] = 1
+    with pytest.raises(RuntimeError, match="boom"):
+        drain_authorized_first_pass(
+            user_id="owner", enabled=True, max_batches=1, batch_size=5, trigger="cronjob_token"
+        )
