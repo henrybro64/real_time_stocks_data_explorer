@@ -832,6 +832,50 @@ class TwResearchFirstPassSymbolResult(Base):
     )
 
 
+class TwResearchFirstPassBatchEvent(Base):
+    """Append-only history of First-Pass drain ticks (#379).
+
+    One row per drain tick, built from the same bounded batch entries the drain
+    response returns. Retention keeps the newest rows per job.
+    """
+
+    __tablename__ = "tw_research_first_pass_batch_events"
+    __table_args__ = (
+        Index("ix_tw_research_first_pass_batch_events_job_id", "job_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    job_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey(
+            "tw_research_first_pass_jobs.job_id",
+            name="fk_tw_research_first_pass_batch_events_job",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    research_run_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lease_generation: Mapped[int | None] = mapped_column(nullable=True)
+    # cronjob_token | user | unspecified
+    trigger: Mapped[str] = mapped_column(String(32), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(64), nullable=False)
+    batch_count: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    batch_ids: Mapped[list] = mapped_column(JSON, nullable=False)
+    ok_count: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    partial_count: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    failed_count: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    budget_stopped: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    released_unstarted: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    duration_ms: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    cursor_after: Mapped[int | None] = mapped_column(nullable=True)
+    reserve_cursor_after: Mapped[int | None] = mapped_column(nullable=True)
+    # Summed per-provider counters measured by the batch (requests, timeouts,
+    # rate_limited, ...). NULL when no batch reported a provider summary.
+    provider_diagnostics: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
 class TwResearchFirstPassSnapshot(Base):
     """Immutable first-pass evidence batch for analyst handoff (#335/#336)."""
 
@@ -1003,6 +1047,9 @@ class TwResearchExportSnapshot(Base):
     )
 
 
+_RAW_FETCH_ID_FK = "tw_fundamental_raw_fetches.id"
+
+
 class TwFundamentalRawFetch(Base):
     """Raw official fundamentals response with request lineage (#362 M1)."""
 
@@ -1039,7 +1086,7 @@ class TwFundamentalRawFetch(Base):
     raw_body: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     body_ref_fetch_id: Mapped[int | None] = mapped_column(
         ForeignKey(
-            "tw_fundamental_raw_fetches.id",
+            _RAW_FETCH_ID_FK,
             name="fk_tw_fundamental_raw_fetches_body_ref",
         ),
         nullable=True,
@@ -1097,7 +1144,7 @@ class TwMonthlyRevenueObservation(Base):
     missing_fields_json: Mapped[dict] = mapped_column(JSON, nullable=False)
     value_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     raw_fetch_id: Mapped[int] = mapped_column(
-        ForeignKey("tw_fundamental_raw_fetches.id", name="fk_tw_monthly_revenue_obs_raw_fetch"),
+        ForeignKey(_RAW_FETCH_ID_FK, name="fk_tw_monthly_revenue_obs_raw_fetch"),
         nullable=False,
     )
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -1132,14 +1179,14 @@ class TwMonthlyRevenueRevision(Base):
     new_values_json: Mapped[dict] = mapped_column(JSON, nullable=False)
     previous_raw_fetch_id: Mapped[int | None] = mapped_column(
         ForeignKey(
-            "tw_fundamental_raw_fetches.id",
+            _RAW_FETCH_ID_FK,
             name="fk_tw_monthly_revenue_rev_prev_raw",
         ),
         nullable=True,
     )
     new_raw_fetch_id: Mapped[int] = mapped_column(
         ForeignKey(
-            "tw_fundamental_raw_fetches.id",
+            _RAW_FETCH_ID_FK,
             name="fk_tw_monthly_revenue_rev_new_raw",
         ),
         nullable=False,

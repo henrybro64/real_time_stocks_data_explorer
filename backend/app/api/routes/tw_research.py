@@ -723,6 +723,126 @@ def get_first_pass_job_symbols(
     return FirstPassJobSymbolsResponse(result=result)
 
 
+def _owned_first_pass_job(job_id: str, user_id: str) -> dict[str, Any]:
+    try:
+        return first_pass_job_service.get_job(job_id, user_id=user_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FirstPassJobError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"error": str(exc), "operation": exc.operation},
+        ) from exc
+
+
+def _research_run_for_job(user_id: str, job_id: str | None) -> ResearchRun | None:
+    """The user's research run only when it owns ``job_id`` (historical jobs → None)."""
+    try:
+        run = research_run_store.get(user_id)
+    except ResearchRunStoreUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "research_run_store_unavailable"},
+        ) from exc
+    if run is None or not job_id or str(run.first_pass_job_id or "") != job_id:
+        return None
+    return run
+
+
+def _artifact_response(artifact: dict[str, Any], *, stock_id: str, artifact_id: str) -> Response:
+    from app.services.tw_research.first_pass_artifact import artifact_filename, canonical_json
+
+    filename = artifact_filename(stock_id, artifact_id)
+    return Response(
+        content=canonical_json(artifact).encode("utf-8"),
+        media_type="application/json",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
+@router.get("/first-pass/jobs/{job_id}/pipeline")
+def get_first_pass_job_pipeline(
+    job_id: str,
+    user_id: str = Depends(get_effective_user_id),
+) -> dict[str, Any]:
+    """Five run-level stages derived from persisted rows (#379). Read-only."""
+    from app.repositories.tw_research_pipeline_repository import (
+        tw_research_pipeline_repository,
+    )
+    from app.services.tw_research.first_pass_pipeline import build_first_pass_pipeline
+
+    job = _owned_first_pass_job(job_id, user_id)
+    return build_first_pass_pipeline(
+        job,
+        run=_research_run_for_job(user_id, job_id),
+        repo=tw_research_repository,
+        pipeline_repo=tw_research_pipeline_repository,
+    )
+
+
+@router.get("/first-pass/jobs/{job_id}/ticks")
+def get_first_pass_job_ticks(
+    job_id: str,
+    user_id: str = Depends(get_effective_user_id),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict[str, Any]:
+    """Drain tick history for one job, newest first (#379). Read-only."""
+    from app.repositories.tw_research_pipeline_repository import (
+        BATCH_EVENT_RETENTION_PER_JOB,
+        tw_research_pipeline_repository,
+    )
+
+    _owned_first_pass_job(job_id, user_id)
+    try:
+        ticks = tw_research_pipeline_repository.list_batch_events(job_id, limit=limit)
+    except Exception as exc:  # noqa: BLE001 — surface as store unavailable
+        logger.warning("first-pass ticks read failed error=%s", type(exc).__name__)
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "durable_store_unavailable"},
+        ) from exc
+    return {
+        "jobId": job_id,
+        "limit": limit,
+        "retentionPerJob": BATCH_EVENT_RETENTION_PER_JOB,
+        "ticks": ticks,
+    }
+
+
+@router.get("/first-pass/jobs/{job_id}/stocks/{stock_id}/artifact")
+def get_first_pass_job_stock_artifact(
+    job_id: str,
+    stock_id: str,
+    user_id: str = Depends(get_effective_user_id),
+) -> Response:
+    """Live (mutable) per-stock JSON artifact from the job's symbol row (#379)."""
+    from app.services.tw_research.first_pass_artifact import build_stock_artifact
+
+    job = _owned_first_pass_job(job_id, user_id)
+    row = tw_research_repository.get_first_pass_symbol(job_id, stock_id)
+    if row is None and ":" not in stock_id:
+        row = tw_research_repository.get_first_pass_symbol(job_id, f"TW:{stock_id}")
+    if row is None:
+        raise HTTPException(status_code=404, detail="first_pass_artifact_stock_not_found")
+    run = _research_run_for_job(user_id, job_id)
+    artifact = build_stock_artifact(
+        row["payload"],
+        stock_id=str(row["stock_id"]),
+        status=str(row["status"]),
+        run_id=run.research_run_id if run is not None else None,
+        job_id=job_id,
+        snapshot_id=None,
+        universe_digest=job.get("universe_digest"),
+        mutability="live",
+        row_updated_at=row.get("updated_at"),
+        extra={
+            "statusSource": "symbol_row",
+            "activeSnapshotId": job.get("active_snapshot_id"),
+        },
+    )
+    return _artifact_response(artifact, stock_id=str(row["stock_id"]), artifact_id=job_id)
+
+
 @router.get("/first-pass/snapshots/{snapshot_id}")
 def get_first_pass_snapshot(
     snapshot_id: str,
@@ -829,6 +949,55 @@ def get_first_pass_snapshot_chunk(
         timing["rows_returned"] = len(result.get("records") or [])
         timing["result"] = result
         return result
+
+
+@router.get("/first-pass/snapshots/{snapshot_id}/stocks/{stock_id}/artifact")
+def get_first_pass_snapshot_stock_artifact(
+    snapshot_id: str,
+    stock_id: str,
+    user_id: str = Depends(get_effective_user_id),
+) -> Response:
+    """Immutable per-stock JSON artifact from a First-Pass snapshot (#379).
+
+    Built only from the snapshot row, so the content hash never changes.
+    """
+    from app.services.tw_research.first_pass_artifact import (
+        build_stock_artifact,
+        find_snapshot_record,
+    )
+
+    if not tw_research_repository.is_available():
+        raise HTTPException(
+            status_code=503,
+            detail={"error": "durable_store_unavailable"},
+        )
+    snap = tw_research_repository.get_first_pass_snapshot(snapshot_id, user_id=user_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="first_pass_snapshot_not_found")
+    payload = snap.get("payload") if isinstance(snap.get("payload"), dict) else {}
+    record = find_snapshot_record(list(payload.get("records") or []), stock_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="first_pass_artifact_stock_not_found")
+    resolved_stock_id = str(record.get("stockId") or stock_id)
+    artifact = build_stock_artifact(
+        record,
+        stock_id=resolved_stock_id,
+        status=None,
+        run_id=None,
+        job_id=payload.get("jobId"),
+        snapshot_id=snap["snapshot_id"],
+        universe_digest=payload.get("universeDigest"),
+        mutability="immutable",
+        extra={
+            "statusSource": "not_recorded_in_snapshot",
+            "runIdSource": "not_recorded_in_snapshot",
+            "snapshotContentDigest": snap.get("content_digest"),
+            "snapshotCreatedAt": snap.get("created_at"),
+        },
+    )
+    return _artifact_response(
+        artifact, stock_id=resolved_stock_id, artifact_id=snap["snapshot_id"]
+    )
 
 
 @router.get("/first-pass/snapshots/{snapshot_id}/chip-evidence")
@@ -2629,6 +2798,7 @@ def run_first_pass_drain_tick(
         batch_size=payload.batchSize,
         time_budget_seconds=payload.timeBudgetSeconds,
         job_id=payload.jobId,
+        trigger="cronjob_token",
     )
     return FirstPassDrainResponse(**result.as_dict())
 

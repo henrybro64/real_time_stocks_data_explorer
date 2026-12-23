@@ -14,7 +14,7 @@ and never drains orphan/foreign jobs or scans.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -49,6 +49,7 @@ _TAIPEI = ZoneInfo("Asia/Taipei")
 
 # Bound per-tick batch observability entries (no secrets).
 _MAX_DRAIN_BATCH_SUMMARIES = 25
+DRAIN_TRIGGERS = frozenset({"cronjob_token", "user", "unspecified"})
 
 
 @dataclass
@@ -1149,7 +1150,104 @@ def _apply_batch_result(
     return job, flags
 
 
-def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires provider summary
+def _add_provider_counters(
+    totals: dict[str, dict[str, int]], summary: Mapping[str, Any] | None
+) -> bool:
+    """Sum one batch's measured provider deltas into ``totals``."""
+    if not isinstance(summary, Mapping):
+        return False
+    providers = summary.get("providers")
+    if not isinstance(providers, Mapping):
+        return False
+    for name, counters in providers.items():
+        if not isinstance(counters, Mapping):
+            continue
+        bucket = totals.setdefault(str(name)[:64], {})
+        for key, value in counters.items():
+            if isinstance(value, bool) or not isinstance(value, int):
+                continue
+            bucket[str(key)] = bucket.get(str(key), 0) + value
+    return True
+
+
+@dataclass
+class _ProviderTotals:
+    """Per-tick sum of measured provider counters; ``None`` when nothing was measured."""
+
+    counters: dict[str, dict[str, int]] = field(default_factory=dict)
+    reported: bool = False
+
+    def add(self, summary: Mapping[str, Any] | None) -> None:
+        if _add_provider_counters(self.counters, summary):
+            self.reported = True
+
+    def measured(self) -> dict[str, dict[str, int]] | None:
+        return self.counters if self.reported else None
+
+
+def build_batch_event_row(
+    *,
+    result: FirstPassDrainResult,
+    trigger: str,
+    started_at: datetime,
+    finished_at: datetime,
+    provider_totals: dict[str, dict[str, int]] | None,
+) -> dict[str, Any]:
+    """One tick-history row from the drain response ``batches`` entries."""
+    batches = [item for item in result.batches if isinstance(item, Mapping)]
+    last = batches[-1] if batches else None
+    batch_ids: list[str] = []
+    for item in batches:
+        batch_ids.extend(str(stock_id) for stock_id in item.get("batchIds") or [])
+
+    def _count(key: str) -> int:
+        return sum(int((item.get("batchCounts") or {}).get(key) or 0) for item in batches)
+
+    return {
+        "job_id": result.job_id,
+        "research_run_id": result.research_run_id,
+        "lease_generation": int(last["leaseGeneration"]) if last is not None else None,
+        "trigger": trigger if trigger in DRAIN_TRIGGERS else "unspecified",
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "outcome": str(result.outcome)[:64],
+        "batch_count": len(batches),
+        "batch_ids": batch_ids,
+        "ok_count": _count("ok"),
+        "partial_count": _count("partial"),
+        "failed_count": _count("failed"),
+        "budget_stopped": any(bool(item.get("budgetStopped")) for item in batches),
+        "released_unstarted": sum(int(item.get("releasedUnstarted") or 0) for item in batches),
+        "duration_ms": max(0, int((finished_at - started_at).total_seconds() * 1000)),
+        "cursor_after": int(last["cursorAfter"]) if last is not None else None,
+        "reserve_cursor_after": int(last["reserveCursorAfter"]) if last is not None else None,
+        "provider_diagnostics": provider_totals,
+    }
+
+
+def _record_batch_event(row: dict[str, Any]) -> None:
+    """Best-effort tick history write; never fails or rolls back the drain."""
+    try:
+        from app.repositories.tw_research_pipeline_repository import (
+            tw_research_pipeline_repository,
+        )
+
+        if not tw_research_pipeline_repository.is_available():
+            return
+        tw_research_pipeline_repository.record_batch_event(row)
+    except Exception as exc:  # noqa: BLE001 — history must not affect the drain
+        logger.warning(
+            "First-pass batch event write failed",
+            extra={
+                "event": "first_pass.batch_event.write_failed",
+                "job_id": row.get("job_id"),
+                "outcome": row.get("outcome"),
+                "error_type": type(exc).__name__,
+            },
+        )
+
+
+def _run_drain_batches(
     *,
     owner: str,
     run: ResearchRun,
@@ -1158,6 +1256,54 @@ def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires pr
     max_batches: int,
     batch_size: int,
     time_budget_seconds: float,
+    trigger: str = "unspecified",
+) -> FirstPassDrainResult:
+    started_at = datetime.now(UTC)
+    provider_totals = _ProviderTotals()
+    result: FirstPassDrainResult | None = None
+    try:
+        result = _drain_batch_loop(
+            owner=owner,
+            run=run,
+            target_job=target_job,
+            notes=notes,
+            max_batches=max_batches,
+            batch_size=batch_size,
+            time_budget_seconds=time_budget_seconds,
+            on_provider_summary=provider_totals.add,
+        )
+        return result
+    except Exception as exc:
+        result = FirstPassDrainResult(
+            outcome=f"error:{type(exc).__name__}",
+            user_id=owner,
+            research_run_id=run.research_run_id,
+            job_id=target_job,
+        )
+        raise
+    finally:
+        if result is not None:
+            _record_batch_event(
+                build_batch_event_row(
+                    result=result,
+                    trigger=trigger,
+                    started_at=started_at,
+                    finished_at=datetime.now(UTC),
+                    provider_totals=provider_totals.measured(),
+                )
+            )
+
+
+def _drain_batch_loop(  # NOSONAR(S3776) batch loop control flow; #362 wires provider summary
+    *,
+    owner: str,
+    run: ResearchRun,
+    target_job: str,
+    notes: list[str],
+    max_batches: int,
+    batch_size: int,
+    time_budget_seconds: float,
+    on_provider_summary: Callable[[Mapping[str, Any] | None], None],
 ) -> FirstPassDrainResult:
     batches_run = 0
     symbols_processed = 0
@@ -1245,6 +1391,7 @@ def _run_drain_batches(  # NOSONAR(S3776) batch loop control flow; #362 wires pr
 
         last_job, flags = _apply_batch_result(result, last_job=last_job)
         summary = result.get("providerBatchSummary")
+        on_provider_summary(summary if isinstance(summary, dict) else None)
         if isinstance(summary, dict):
             provider_batch_summary = summary
         batches_run += int(flags.get("batches_delta") or 0)
@@ -1359,8 +1506,12 @@ def drain_authorized_first_pass(  # NOSONAR(S3776) pre-existing gate/dispatch br
     batch_size: int = 5,
     time_budget_seconds: float = 60,
     job_id: str | None = None,
+    trigger: str = "unspecified",
 ) -> FirstPassDrainResult:
     """Run up to ``max_batches`` leased first-pass batches, or one Phase-2 technical batch.
+
+    Every Phase-1 tick that reaches the batch loop appends one tick-history row
+    (``trigger`` records who invoked it); the write is best-effort.
 
     Refuses work when:
     - global drain flag is false
@@ -1463,6 +1614,7 @@ def drain_authorized_first_pass(  # NOSONAR(S3776) pre-existing gate/dispatch br
             max_batches=max_batches,
             batch_size=batch_size,
             time_budget_seconds=time_budget_seconds,
+            trigger=trigger,
         )
 
     # Phase-2 path: approved + attached scan (or honest skip outcomes).
