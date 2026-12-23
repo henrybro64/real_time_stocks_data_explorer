@@ -106,15 +106,19 @@ async function openResearch(
   await expect(page.locator("#main-content")).toBeVisible();
   await expect(page.getByTestId("tw-research-investor-summary")).toBeVisible();
   const panel = page.getByTestId("tw-research-pipeline");
-  await expect(panel).toBeVisible();
+  await expect(panel).toHaveCount(1);
   return panel;
 }
 
+/** Technical details sit inside Step 2's existing (closed) raw-data disclosure. */
 async function openPipelineDetails(page: Page) {
-  const disclosure = page
-    .getByTestId("tw-research-pipeline")
-    .locator(':scope [data-testid="tw-research-advanced-details"]')
-    .first();
+  const panel = page.getByTestId("tw-research-pipeline");
+  const parent = panel.locator('xpath=ancestor::details[@data-testid="tw-research-advanced-details"][1]');
+  if ((await parent.getAttribute("open")) === null) {
+    await parent.locator(":scope > summary").click();
+  }
+  const disclosure = panel.locator(':scope > [data-testid="tw-research-advanced-details"]');
+  await expect(disclosure.locator(":scope > summary")).toBeVisible();
   await disclosure.locator(":scope > summary").click();
   await expect(disclosure).toHaveAttribute("open", "");
   const details = page.getByTestId("tw-research-pipeline-details");
@@ -122,10 +126,66 @@ async function openPipelineDetails(page: Page) {
   return details;
 }
 
+/** Same measurement as the #406 baseline (default view, nothing opened). */
+async function measureDefaultStep2(page: Page) {
+  await page.waitForLoadState("networkidle");
+  return page.getByTestId("tw-research-flow-stage-2").evaluate((root) => {
+    const visible = (el: Element) => (el as HTMLElement).checkVisibility();
+    const lines = (root as HTMLElement).innerText
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    return {
+      sections: [root, ...Array.from(root.querySelectorAll("section"))].filter(visible).length,
+      summaries: Array.from(root.querySelectorAll("summary")).filter(visible).length,
+      lineCount: lines.length,
+      text: lines.join("\n"),
+    };
+  });
+}
+
+/**
+ * Default Step 2 for the mid-run fixture measured on #406 (main @ e3727445) with
+ * the same mocked API: 4 visible sections, 3 visible summaries, 46 text lines.
+ */
+const PR406_DEFAULT_STEP2 = { sections: 4, summaries: 3, lineCount: 46 };
+
+test("default view: no stage view, no pipeline fetch, Step 2 unchanged vs #406", async ({ page }) => {
+  const pipelineRequests: string[] = [];
+  page.on("request", (request) => {
+    if (/\/first-pass\/jobs\/[^/]+\/(pipeline|ticks)\b/.test(request.url())) {
+      pipelineRequests.push(request.url());
+    }
+  });
+  const panel = await openResearch(page, scenarioFixture("midRun"));
+
+  const measured = await measureDefaultStep2(page);
+  expect({
+    sections: measured.sections,
+    summaries: measured.summaries,
+    lineCount: measured.lineCount,
+  }).toEqual(PR406_DEFAULT_STEP2);
+  expect(measured.text).not.toMatch(
+    /收集流程|流程狀態|前置檢查|執行狀態|資料品質|權杖|技術細節|快照|snapshot|\btick|\blease|\bdrain/i,
+  );
+  await expect(panel).toBeHidden();
+  await expect(page.getByTestId("tw-research-pipeline-stages")).toHaveCount(0);
+  await expect(page.getByTestId("tw-research-pipeline-execution")).toHaveCount(0);
+  expect(pipelineRequests).toEqual([]);
+
+  await openPipelineDetails(page);
+  await expect(page.getByTestId("tw-research-pipeline-stages").locator(":scope > li")).toHaveCount(5);
+  await expect(page.getByTestId("tw-research-pipeline-execution")).toBeVisible();
+  expect(pipelineRequests.some((url) => url.includes("/pipeline"))).toBe(true);
+});
+
 test("0/73 executor unavailable: blocked execution, waiting quality, five stages", async ({ page }) => {
   const panel = await openResearch(page, scenarioFixture("unavailable"));
+  await openPipelineDetails(page);
 
-  await expect(page.getByTestId("tw-research-flow-stage-2")).toContainText("收集流程");
+  await expect(
+    panel.locator(':scope > [data-testid="tw-research-advanced-details"] > summary'),
+  ).toHaveText("技術細節（供驗證使用）");
   const execution = panel.getByTestId("tw-research-pipeline-execution");
   await expect(execution).toHaveAttribute("data-state", "blocked");
   await expect(execution).toContainText("自動收集無法使用");
@@ -147,6 +207,7 @@ test("0/73 executor unavailable: blocked execution, waiting quality, five stages
 
 test("mid-run mixed 13/73: per-stage states and source datasets drill-down", async ({ page }) => {
   const panel = await openResearch(page, scenarioFixture("midRun"));
+  const details = await openPipelineDetails(page);
 
   await expect(panel.getByTestId("tw-research-pipeline-stage-preflight")).toHaveAttribute(
     "data-state",
@@ -166,7 +227,6 @@ test("mid-run mixed 13/73: per-stage states and source datasets drill-down", asy
   await expect(panel.getByTestId("tw-research-pipeline-execution")).toContainText("收集中");
   await expect(panel.getByTestId("tw-research-pipeline-coverage")).toContainText("13/73");
 
-  const details = await openPipelineDetails(page);
   const datasets = details.getByTestId("tw-research-pipeline-datasets");
   await expect(datasets.getByTestId("tw-research-pipeline-dataset-institutional-TWSE")).toContainText(
     "2026-12-22",
@@ -181,6 +241,10 @@ test("mid-run mixed 13/73: per-stage states and source datasets drill-down", asy
 
 test("completed with partials: execution completed is not complete evidence", async ({ page }) => {
   const panel = await openResearch(page, scenarioFixture("completed"), { language: "en" });
+  await openPipelineDetails(page);
+  await expect(
+    panel.locator(':scope > [data-testid="tw-research-advanced-details"] > summary'),
+  ).toHaveText("Technical details (for verification)");
 
   const execution = panel.getByTestId("tw-research-pipeline-execution");
   await expect(execution).toHaveAttribute("data-state", "success");
@@ -290,7 +354,9 @@ test("mobile viewport: stage tiles wrap inside the panel and add no page overflo
   const pageOverflow = () =>
     page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   const baselineOverflow = await pageOverflow();
+  await expect(page.getByTestId("tw-research-pipeline-stages")).toHaveCount(0);
 
+  await openPipelineDetails(page);
   const list = panel.getByTestId("tw-research-pipeline-stages");
   const listBox = (await list.boundingBox())!;
   const stages = list.locator(":scope > li");
@@ -309,7 +375,6 @@ test("mobile viewport: stage tiles wrap inside the panel and add no page overflo
   await expect(panel.getByTestId("tw-research-pipeline-execution")).toBeVisible();
   await expect(panel.getByTestId("tw-research-pipeline-quality")).toBeVisible();
 
-  await openPipelineDetails(page);
   await expect(page.getByTestId("tw-research-pipeline-ticks")).toBeVisible();
   await expect(page.getByTestId("tw-research-pipeline-datasets")).toBeVisible();
   await page.getByTestId("tw-research-artifact-view-TW:2330").click();

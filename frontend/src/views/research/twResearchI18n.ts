@@ -1482,7 +1482,6 @@ const TW_RESEARCH_ROWS = [
     "觀察清單：保留複審的股票，不是交易建議。",
   ],
   // First-Pass Stage View (#379-B). Only values the API returns are rendered.
-  ["research.tw.pipeline.title", "Collection pipeline", "收集流程"],
   ["research.tw.pipeline.stagesLabel", "Collection pipeline stages", "收集流程階段"],
   ["research.tw.pipeline.loading", "Loading pipeline status…", "正在載入流程狀態…"],
   [
@@ -1567,13 +1566,13 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.pipeline.detailsTitle",
-    "Pipeline details, tick history and JSON files (advanced)",
-    "流程細節、執行紀錄與 JSON 檔（進階）",
+    "Technical details (for verification)",
+    "技術細節（供驗證使用）",
   ],
   [
     "research.tw.pipeline.detailsHint",
-    "Raw stage reasons, source datasets, drain tick history and per-stock evidence files.",
-    "原始階段原因、來源資料集、收集執行紀錄與個股證據檔。",
+    "For checking and support: collection stages, run history and per-stock data files.",
+    "供核對與支援使用：收集階段、執行紀錄與個股資料檔。",
   ],
   ["research.tw.pipeline.identity", "Job {jobId} · research run {runId}", "工作 {jobId} · 研究 {runId}"],
   [

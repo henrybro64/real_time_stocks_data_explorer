@@ -207,22 +207,8 @@ export function TwResearchCollectStep({ model }: { model: TwResearchCollectStepM
       <Stack gap={4}>
         <div>
           <h2 className="cds--productive-heading-03">{t("research.tw.flow.stage2")}</h2>
-            <p className="cds--helper-text-01">{t("research.tw.startFirstPassHint")}</p>
-          </div>
-          {firstPassJobId ? (
-            <TwResearchPipelinePanel
-              key={firstPassJobId}
-              jobId={firstPassJobId}
-              activeSnapshotId={
-                typeof selectedFirstPassJob?.activeSnapshotId === "string" &&
-                selectedFirstPassJob.activeSnapshotId
-                  ? selectedFirstPassJob.activeSnapshotId
-                  : null
-              }
-              t={t}
-              language={language}
-            />
-          ) : null}
+          <p className="cds--helper-text-01">{t("research.tw.startFirstPassHint")}</p>
+        </div>
         <Stack gap={3} orientation="horizontal">
           <Button
             kind="tertiary"
@@ -664,6 +650,20 @@ export function TwResearchCollectStep({ model }: { model: TwResearchCollectStepM
             readOnly
             rows={6}
           />
+          {firstPassJobId ? (
+            <TwResearchPipelinePanel
+              key={firstPassJobId}
+              jobId={firstPassJobId}
+              activeSnapshotId={
+                typeof selectedFirstPassJob?.activeSnapshotId === "string" &&
+                selectedFirstPassJob.activeSnapshotId
+                  ? selectedFirstPassJob.activeSnapshotId
+                  : null
+              }
+              t={t}
+              language={language}
+            />
+          ) : null}
         </AdvancedDetailsDisclosure>
         <TwResearchChipEvidenceTile model={model} />
       </Stack>

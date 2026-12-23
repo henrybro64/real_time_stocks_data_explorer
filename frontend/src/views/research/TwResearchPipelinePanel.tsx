@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, InlineLoading, Tile } from "@carbon/react";
+import { Button, InlineLoading } from "@carbon/react";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -26,7 +26,10 @@ const POLLING_EXECUTION_STATES = new Set([
   "execution_authorized",
 ]);
 
-/** Compact Stage View for Step 2; raw details live under the Advanced disclosure. */
+/**
+ * Collapsed technical details for verification (owner rule on #379: the default
+ * view stays plain language). Nothing is fetched or rendered until it is opened.
+ */
 export function TwResearchPipelinePanel({
   jobId,
   activeSnapshotId,
@@ -38,7 +41,38 @@ export function TwResearchPipelinePanel({
   t: Translate;
   language: AppLanguage;
 }) {
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [open, setOpen] = useState(false);
+  return (
+    <div data-testid="tw-research-pipeline">
+      <AdvancedDetailsDisclosure
+        titleKey="research.tw.pipeline.detailsTitle"
+        hintKey="research.tw.pipeline.detailsHint"
+        onToggle={setOpen}
+      >
+        {open ? (
+          <PipelineTechnicalDetails
+            jobId={jobId}
+            activeSnapshotId={activeSnapshotId}
+            t={t}
+            language={language}
+          />
+        ) : null}
+      </AdvancedDetailsDisclosure>
+    </div>
+  );
+}
+
+function PipelineTechnicalDetails({
+  jobId,
+  activeSnapshotId,
+  t,
+  language,
+}: {
+  jobId: string;
+  activeSnapshotId: string | null;
+  t: Translate;
+  language: AppLanguage;
+}) {
   const pipelineQuery = useQuery({
     queryKey: ["tw-research-first-pass-pipeline", jobId],
     queryFn: () => fetchTwResearchFirstPassPipeline(jobId),
@@ -57,8 +91,7 @@ export function TwResearchPipelinePanel({
   const coverage = quality.coverage;
 
   return (
-    <Tile data-testid="tw-research-pipeline">
-      <h3 className="cds--productive-heading-02">{t("research.tw.pipeline.title")}</h3>
+    <div data-testid="tw-research-pipeline-technical">
       {pipelineQuery.isLoading ? (
         <InlineLoading description={t("research.tw.pipeline.loading")} status="active" />
       ) : null}
@@ -66,6 +99,11 @@ export function TwResearchPipelinePanel({
         <div>
           <p className="cds--helper-text-01" data-testid="tw-research-pipeline-unavailable">
             {t("research.tw.pipeline.unavailable")}
+          </p>
+          <p className="cds--helper-text-01" data-testid="tw-research-pipeline-error-detail">
+            {t("research.tw.pipeline.errorDetail", {
+              detail: describeResearchFailure(pipelineQuery.error),
+            })}
           </p>
           <Button
             kind="ghost"
@@ -118,21 +156,6 @@ export function TwResearchPipelinePanel({
             </p>
           ) : null}
           <TwResearchPipelineStages stages={stages} t={t} language={language} />
-        </>
-      ) : null}
-      <AdvancedDetailsDisclosure
-        titleKey="research.tw.pipeline.detailsTitle"
-        hintKey="research.tw.pipeline.detailsHint"
-        onToggle={setDetailsOpen}
-      >
-        {pipelineQuery.isError ? (
-          <p className="cds--helper-text-01" data-testid="tw-research-pipeline-error-detail">
-            {t("research.tw.pipeline.errorDetail", {
-              detail: describeResearchFailure(pipelineQuery.error),
-            })}
-          </p>
-        ) : null}
-        {detailsOpen ? (
           <TwResearchPipelineDetails
             jobId={jobId}
             pipeline={pipeline}
@@ -143,8 +166,8 @@ export function TwResearchPipelinePanel({
             t={t}
             language={language}
           />
-        ) : null}
-      </AdvancedDetailsDisclosure>
-    </Tile>
+        </>
+      ) : null}
+    </div>
   );
 }

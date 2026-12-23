@@ -38,10 +38,6 @@ vi.mock("../../services/api/twResearch", async () => {
   };
 });
 
-const FORBIDDEN =
-  /#\d{3}|Notion|CronJob|GitHub|\blease\b|\bworker\b|fpj_|rr_|offset|enrichment|\buniverse\b|snapshot|宇宙|候選集|快照|游標|\bJSON\b/i;
-const SNAKE_CASE = /\b[a-z]+_[a-z_]+\b/;
-
 function PanelHarness({ activeSnapshotId }: { activeSnapshotId: string | null }) {
   const { t, language } = useLanguage();
   return (
@@ -77,7 +73,7 @@ async function openDetails(user: ReturnType<typeof userEvent.setup>) {
   const panel = await screen.findByTestId("tw-research-pipeline");
   const details = within(panel).getByTestId("tw-research-advanced-details");
   await user.click(details.querySelector("summary") as HTMLElement);
-  return screen.findByTestId("tw-research-pipeline-details");
+  return screen.findByTestId("tw-research-pipeline-technical");
 }
 
 beforeEach(() => {
@@ -101,9 +97,31 @@ afterEach(() => {
 });
 
 describe("TwResearchPipelinePanel", () => {
+  it("is a closed technical disclosure that fetches and renders nothing until opened", async () => {
+    vi.mocked(fetchTwResearchFirstPassPipeline).mockResolvedValue(pipelineMidRunMixed());
+    const user = userEvent.setup();
+    const { container } = renderPanel();
+
+    const panel = await screen.findByTestId("tw-research-pipeline");
+    const details = within(panel).getByTestId("tw-research-advanced-details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")).toHaveTextContent("技術細節（供驗證使用）");
+    expect(screen.queryByTestId("tw-research-pipeline-stages")).toBeNull();
+    expect(screen.queryByTestId("tw-research-pipeline-execution")).toBeNull();
+    expect(visibleText(container).trim()).toBe("");
+    expect(fetchTwResearchFirstPassPipeline).not.toHaveBeenCalled();
+    expect(fetchTwResearchFirstPassTicks).not.toHaveBeenCalled();
+
+    await openDetails(user);
+    expect(await screen.findByTestId("tw-research-pipeline-stages")).toBeInTheDocument();
+    expect(fetchTwResearchFirstPassPipeline).toHaveBeenCalledTimes(1);
+  });
+
   it("shows executor unavailable at 0/73 with separate execution and quality indicators", async () => {
     vi.mocked(fetchTwResearchFirstPassPipeline).mockResolvedValue(pipelineExecutorUnavailable());
-    const { container } = renderPanel();
+    const user = userEvent.setup();
+    renderPanel();
+    await openDetails(user);
 
     const execution = await screen.findByTestId("tw-research-pipeline-execution");
     expect(execution).toHaveAttribute("data-state", "blocked");
@@ -123,15 +141,13 @@ describe("TwResearchPipelinePanel", () => {
     expect(screen.getByTestId("tw-research-pipeline-stage-stock_collection")).toHaveTextContent(
       "0/73",
     );
-
-    const text = visibleText(container);
-    expect(text).not.toMatch(FORBIDDEN);
-    expect(text).not.toMatch(SNAKE_CASE);
   });
 
   it("renders state as text plus icon and omits timing the API did not return", async () => {
     vi.mocked(fetchTwResearchFirstPassPipeline).mockResolvedValue(pipelineMidRunMixed());
+    const user = userEvent.setup();
     renderPanel();
+    await openDetails(user);
 
     const collection = await screen.findByTestId("tw-research-pipeline-stage-stock_collection");
     expect(collection).toHaveAttribute("data-state", "running");
@@ -149,7 +165,9 @@ describe("TwResearchPipelinePanel", () => {
 
   it("never lets 'execution completed' read as complete evidence", async () => {
     vi.mocked(fetchTwResearchFirstPassPipeline).mockResolvedValue(pipelineCompletedWithPartials());
-    const { container } = renderPanel();
+    const user = userEvent.setup();
+    renderPanel();
+    await openDetails(user);
 
     const execution = await screen.findByTestId("tw-research-pipeline-execution");
     expect(execution).toHaveAttribute("data-state", "success");
@@ -158,7 +176,6 @@ describe("TwResearchPipelinePanel", () => {
     expect(quality).toHaveTextContent("部分完成");
     expect(screen.getByTestId("tw-research-pipeline-coverage")).toHaveTextContent("73/73");
     expect(screen.getByTestId("tw-research-pipeline-completed-note")).toBeInTheDocument();
-    expect(visibleText(container)).not.toMatch(SNAKE_CASE);
   });
 
   it("lists ticks newest first with error outcomes as failed and token drains not called scheduled", async () => {
@@ -281,11 +298,12 @@ describe("TwResearchPipelinePanel", () => {
 
   it("shows a clean unavailable message and keeps the raw error inside Advanced", async () => {
     vi.mocked(fetchTwResearchFirstPassPipeline).mockRejectedValue(new Error("pipeline_boom_detail"));
-    const { container } = renderPanel();
+    const user = userEvent.setup();
+    renderPanel();
+    await openDetails(user);
 
     expect(await screen.findByTestId("tw-research-pipeline-unavailable")).toBeInTheDocument();
     expect(screen.queryByTestId("tw-research-pipeline-execution")).toBeNull();
-    expect(visibleText(container)).not.toMatch(SNAKE_CASE);
     const detail = screen.getByTestId("tw-research-pipeline-error-detail");
     expect(detail.closest('[data-testid="tw-research-advanced-details"]')).not.toBeNull();
   });
