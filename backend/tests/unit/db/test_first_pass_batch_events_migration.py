@@ -42,7 +42,7 @@ def test_batch_events_migration_upgrades_and_downgrades(tmp_path, monkeypatch) -
     inspector = inspect(engine)
     assert _TABLE in set(inspector.get_table_names())
     columns = {column["name"]: column for column in inspector.get_columns(_TABLE)}
-    assert {
+    assert set(columns) == {
         "id",
         "job_id",
         "research_run_id",
@@ -62,7 +62,7 @@ def test_batch_events_migration_upgrades_and_downgrades(tmp_path, monkeypatch) -
         "cursor_after",
         "reserve_cursor_after",
         "provider_diagnostics",
-    } == set(columns)
+    }
     for nullable in (
         "research_run_id",
         "lease_generation",

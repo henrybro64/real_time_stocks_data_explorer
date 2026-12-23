@@ -1170,6 +1170,21 @@ def _add_provider_counters(
     return True
 
 
+@dataclass
+class _ProviderTotals:
+    """Per-tick sum of measured provider counters; ``None`` when nothing was measured."""
+
+    counters: dict[str, dict[str, int]] = field(default_factory=dict)
+    reported: bool = False
+
+    def add(self, summary: Mapping[str, Any] | None) -> None:
+        if _add_provider_counters(self.counters, summary):
+            self.reported = True
+
+    def measured(self) -> dict[str, dict[str, int]] | None:
+        return self.counters if self.reported else None
+
+
 def build_batch_event_row(
     *,
     result: FirstPassDrainResult,
@@ -1244,13 +1259,7 @@ def _run_drain_batches(
     trigger: str = "unspecified",
 ) -> FirstPassDrainResult:
     started_at = datetime.now(UTC)
-    provider_totals: dict[str, dict[str, int]] = {}
-    provider_reported = False
-
-    def _collect(summary: Mapping[str, Any] | None) -> None:
-        nonlocal provider_reported
-        provider_reported = _add_provider_counters(provider_totals, summary) or provider_reported
-
+    provider_totals = _ProviderTotals()
     result = _drain_batch_loop(
         owner=owner,
         run=run,
@@ -1259,7 +1268,7 @@ def _run_drain_batches(
         max_batches=max_batches,
         batch_size=batch_size,
         time_budget_seconds=time_budget_seconds,
-        on_provider_summary=_collect,
+        on_provider_summary=provider_totals.add,
     )
     _record_batch_event(
         build_batch_event_row(
@@ -1267,7 +1276,7 @@ def _run_drain_batches(
             trigger=trigger,
             started_at=started_at,
             finished_at=datetime.now(UTC),
-            provider_totals=provider_totals if provider_reported else None,
+            provider_totals=provider_totals.measured(),
         )
     )
     return result

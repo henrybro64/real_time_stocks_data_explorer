@@ -796,9 +796,7 @@ def get_first_pass_job_ticks(
     try:
         ticks = tw_research_pipeline_repository.list_batch_events(job_id, limit=limit)
     except Exception as exc:  # noqa: BLE001 — surface as store unavailable
-        logger.warning(
-            "first-pass ticks read failed job_id=%s error=%s", job_id, type(exc).__name__
-        )
+        logger.warning("first-pass ticks read failed error=%s", type(exc).__name__)
         raise HTTPException(
             status_code=503,
             detail={"error": "durable_store_unavailable"},

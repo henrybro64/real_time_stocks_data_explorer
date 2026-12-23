@@ -1047,6 +1047,9 @@ class TwResearchExportSnapshot(Base):
     )
 
 
+_RAW_FETCH_ID_FK = "tw_fundamental_raw_fetches.id"
+
+
 class TwFundamentalRawFetch(Base):
     """Raw official fundamentals response with request lineage (#362 M1)."""
 
@@ -1083,7 +1086,7 @@ class TwFundamentalRawFetch(Base):
     raw_body: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     body_ref_fetch_id: Mapped[int | None] = mapped_column(
         ForeignKey(
-            "tw_fundamental_raw_fetches.id",
+            _RAW_FETCH_ID_FK,
             name="fk_tw_fundamental_raw_fetches_body_ref",
         ),
         nullable=True,
@@ -1141,7 +1144,7 @@ class TwMonthlyRevenueObservation(Base):
     missing_fields_json: Mapped[dict] = mapped_column(JSON, nullable=False)
     value_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     raw_fetch_id: Mapped[int] = mapped_column(
-        ForeignKey("tw_fundamental_raw_fetches.id", name="fk_tw_monthly_revenue_obs_raw_fetch"),
+        ForeignKey(_RAW_FETCH_ID_FK, name="fk_tw_monthly_revenue_obs_raw_fetch"),
         nullable=False,
     )
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -1176,14 +1179,14 @@ class TwMonthlyRevenueRevision(Base):
     new_values_json: Mapped[dict] = mapped_column(JSON, nullable=False)
     previous_raw_fetch_id: Mapped[int | None] = mapped_column(
         ForeignKey(
-            "tw_fundamental_raw_fetches.id",
+            _RAW_FETCH_ID_FK,
             name="fk_tw_monthly_revenue_rev_prev_raw",
         ),
         nullable=True,
     )
     new_raw_fetch_id: Mapped[int] = mapped_column(
         ForeignKey(
-            "tw_fundamental_raw_fetches.id",
+            _RAW_FETCH_ID_FK,
             name="fk_tw_monthly_revenue_rev_new_raw",
         ),
         nullable=False,

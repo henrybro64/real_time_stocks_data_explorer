@@ -191,7 +191,8 @@ def test_mid_run_mixed_fixture(monkeypatch, tmp_path) -> None:
         {"reason": "official_pe:official_pe_symbol_not_in_snapshot", "symbolCount": 2}
     ]
     failed_reason = quality["evidence"]["topReasons"]["failed"][0]["reason"]
-    assert "secret" not in failed_reason and "abc" not in failed_reason
+    assert "secret" not in failed_reason
+    assert "abc" not in failed_reason
     assert quality["evidence"]["sourceAsOfDistribution"] == [
         {"sourceAsOf": "2026-12-19", "fieldCount": 10}
     ]
@@ -288,7 +289,8 @@ def test_pe_day_files_reported_unknown_not_persisted(monkeypatch, tmp_path) -> N
         assert item["reason"] == "not_persisted"
         assert item["persisted"] is False
     assert stage["evidence"]["notPersisted"] == ["official_pe_day_files"]
-    assert stage["startedAt"] is None and stage["finishedAt"] is None
+    assert stage["startedAt"] is None
+    assert stage["finishedAt"] is None
 
 
 def _institutional(session, *, symbol: str, day: date, fetched_at: datetime | None) -> int:
