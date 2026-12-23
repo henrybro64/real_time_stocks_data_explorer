@@ -3,12 +3,8 @@
 import {
   Button,
   Column,
-  ComposedModal,
   Grid,
   InlineLoading,
-  ModalBody,
-  ModalFooter,
-  ModalHeader,
   Pagination,
   Select,
   SelectItem,
@@ -37,6 +33,11 @@ import {
 } from "./ChipEvidenceCard";
 import { TechnicalResultsPanel } from "./TechnicalResultsPanel";
 import {
+  TwResearchCollectStep,
+  type TwResearchCollectStepModel,
+} from "./TwResearchCollectStep";
+import { PAGE_SIZE, describeResearchFailure, formatTwStockLabel } from "./twResearchFormat";
+import {
   AdvancedDetailsDisclosure,
   ResearchInvestorSummary,
   type BatchResultView,
@@ -47,9 +48,7 @@ import {
 } from "./researchErrorCopy";
 import {
   firstPassExecutionCopyKey,
-  firstPassJobLabelProgress,
   formatTaipeiDateTime,
-  jobHistoryOptionLabel,
   normalizeFailureClass,
   technicalScanPlainStatusKey,
   technicalScanQualityPlainKey,
@@ -184,22 +183,7 @@ export function deriveResearchUiStage(
   return "select_scope";
 }
 
-const PAGE_SIZE = 25;
-
-/** Traditional Chinese name + canonical id; never invent missing names. */
-export function formatTwStockLabel(
-  stockId: string,
-  stockName?: string | null,
-  nameStatus?: string | null,
-  unavailableLabel = "名稱不可用",
-): string {
-  const shortId = stockId.includes(":") ? stockId.split(":").slice(1).join(":") : stockId;
-  const name = (stockName ?? "").trim();
-  if (name && nameStatus !== "unavailable") {
-    return `${name} (${shortId})`;
-  }
-  return `${unavailableLabel} (${shortId})`;
-}
+export { formatTwStockLabel };
 
 function splitLines(text: string): string[] {
   return text
@@ -216,12 +200,6 @@ export function taipeiTradingDay(now = new Date()): string {
     month: "2-digit",
     day: "2-digit",
   }).format(now);
-}
-
-function describeResearchFailure(error: unknown): string {
-  const api = toApiError(error);
-  const text = api.detail || api.message;
-  return api.requestId ? `${text} · request ${api.requestId}` : text;
 }
 
 const ACTIVE_SCAN_STATUSES = new Set(["queued", "running", "partial"]);
@@ -2840,6 +2818,85 @@ export function TwResearchPage({
         ? "research.tw.batchDisabledBusy"
         : null;
 
+  const collectStepModel: TwResearchCollectStepModel = {
+    t,
+    language,
+    researchUiStage,
+    researchRunQuery,
+    firstPassProgressQuery,
+    firstPassJobsQuery,
+    chipEvidenceQueryResult,
+    loadFirstPassEvidenceMutation,
+    loadFirstPassManifestMutation,
+    createStandaloneFirstPassMutation,
+    firstPassBatchMutation,
+    startFullResearchMutation,
+    adoptFirstPassMutation,
+    firstPassJobId,
+    setFirstPassJobId,
+    firstPassSnapshotId,
+    setFirstPassSnapshotId,
+    setFirstPassProgressText,
+    firstPassSelectionGenRef,
+    clearFirstPassEvidenceState,
+    loadFirstPassJobDetails,
+    runIsActiveNonTerminal,
+    firstPassBatchDisabledReason,
+    firstPassJobIsTerminalFailed,
+    firstPassJobLastError,
+    firstPassJobs,
+    firstPassJobsStale,
+    includeArchivedJobs,
+    setIncludeArchivedJobs,
+    selectedJobMissingFromList,
+    selectedFirstPassJob,
+    runOwnsSelectedFirstPassJob,
+    runOwnedFirstPassJobId,
+    runOwnedStale,
+    investorProgress,
+    firstPassDrain,
+    scheduleEnabled,
+    firstPassJobDetailError,
+    setFirstPassJobDetailError,
+    firstPassJobDetailRetryId,
+    setFirstPassJobDetailRetryId,
+    adoptErrorMessage,
+    setAdoptErrorMessage,
+    adoptConflictCode,
+    setAdoptConflictCode,
+    adoptReasonI18n: ADOPT_REASON_I18N,
+    selectedAdoptDigest,
+    confirmAdoptModal,
+    confirmModal,
+    setConfirmModal,
+    confirmManageModal,
+    jobManageBusy,
+    jobManageMessage,
+    runJobManage,
+    deleteModalOpen,
+    setDeleteModalOpen,
+    deleteModalMode,
+    deletePreview,
+    setDeletePreview,
+    closureCounts,
+    confirmDeleteFromModal,
+    evidenceSearch,
+    setEvidenceSearch,
+    evidenceStatusFilter,
+    setEvidenceStatusFilter,
+    evidenceOffset,
+    membershipText,
+    firstPassProgressText,
+    firstPassEvidenceText,
+    chipEvidenceSearch,
+    setChipEvidenceSearch,
+    chipEvidenceOffset,
+    setChipEvidenceOffset,
+    setChipEvidenceQuery,
+    pinnedFirstPassSnapshotId,
+    chipEvidenceRangeText,
+  };
+
   return (
     <Grid className="app-page-grid" fullWidth data-testid="tw-research-page">
       <Column lg={16} md={8} sm={4}>
@@ -3285,745 +3342,7 @@ export function TwResearchPage({
           </Tile>
           </section>
 
-          <section
-            data-testid="tw-research-flow-stage-2"
-            aria-current={researchUiStage === "collecting" ? "step" : undefined}
-          >
-          <Tile data-testid="tw-research-collect-check">
-            <Stack gap={4}>
-              <div>
-                <h2 className="cds--productive-heading-03">{t("research.tw.flow.stage2")}</h2>
-                <p className="cds--helper-text-01">{t("research.tw.startFirstPassHint")}</p>
-              </div>
-              <Stack gap={3} orientation="horizontal">
-                <Button
-                  kind="tertiary"
-                  size="sm"
-                  disabled={!firstPassJobId || loadFirstPassEvidenceMutation.isPending}
-                  onClick={() => loadFirstPassEvidenceMutation.mutate(0)}
-                >
-                  {t("research.tw.loadFirstPassEvidence")}
-                </Button>
-              </Stack>
-              <AdvancedDetailsDisclosure>
-                <Stack gap={3} orientation="horizontal">
-                  <Button
-                    kind="ghost"
-                    size="sm"
-                    data-testid="tw-research-start-first-pass"
-                    disabled={
-                      createStandaloneFirstPassMutation.isPending ||
-                      startFullResearchMutation.isPending ||
-                      runIsActiveNonTerminal
-                    }
-                    onClick={() => createStandaloneFirstPassMutation.mutate()}
-                  >
-                    {t("research.tw.createStandaloneFirstPassAdvanced")}
-                  </Button>
-                  <Button
-                    kind="ghost"
-                    size="sm"
-                    data-testid="tw-research-run-first-pass-batch"
-                    title={
-                      firstPassBatchDisabledReason
-                        ? t(firstPassBatchDisabledReason)
-                        : t("research.tw.runFirstPassBatch")
-                    }
-                    disabled={
-                      !firstPassJobId ||
-                      firstPassBatchMutation.isPending ||
-                      firstPassJobIsTerminalFailed
-                    }
-                    onClick={() => firstPassBatchMutation.mutate()}
-                  >
-                    {t("research.tw.runFirstPassBatch")}
-                  </Button>
-                  <Button
-                    kind="ghost"
-                    size="sm"
-                    disabled={!firstPassSnapshotId || loadFirstPassManifestMutation.isPending}
-                    onClick={() => loadFirstPassManifestMutation.mutate(0)}
-                  >
-                    {t("research.tw.loadFirstPassManifest")}
-                  </Button>
-                </Stack>
-                {firstPassBatchDisabledReason ? (
-                  <p
-                    className="cds--helper-text-01"
-                    data-testid="tw-research-batch-disabled-reason"
-                  >
-                    {t(firstPassBatchDisabledReason)}
-                  </p>
-                ) : null}
-              </AdvancedDetailsDisclosure>
-              {firstPassJobIsTerminalFailed ? (
-                <div data-testid="tw-research-first-pass-job-failed">
-                  <RequestStateNotice
-                    kind="error"
-                    scopeLabel={t("research.tw.firstPassJobFailed")}
-                    detail={
-                      firstPassJobLastError
-                        ? t("research.tw.firstPassJobLastError", {
-                            error: firstPassJobLastError,
-                          })
-                        : t("research.tw.firstPassJobFailed")
-                    }
-                  />
-                </div>
-              ) : null}
-              {firstPassJobsQuery.isError ? (
-                <div data-testid="tw-research-first-pass-jobs-unavailable">
-                  <RequestStateNotice
-                    kind={errorToNoticeKind(firstPassJobsQuery.error)}
-                    scopeLabel={t("research.tw.firstPassJobHistory")}
-                    status={toApiError(firstPassJobsQuery.error).status}
-                    detail={describeResearchFailure(firstPassJobsQuery.error)}
-                    onRetry={() => {
-                      void firstPassJobsQuery.refetch();
-                    }}
-                  />
-                  {firstPassJobsStale ? (
-                    <p
-                      className="cds--helper-text-01"
-                      data-testid="tw-research-first-pass-jobs-stale"
-                    >
-                      {t("research.tw.firstPassJobsStale")}
-                    </p>
-                  ) : null}
-                </div>
-              ) : null}
-              {!firstPassJobsQuery.isError &&
-              firstPassJobsQuery.isSuccess &&
-              firstPassJobs.length === 0 ? (
-                <p
-                  className="cds--helper-text-01"
-                  data-testid="tw-research-first-pass-jobs-empty"
-                >
-                  {t("research.tw.firstPassJobsEmpty")}
-                </p>
-              ) : null}
-              <label className="cds--label" htmlFor="tw-research-show-archived">
-                <input
-                  id="tw-research-show-archived"
-                  data-testid="tw-research-show-archived"
-                  type="checkbox"
-                  checked={includeArchivedJobs}
-                  onChange={(event) => setIncludeArchivedJobs(event.target.checked)}
-                />{" "}
-                {t("research.tw.showArchivedJobs")}
-              </label>
-              {firstPassJobs.length > 0 || selectedJobMissingFromList ? (
-                <Select
-                  id="tw-research-first-pass-job-history"
-                  data-testid="tw-research-first-pass-job-history"
-                  labelText={
-                    firstPassJobsStale
-                      ? t("research.tw.firstPassJobHistoryStale")
-                      : t("research.tw.firstPassJobHistory")
-                  }
-                  value={firstPassJobId ?? ""}
-                  onChange={(event) => {
-                    const next = event.target.value;
-                    if (!next) return;
-                    firstPassSelectionGenRef.current += 1;
-                    const selectionGen = firstPassSelectionGenRef.current;
-                    setFirstPassJobId(next);
-                    clearFirstPassEvidenceState();
-                    setAdoptErrorMessage(null);
-                    setAdoptConflictCode(null);
-                    setFirstPassJobDetailError(null);
-                    setFirstPassJobDetailRetryId(null);
-                    const match = firstPassJobs.find((job) => String(job.jobId) === next);
-                    if (match) {
-                      setFirstPassProgressText(JSON.stringify(match, null, 2));
-                      if (
-                        typeof match.activeSnapshotId === "string" &&
-                        match.activeSnapshotId
-                      ) {
-                        setFirstPassSnapshotId(match.activeSnapshotId);
-                      }
-                    } else {
-                      // Keep the selected id; do not fall back to an older listed job.
-                      loadFirstPassJobDetails(next, selectionGen);
-                    }
-                  }}
-                >
-                  {selectedJobMissingFromList && firstPassJobId ? (
-                    <SelectItem
-                      key={`pending-${firstPassJobId}`}
-                      value={firstPassJobId}
-                      text={t("research.tw.firstPassJobHistoryPendingOption")}
-                    />
-                  ) : null}
-                  {firstPassJobs.map((job) => {
-                    const listedId = String(job.jobId ?? "");
-                    const isRunOwned = Boolean(
-                      runOwnedFirstPassJobId &&
-                        listedId === String(runOwnedFirstPassJobId),
-                    );
-                    const isSelected = Boolean(
-                      firstPassJobId && listedId === String(firstPassJobId),
-                    );
-                    const countSource = isSelected
-                      ? investorProgress
-                      : isRunOwned
-                        ? (researchRunQuery.data?.firstPassProgress as
-                            | FirstPassProgressLike
-                            | null
-                            | undefined)
-                        : null;
-                    return (
-                      <SelectItem
-                        key={listedId}
-                        value={listedId}
-                        text={jobHistoryOptionLabel(
-                          firstPassJobLabelProgress(
-                            job as FirstPassProgressLike & {
-                              jobId?: string | null;
-                              createdAt?: string | null;
-                              qualityStatus?: string | null;
-                            },
-                            countSource,
-                          ),
-                          t,
-                          language,
-                          {
-                            drain: firstPassDrain,
-                            scheduleEnabled,
-                            schedulingReadiness:
-                              researchRunQuery.data?.execution?.schedulingReadiness ??
-                              null,
-                            cronjobRemainsSuspended:
-                              researchRunQuery.data?.cronjobRemainsSuspended ?? null,
-                            executionState:
-                              researchRunQuery.data?.execution?.state ?? null,
-                            stale: runOwnedStale,
-                            applyToJobId: runOwnedFirstPassJobId,
-                          },
-                        )}
-                      />
-                    );
-                  })}
-                </Select>
-              ) : null}
-              {firstPassJobDetailError ? (
-                <Stack gap={2}>
-                  <p
-                    className="cds--helper-text-01"
-                    role="alert"
-                    data-testid="tw-research-first-pass-job-detail-error"
-                  >
-                    {firstPassJobDetailError}
-                  </p>
-                  {firstPassJobDetailRetryId ? (
-                    <Button
-                      kind="tertiary"
-                      size="sm"
-                      data-testid="tw-research-first-pass-job-detail-retry"
-                      onClick={() => {
-                        firstPassSelectionGenRef.current += 1;
-                        const selectionGen = firstPassSelectionGenRef.current;
-                        setFirstPassJobDetailError(null);
-                        loadFirstPassJobDetails(
-                          firstPassJobDetailRetryId,
-                          selectionGen,
-                        );
-                      }}
-                    >
-                      {t("research.tw.firstPassJobDetailRetry")}
-                    </Button>
-                  ) : null}
-                </Stack>
-              ) : null}
-              {selectedFirstPassJob &&
-              !runOwnsSelectedFirstPassJob &&
-              !runIsActiveNonTerminal &&
-              ["pending", "running", "deferred", "partial"].includes(
-                String(selectedFirstPassJob.status ?? ""),
-              ) ? (
-                <Stack gap={2}>
-                  <Button
-                    kind="secondary"
-                    size="sm"
-                    data-testid="tw-research-adopt-first-pass"
-                    disabled={adoptFirstPassMutation.isPending}
-                    onClick={() => {
-                      setAdoptErrorMessage(null);
-                      setAdoptConflictCode(null);
-                      setConfirmModal("adopt");
-                    }}
-                  >
-                    {t("research.tw.resumeCollection")}
-                  </Button>
-                  {adoptErrorMessage ? (
-                    <Stack gap={1}>
-                      <p
-                        className="cds--helper-text-01"
-                        data-testid="tw-research-adopt-error"
-                      >
-                        {adoptErrorMessage}
-                      </p>
-                      {adoptConflictCode &&
-                      !ADOPT_REASON_I18N[adoptConflictCode] ? (
-                        <p
-                          className="cds--label-01"
-                          data-testid="tw-research-adopt-error-detail"
-                        >
-                          {t("research.tw.adoptConflictDetail", {
-                            code: adoptConflictCode,
-                          })}
-                        </p>
-                      ) : null}
-                    </Stack>
-                  ) : null}
-                </Stack>
-              ) : null}
-              {firstPassJobId ? (
-                <Stack gap={3} orientation="horizontal">
-                  <Button
-                    size="sm"
-                    kind="ghost"
-                    disabled={jobManageBusy}
-                    data-testid="tw-research-job-cancel"
-                    onClick={() => void runJobManage("cancel")}
-                  >
-                    {t("research.tw.cancelJob")}
-                  </Button>
-                  {selectedFirstPassJob?.archivedAt ? (
-                    <Button
-                      size="sm"
-                      kind="ghost"
-                      disabled={jobManageBusy}
-                      data-testid="tw-research-job-unarchive"
-                      onClick={() => void runJobManage("unarchive")}
-                    >
-                      {t("research.tw.unarchiveJob")}
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      kind="ghost"
-                      disabled={jobManageBusy}
-                      data-testid="tw-research-job-archive"
-                      onClick={() => void runJobManage("archive")}
-                    >
-                      {t("research.tw.archiveJob")}
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    kind="danger--ghost"
-                    disabled={jobManageBusy}
-                    data-testid="tw-research-job-delete"
-                    onClick={() => void runJobManage("delete")}
-                  >
-                    {t("research.tw.deleteJob")}
-                  </Button>
-                  <Button
-                    size="sm"
-                    kind="danger--ghost"
-                    disabled={jobManageBusy}
-                    data-testid="tw-research-delete-full-run"
-                    onClick={() => void runJobManage("delete_full_run")}
-                  >
-                    {t("research.tw.deleteFullResearch")}
-                  </Button>
-                </Stack>
-              ) : null}
-              {jobManageMessage ? (
-                <Stack gap={2} orientation="horizontal">
-                  <p
-                    className="cds--helper-text-01"
-                    data-testid="tw-research-job-manage-message"
-                  >
-                    {jobManageMessage}
-                  </p>
-                  {String(jobManageMessage).includes("失敗") ||
-                  String(jobManageMessage).toLowerCase().includes("failed") ||
-                  String(jobManageMessage).toLowerCase().includes("retry") ? (
-                    <Button
-                      size="sm"
-                      kind="ghost"
-                      disabled={jobManageBusy}
-                      data-testid="tw-research-retry-delete"
-                      onClick={() => void runJobManage("retry_delete")}
-                    >
-                      {t("research.tw.retryDelete")}
-                    </Button>
-                  ) : null}
-                </Stack>
-              ) : null}
-              <ComposedModal
-                open={confirmModal != null}
-                onClose={() => setConfirmModal(null)}
-                size="sm"
-                data-testid="tw-research-confirm-modal"
-              >
-                <ModalHeader
-                  title={t(
-                    confirmModal === "adopt"
-                      ? "research.tw.resumeCollectionModalTitle"
-                      : confirmModal === "archive"
-                        ? "research.tw.archiveJobModalTitle"
-                        : "research.tw.cancelJobModalTitle",
-                  )}
-                />
-                <ModalBody>
-                  <p className="cds--body-compact-01">
-                    {confirmModal === "adopt"
-                      ? (() => {
-                          const progress = firstPassProgressQuery.data as
-                            | (FirstPassProgressLike & { jobId?: string })
-                            | undefined;
-                          const progressMatches =
-                            progress &&
-                            String(progress.jobId ?? "") === String(firstPassJobId ?? "");
-                          const jobMeta = selectedFirstPassJob as
-                            | (FirstPassProgressLike & {
-                                universeSize?: number;
-                                stockIds?: string[];
-                              })
-                            | null;
-                          const universe = Number(
-                            (progressMatches ? progress?.universeSize : undefined) ??
-                              jobMeta?.universeSize ??
-                              (Array.isArray(jobMeta?.stockIds)
-                                ? jobMeta?.stockIds.length
-                                : 0),
-                          );
-                          const done = progressMatches
-                            ? Number(progress?.okCount ?? 0) +
-                              Number(progress?.partialCount ?? 0) +
-                              Number(progress?.failedCount ?? 0)
-                            : Number(
-                                jobMeta?.processedCount ?? jobMeta?.okCount ?? 0,
-                              );
-                          const pending = Math.max(0, universe - done);
-                          return t("research.tw.resumeCollectionConfirm", {
-                            done: String(done),
-                            total: String(universe || "?"),
-                            pending: String(pending),
-                          });
-                        })()
-                      : t(
-                          confirmModal === "archive"
-                            ? "research.tw.archiveJobConfirm"
-                            : "research.tw.cancelJobConfirm",
-                        )}
-                  </p>
-                  {confirmModal === "adopt" && !selectedAdoptDigest ? (
-                    <p
-                      className="cds--helper-text-01"
-                      data-testid="tw-research-adopt-missing-digest"
-                    >
-                      {t("research.tw.adoptMissingDigest")}
-                    </p>
-                  ) : null}
-                </ModalBody>
-                <ModalFooter>
-                  <Button kind="secondary" onClick={() => setConfirmModal(null)}>
-                    {t("research.tw.confirmModalCancel")}
-                  </Button>
-                  <Button
-                    kind={
-                      confirmModal === "cancel"
-                        ? "danger"
-                        : "primary"
-                    }
-                    disabled={
-                      confirmModal === "adopt"
-                        ? adoptFirstPassMutation.isPending || !selectedAdoptDigest
-                        : jobManageBusy
-                    }
-                    data-testid="tw-research-confirm-modal-confirm"
-                    onClick={() => {
-                      if (confirmModal === "adopt") {
-                        confirmAdoptModal();
-                        return;
-                      }
-                      void confirmManageModal();
-                    }}
-                  >
-                    {t("research.tw.confirmModalConfirm")}
-                  </Button>
-                </ModalFooter>
-              </ComposedModal>
-              <ComposedModal
-                open={deleteModalOpen}
-                onClose={() => {
-                  setDeleteModalOpen(false);
-                  setDeletePreview(null);
-                }}
-                size="md"
-                data-testid="tw-research-delete-modal"
-              >
-                <ModalHeader
-                  title={t(
-                    deleteModalMode === "full_run"
-                      ? "research.tw.deleteModalFullRunTitle"
-                      : "research.tw.deleteModalTitle",
-                  )}
-                />
-                <ModalBody>
-                  <p className="cds--body-compact-01">{t("research.tw.deleteModalIntro")}</p>
-                  {deletePreview ? (
-                    <>
-                      <p
-                        className="cds--helper-text-01"
-                        data-testid="tw-research-delete-closure"
-                      >
-                        {t("research.tw.deleteModalClosure", closureCounts(deletePreview))}
-                      </p>
-                      {Array.isArray(deletePreview.retained) &&
-                      deletePreview.retained.length > 0 ? (
-                        <p className="cds--helper-text-01">
-                          {t("research.tw.deleteModalRetained", {
-                            items: deletePreview.retained
-                              .map((item) => {
-                                if (typeof item === "object" && item && "code" in item) {
-                                  const code = String((item as { code: string }).code);
-                                  if (code === "first_pass_snapshot") {
-                                    return language === "en"
-                                      ? "shared first-round data"
-                                      : "共用的第一輪資料";
-                                  }
-                                  return code;
-                                }
-                                return String(item);
-                              })
-                              .join(", "),
-                          })}
-                        </p>
-                      ) : null}
-                    </>
-                  ) : null}
-                </ModalBody>
-                <ModalFooter>
-                  <Button
-                    kind="secondary"
-                    onClick={() => {
-                      setDeleteModalOpen(false);
-                      setDeletePreview(null);
-                    }}
-                  >
-                    {t("research.tw.deleteModalCancel")}
-                  </Button>
-                  <Button
-                    kind="danger"
-                    disabled={jobManageBusy}
-                    data-testid="tw-research-delete-modal-confirm"
-                    onClick={() => void confirmDeleteFromModal()}
-                  >
-                    {t("research.tw.deleteModalConfirm")}
-                  </Button>
-                </ModalFooter>
-              </ComposedModal>
-              <Stack gap={3} orientation="horizontal">
-                <TextInput
-                  id="tw-research-evidence-search"
-                  labelText={t("research.tw.evidenceSearch")}
-                  value={evidenceSearch}
-                  onChange={(event) => setEvidenceSearch(event.target.value)}
-                />
-                <Select
-                  id="tw-research-evidence-status"
-                  labelText={t("research.tw.evidenceStatus")}
-                  value={evidenceStatusFilter}
-                  onChange={(event) => setEvidenceStatusFilter(event.target.value)}
-                >
-                  <SelectItem value="" text={t("research.tw.evidenceStatusAll")} />
-                  <SelectItem value="ok" text={t("research.tw.evidenceStatusOk")} />
-                  <SelectItem value="partial" text={t("research.tw.evidenceStatusPartial")} />
-                  <SelectItem value="failed" text={t("research.tw.evidenceStatusFailed")} />
-                  <SelectItem value="deferred" text={t("research.tw.evidenceStatusDeferred")} />
-                </Select>
-                <Button
-                  kind="ghost"
-                  size="sm"
-                  disabled={!firstPassJobId || loadFirstPassEvidenceMutation.isPending}
-                  onClick={() => loadFirstPassEvidenceMutation.mutate(0)}
-                >
-                  {t("research.tw.evidenceSearchApply")}
-                </Button>
-                <Button
-                  kind="ghost"
-                  size="sm"
-                  disabled={!firstPassJobId || evidenceOffset <= 0 || loadFirstPassEvidenceMutation.isPending}
-                  onClick={() =>
-                    loadFirstPassEvidenceMutation.mutate(Math.max(0, evidenceOffset - PAGE_SIZE))
-                  }
-                >
-                  {t("research.tw.evidencePrev")}
-                </Button>
-                <Button
-                  kind="ghost"
-                  size="sm"
-                  disabled={!firstPassJobId || loadFirstPassEvidenceMutation.isPending}
-                  onClick={() =>
-                    loadFirstPassEvidenceMutation.mutate(evidenceOffset + PAGE_SIZE)
-                  }
-                >
-                  {t("research.tw.evidenceNext")}
-                </Button>
-              </Stack>
-              <AdvancedDetailsDisclosure>
-                <p className="cds--helper-text-01">{t("research.tw.historicalJobsLabel")}</p>
-                {selectedFirstPassJob ? (
-                  <p
-                    className="cds--helper-text-01"
-                    data-testid="tw-research-job-history-raw-status"
-                  >
-                    {t("research.tw.jobHistoryRawStatus", {
-                      status: String(selectedFirstPassJob.status ?? ""),
-                      qualityStatus: String(selectedFirstPassJob.qualityStatus ?? ""),
-                    })}
-                  </p>
-                ) : null}
-                <TextArea
-                  id="tw-research-membership-json"
-                  labelText={t("research.tw.membershipJson")}
-                  value={membershipText}
-                  readOnly
-                  rows={6}
-                />
-                <TextArea
-                  id="tw-research-first-pass-progress"
-                  labelText={t("research.tw.firstPassProgress")}
-                  value={firstPassProgressText}
-                  readOnly
-                  rows={5}
-                />
-                <TextArea
-                  id="tw-research-first-pass-evidence"
-                  labelText={t("research.tw.firstPassEvidence")}
-                  value={firstPassEvidenceText}
-                  readOnly
-                  rows={6}
-                />
-              </AdvancedDetailsDisclosure>
-              <Tile data-testid="tw-research-chip-evidence">
-                <h3 className="cds--productive-heading-02">{t("research.tw.chipEvidenceTitle")}</h3>
-                <p className="cds--helper-text-01">{t("research.tw.chipEvidenceDescription")}</p>
-                <Stack gap={3} orientation="horizontal">
-                  <TextInput
-                    id="tw-research-chip-search"
-                    labelText={t("research.tw.chipEvidenceSearch")}
-                    value={chipEvidenceSearch}
-                    onChange={(event) => setChipEvidenceSearch(event.target.value)}
-                  />
-                  <Button
-                    kind="ghost"
-                    size="sm"
-                    disabled={!pinnedFirstPassSnapshotId}
-                    onClick={() => {
-                      setChipEvidenceOffset(0);
-                      setChipEvidenceQuery(chipEvidenceSearch.trim());
-                    }}
-                  >
-                    {t("research.tw.chipEvidenceSearchApply")}
-                  </Button>
-                  <Button
-                    kind="ghost"
-                    size="sm"
-                    disabled={!pinnedFirstPassSnapshotId || chipEvidenceOffset <= 0}
-                    onClick={() =>
-                      setChipEvidenceOffset((current) => Math.max(0, current - PAGE_SIZE))
-                    }
-                  >
-                    {t("research.tw.evidencePrev")}
-                  </Button>
-                  <Button
-                    kind="ghost"
-                    size="sm"
-                    disabled={
-                      !pinnedFirstPassSnapshotId ||
-                      !chipEvidenceQueryResult.data ||
-                      chipEvidenceOffset + PAGE_SIZE >=
-                        Number(chipEvidenceQueryResult.data.total ?? 0)
-                    }
-                    onClick={() => setChipEvidenceOffset((current) => current + PAGE_SIZE)}
-                  >
-                    {t("research.tw.evidenceNext")}
-                  </Button>
-                </Stack>
-                {!pinnedFirstPassSnapshotId ? (
-                  <p className="cds--helper-text-01">{t("research.tw.chipEvidenceNeedSnapshot")}</p>
-                ) : null}
-                {chipEvidenceQueryResult.isLoading ? (
-                  <InlineLoading description={t("research.tw.chipEvidenceLoading")} status="active" />
-                ) : null}
-                {chipEvidenceQueryResult.isError && !chipEvidenceQueryResult.data ? (
-                  <RequestStateNotice
-                    kind={errorToNoticeKind(chipEvidenceQueryResult.error)}
-                    scopeLabel={t("research.tw.chipEvidenceTitle")}
-                    status={toApiError(chipEvidenceQueryResult.error).status}
-                    detail={describeResearchFailure(chipEvidenceQueryResult.error)}
-                    onRetry={() => {
-                      void chipEvidenceQueryResult.refetch();
-                    }}
-                  />
-                ) : null}
-                {chipEvidenceQueryResult.isError && chipEvidenceQueryResult.data ? (
-                  <p className="cds--helper-text-01" data-testid="tw-research-chip-evidence-stale-banner">
-                    {t("research.tw.chipEvidenceStaleBanner", {
-                      capturedAt: String(
-                        (chipEvidenceQueryResult.data.rows?.[0] as { institutional?: { capturedAt?: string } } | undefined)
-                          ?.institutional?.capturedAt ?? "—",
-                      ),
-                    })}
-                  </p>
-                ) : null}
-                {chipEvidenceQueryResult.data ? (
-                  <p className="cds--helper-text-01" data-testid="tw-research-chip-evidence-meta">
-                    {chipEvidenceRangeText}
-                  </p>
-                ) : null}
-                {chipEvidenceQueryResult.data ? (
-                  <AdvancedDetailsDisclosure>
-                    <p
-                      className="cds--helper-text-01"
-                      data-testid="tw-research-chip-evidence-meta-advanced"
-                    >
-                      {t("research.tw.chipEvidenceMetaAdvanced", {
-                        limit: PAGE_SIZE,
-                        snapshot: pinnedFirstPassSnapshotId ?? "—",
-                      })}
-                    </p>
-                  </AdvancedDetailsDisclosure>
-                ) : null}
-                <Stack gap={4}>
-                  {(chipEvidenceQueryResult.data?.rows ?? []).map((row) => {
-                    const stockId = String(row.stockId ?? "");
-                    return (
-                      <div key={stockId || JSON.stringify(row)} data-testid={`tw-research-chip-row-${stockId}`}>
-                        <p className="cds--productive-heading-01">
-                          {formatTwStockLabel(
-                            stockId,
-                            row.stockName as string | undefined,
-                            row.nameStatus as string | undefined,
-                            t("research.tw.nameUnavailable"),
-                          )}
-                        </p>
-                        <ChipEvidenceCard
-                          row={row as ChipEvidenceRow}
-                          staleCacheBanner={
-                            chipEvidenceQueryResult.isError && chipEvidenceQueryResult.data
-                              ? {
-                                  capturedAt:
-                                    (row.institutional as { capturedAt?: string } | undefined)
-                                      ?.capturedAt ?? null,
-                                }
-                              : null
-                          }
-                        />
-                      </div>
-                    );
-                  })}
-                </Stack>
-              </Tile>
-            </Stack>
-          </Tile>
-          </section>
+          <TwResearchCollectStep model={collectStepModel} />
 
           <section
             data-testid="tw-research-flow-stage-3"
