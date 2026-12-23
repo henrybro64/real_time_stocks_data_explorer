@@ -167,7 +167,9 @@ const EXECUTION_LABEL_KEYS: Record<string, TranslationKey> = {
   waiting_for_retry: "research.tw.pipeline.execution.waitingForRetry",
   waiting_for_budget_window: "research.tw.pipeline.execution.waitingForBudgetWindow",
   paused: "research.tw.pipeline.execution.paused",
+  queued: "research.tw.pipeline.execution.queued",
   completed: "research.tw.pipeline.execution.completed",
+  partially_complete: "research.tw.pipeline.execution.partiallyComplete",
   awaiting_analyst_candidate_selection: "research.tw.pipeline.execution.awaitingAnalyst",
   failed: "research.tw.pipeline.execution.failed",
   cancelled: "research.tw.pipeline.execution.cancelled",
@@ -184,16 +186,30 @@ const EXECUTION_ICON_STATE: Record<string, FirstPassPipelineStageState> = {
   waiting_for_retry: "waiting",
   waiting_for_budget_window: "waiting",
   paused: "waiting",
+  queued: "waiting",
   completed: "success",
+  partially_complete: "partial",
   awaiting_analyst_candidate_selection: "success",
   failed: "failed",
   cancelled: "blocked",
 };
 
-const EXECUTION_FINISHED = new Set(["completed", "awaiting_analyst_candidate_selection"]);
+const EXECUTION_FINISHED = new Set([
+  "completed",
+  "partially_complete",
+  "awaiting_analyst_candidate_selection",
+]);
+
+const EXECUTION_TERMINAL = new Set([...EXECUTION_FINISHED, "failed", "cancelled"]);
+
+/** Any live state that can still change (including stalled / executor_not_ticking) keeps polling. */
+export function shouldPollExecutionState(state: unknown): boolean {
+  return typeof state === "string" && state !== "" && !EXECUTION_TERMINAL.has(state);
+}
 
 const HISTORICAL_JOB_EXECUTION: Record<string, string> = {
   completed: "completed",
+  partial: "partially_complete",
   failed: "failed",
   cancelled: "cancelled",
 };
@@ -228,7 +244,7 @@ export function executionIndicator(pipeline: FirstPassPipeline | null | undefine
       rawState: jobStatus,
       labelKey: EXECUTION_LABEL_KEYS[mapped],
       iconState: EXECUTION_ICON_STATE[mapped],
-      finished: mapped === "completed",
+      finished: EXECUTION_FINISHED.has(mapped),
     };
   }
   return {

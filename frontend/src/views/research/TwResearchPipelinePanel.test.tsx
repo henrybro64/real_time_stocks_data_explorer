@@ -267,6 +267,41 @@ describe("TwResearchPipelinePanel", () => {
     );
   });
 
+  it("switches artifacts to the snapshot when a refreshed snapshot id arrives", async () => {
+    vi.mocked(fetchTwResearchFirstPassPipeline).mockResolvedValue(pipelineCompletedWithPartials());
+    const user = userEvent.setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = (snapshotId: string | null) => (
+      <QueryClientProvider client={client}>
+        <LanguageProvider>
+          <PanelHarness activeSnapshotId={snapshotId} />
+        </LanguageProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(tree(null));
+
+    await openDetails(user);
+    expect(await screen.findByTestId("tw-research-artifacts-source")).toHaveAttribute(
+      "data-kind",
+      "live",
+    );
+
+    rerender(tree(FIXTURE_SNAPSHOT_ID));
+    await waitFor(() =>
+      expect(screen.getByTestId("tw-research-artifacts-source")).toHaveAttribute(
+        "data-kind",
+        "snapshot",
+      ),
+    );
+    await user.click(await screen.findByTestId("tw-research-artifact-view-TW:2330"));
+    await waitFor(() =>
+      expect(fetchTwResearchFirstPassArtifact).toHaveBeenCalledWith(
+        { kind: "snapshot", snapshotId: FIXTURE_SNAPSHOT_ID },
+        "TW:2330",
+      ),
+    );
+  });
+
   it("downloads through the API and saves with the server filename", async () => {
     vi.mocked(fetchTwResearchFirstPassPipeline).mockResolvedValue(pipelineCompletedWithPartials());
     vi.mocked(downloadTwResearchFirstPassArtifact).mockResolvedValue({

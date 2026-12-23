@@ -1550,7 +1550,13 @@ const TW_RESEARCH_ROWS = [
     "等待下一個請求額度時段",
   ],
   ["research.tw.pipeline.execution.paused", "Paused", "已暫停"],
+  ["research.tw.pipeline.execution.queued", "Queued", "排隊中"],
   ["research.tw.pipeline.execution.completed", "Execution completed", "執行已完成"],
+  [
+    "research.tw.pipeline.execution.partiallyComplete",
+    "Execution completed (partial results)",
+    "執行已完成（部分結果）",
+  ],
   [
     "research.tw.pipeline.execution.awaitingAnalyst",
     "Execution completed – awaiting analyst selection",

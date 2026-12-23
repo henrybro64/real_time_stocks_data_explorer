@@ -592,7 +592,14 @@ export function TwResearchPage({
     retry: false,
   });
 
+  /** Only mounted (open) technical-details queries refetch; closed ones stay idle. */
+  const refreshFirstPassPipelineQueries = () => {
+    void queryClient.invalidateQueries({ queryKey: ["tw-research-first-pass-pipeline"] });
+    void queryClient.invalidateQueries({ queryKey: ["tw-research-first-pass-ticks"] });
+  };
+
   const invalidateJobQueries = () => {
+    refreshFirstPassPipelineQueries();
     void queryClient.invalidateQueries({ queryKey: ["tw-research-first-pass-jobs"] });
     void queryClient.invalidateQueries({ queryKey: ["tw-research-run-current"] });
     void queryClient.invalidateQueries({
@@ -1155,6 +1162,10 @@ export function TwResearchPage({
     if (typeof snapshotId === "string" && snapshotId) {
       setFirstPassSnapshotId(snapshotId);
     }
+    // Structural sharing keeps `data` stable while progress is unchanged, so this
+    // only fires on real progress changes (including background drains).
+    refreshFirstPassPipelineQueries();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- react to progress data only
   }, [firstPassProgressQuery.data]);
 
   const listQuery = useQuery({
@@ -1809,6 +1820,7 @@ export function TwResearchPage({
     }
     void queryClient.invalidateQueries({ queryKey: ["tw-research-run-current"] });
     void queryClient.invalidateQueries({ queryKey: ["tw-research-first-pass-jobs"] });
+    refreshFirstPassPipelineQueries();
   };
 
   // Resume creation polling after refresh when a live claim has no Job yet.
@@ -2279,6 +2291,7 @@ export function TwResearchPage({
         queryKey: ["tw-research-first-pass-progress", firstPassJobId],
       });
       void queryClient.invalidateQueries({ queryKey: ["tw-research-first-pass-jobs"] });
+      refreshFirstPassPipelineQueries();
     },
   });
 
@@ -2818,6 +2831,15 @@ export function TwResearchPage({
         ? "research.tw.batchDisabledBusy"
         : null;
 
+  const progressSnapshotId = firstPassProgressQuery.data?.activeSnapshotId;
+  const listedSnapshotId = selectedFirstPassJob?.activeSnapshotId;
+  const artifactSnapshotId =
+    typeof progressSnapshotId === "string" && progressSnapshotId
+      ? progressSnapshotId
+      : typeof listedSnapshotId === "string" && listedSnapshotId
+        ? listedSnapshotId
+        : null;
+
   const collectStepModel: TwResearchCollectStepModel = {
     t,
     language,
@@ -2850,6 +2872,7 @@ export function TwResearchPage({
     setIncludeArchivedJobs,
     selectedJobMissingFromList,
     selectedFirstPassJob,
+    artifactSnapshotId,
     runOwnsSelectedFirstPassJob,
     runOwnedFirstPassJobId,
     runOwnedStale,

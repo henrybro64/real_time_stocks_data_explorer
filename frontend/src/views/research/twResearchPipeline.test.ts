@@ -13,6 +13,7 @@ import {
   parseApiTimestamp,
   pipelineStageViews,
   qualityIndicator,
+  shouldPollExecutionState,
   tickOutcomeState,
   tickTriggerLabelKey,
 } from "./twResearchPipeline";
@@ -199,6 +200,71 @@ describe("execution status vs data quality", () => {
     expect(indicator.labelKey).toBe("research.tw.pipeline.execution.notCurrentRun");
     expect(indicator.iconState).toBe("unknown");
     expect(indicator.finished).toBe(false);
+  });
+
+  it("maps the backend's partially_complete state as finished with partial results", () => {
+    const pipeline = pipelineCompletedWithPartials();
+    pipeline.executionStatus = { state: "partially_complete", blocker: null };
+    const execution = executionIndicator(pipeline);
+    expect(execution.labelKey).toBe("research.tw.pipeline.execution.partiallyComplete");
+    expect(execution.iconState).toBe("partial");
+    expect(execution.finished).toBe(true);
+    expect(en[execution.labelKey]).toBe("Execution completed (partial results)");
+    expect(zh[execution.labelKey]).toBe("執行已完成（部分結果）");
+  });
+
+  it("maps the historical partial job status to partially complete", () => {
+    const pipeline = pipelineCompletedWithPartials();
+    pipeline.executionStatus = null;
+    pipeline.stages = pipeline.stages.map((stage) =>
+      stage.key === "stock_collection"
+        ? { ...stage, evidence: { ...stage.evidence, jobStatus: "partial" } }
+        : stage,
+    );
+    const execution = executionIndicator(pipeline);
+    expect(execution.rawState).toBe("partial");
+    expect(execution.labelKey).toBe("research.tw.pipeline.execution.partiallyComplete");
+    expect(execution.finished).toBe(true);
+  });
+
+  it("maps queued as waiting instead of unknown", () => {
+    const pipeline = pipelineMidRunMixed();
+    pipeline.executionStatus = { state: "queued", blocker: null };
+    const execution = executionIndicator(pipeline);
+    expect(execution.labelKey).toBe("research.tw.pipeline.execution.queued");
+    expect(execution.iconState).toBe("waiting");
+    expect(execution.finished).toBe(false);
+  });
+
+  it("keeps polling every recoverable state and stops only on terminal ones", () => {
+    for (const state of [
+      "job_created",
+      "queued",
+      "execution_authorized",
+      "executor_unavailable",
+      "executor_not_ticking",
+      "stalled",
+      "actively_collecting",
+      "between_batches",
+      "waiting_for_retry",
+      "waiting_for_budget_window",
+      "paused",
+      "some_future_state",
+    ]) {
+      expect(shouldPollExecutionState(state), state).toBe(true);
+    }
+    for (const state of [
+      "completed",
+      "partially_complete",
+      "awaiting_analyst_candidate_selection",
+      "failed",
+      "cancelled",
+    ]) {
+      expect(shouldPollExecutionState(state), state).toBe(false);
+    }
+    expect(shouldPollExecutionState(null)).toBe(false);
+    expect(shouldPollExecutionState(undefined)).toBe(false);
+    expect(shouldPollExecutionState("")).toBe(false);
   });
 
   it("returns unknown for both indicators when there is no pipeline", () => {

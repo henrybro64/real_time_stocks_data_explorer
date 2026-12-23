@@ -15,16 +15,10 @@ import {
   executionIndicator,
   pipelineStageViews,
   qualityIndicator,
+  shouldPollExecutionState,
 } from "./twResearchPipeline";
 
 type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string;
-
-const POLLING_EXECUTION_STATES = new Set([
-  "actively_collecting",
-  "between_batches",
-  "waiting_for_retry",
-  "execution_authorized",
-]);
 
 /**
  * Collapsed technical details for verification (owner rule on #379: the default
@@ -78,10 +72,8 @@ function PipelineTechnicalDetails({
     queryFn: () => fetchTwResearchFirstPassPipeline(jobId),
     retry: false,
     staleTime: 10_000,
-    refetchInterval: (query) => {
-      const state = query.state.data?.executionStatus?.state;
-      return typeof state === "string" && POLLING_EXECUTION_STATES.has(state) ? 30_000 : false;
-    },
+    refetchInterval: (query) =>
+      shouldPollExecutionState(query.state.data?.executionStatus?.state) ? 30_000 : false,
     refetchIntervalInBackground: false,
   });
   const pipeline = pipelineQuery.data ?? null;

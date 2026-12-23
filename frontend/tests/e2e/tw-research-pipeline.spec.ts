@@ -345,6 +345,53 @@ test("artifact browser uses the immutable snapshot when the job has one", async 
   expect(download.suggestedFilename()).toBe(`TW-2330-first-pass-${FIXTURE_SNAPSHOT_ID}.json`);
 });
 
+test("open details refresh from job progress: not-ticking → partially complete, snapshot artifacts", async ({
+  page,
+}) => {
+  const fixture = scenarioFixture("midRun");
+  const notTicking = pipelineMidRunMixed();
+  notTicking.executionStatus = { state: "executor_not_ticking", blocker: null };
+  fixture.pipeline = notTicking;
+  await openResearch(page, fixture);
+  const details = await openPipelineDetails(page);
+  const technical = page.getByTestId("tw-research-pipeline-technical");
+  await expect(technical.getByTestId("tw-research-pipeline-execution")).toHaveAttribute(
+    "data-state",
+    "waiting",
+  );
+  await expect(details.getByTestId("tw-research-artifacts-source")).toHaveAttribute(
+    "data-kind",
+    "live",
+  );
+
+  // Drain finishes in the background; the jobs list (not polled) keeps no snapshot.
+  const finished = pipelineCompletedWithPartials();
+  finished.executionStatus = { state: "partially_complete", blocker: null };
+  fixture.pipeline = finished;
+  fixture.progress = {
+    ...fixture.progress,
+    status: "partial",
+    processedCount: 73,
+    cursor: 73,
+    pendingCount: 0,
+    okCount: 65,
+    partialCount: 5,
+    failedCount: 3,
+    activeSnapshotId: FIXTURE_SNAPSHOT_ID,
+    updatedAt: "2026-12-22T04:00:00Z",
+  };
+  expect(fixture.jobs[0].activeSnapshotId).toBeNull();
+
+  const execution = technical.getByTestId("tw-research-pipeline-execution");
+  await expect(execution).toContainText("執行已完成（部分結果）", { timeout: 15_000 });
+  await expect(execution).toHaveAttribute("data-state", "partial");
+  await expect(technical.getByTestId("tw-research-pipeline-completed-note")).toBeVisible();
+  await expect(details.getByTestId("tw-research-artifacts-source")).toHaveAttribute(
+    "data-kind",
+    "snapshot",
+  );
+});
+
 test("mobile viewport: stage tiles wrap inside the panel and add no page overflow", async ({
   page,
 }) => {
