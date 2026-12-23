@@ -832,6 +832,50 @@ class TwResearchFirstPassSymbolResult(Base):
     )
 
 
+class TwResearchFirstPassBatchEvent(Base):
+    """Append-only history of First-Pass drain ticks (#379).
+
+    One row per drain tick, built from the same bounded batch entries the drain
+    response returns. Retention keeps the newest rows per job.
+    """
+
+    __tablename__ = "tw_research_first_pass_batch_events"
+    __table_args__ = (
+        Index("ix_tw_research_first_pass_batch_events_job_id", "job_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    job_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey(
+            "tw_research_first_pass_jobs.job_id",
+            name="fk_tw_research_first_pass_batch_events_job",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    research_run_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lease_generation: Mapped[int | None] = mapped_column(nullable=True)
+    # cronjob_token | user | unspecified
+    trigger: Mapped[str] = mapped_column(String(32), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(64), nullable=False)
+    batch_count: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    batch_ids: Mapped[list] = mapped_column(JSON, nullable=False)
+    ok_count: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    partial_count: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    failed_count: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    budget_stopped: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    released_unstarted: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    duration_ms: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    cursor_after: Mapped[int | None] = mapped_column(nullable=True)
+    reserve_cursor_after: Mapped[int | None] = mapped_column(nullable=True)
+    # Summed per-provider counters measured by the batch (requests, timeouts,
+    # rate_limited, ...). NULL when no batch reported a provider summary.
+    provider_diagnostics: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
 class TwResearchFirstPassSnapshot(Base):
     """Immutable first-pass evidence batch for analyst handoff (#335/#336)."""
 
