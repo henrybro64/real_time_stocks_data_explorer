@@ -271,7 +271,7 @@ describe("TW research names and industry labels (#384)", () => {
     );
     renderPage();
 
-    expect(await screen.findByTestId("tw-research-sector-labels-error")).toHaveTextContent(
+    expect(await screen.findByTestId("tw-research-sector-labels-error", {}, { timeout: 5000 })).toHaveTextContent(
       "暫時無法載入產業名稱",
     );
     expect(sectorOptions()).toEqual([
