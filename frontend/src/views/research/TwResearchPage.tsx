@@ -2623,12 +2623,12 @@ export function TwResearchPage({
     stockNameLabel(stockId, resolveStockName(stockId, catalogNames, language, fallback), t);
   const catalogNamesNotice = (step: "step1" | "step4") =>
     catalogNames.failed && displayedStockIds.length > 0 ? (
-      <div data-testid={`tw-research-stock-names-error-${step}`} role="status">
+      <output data-testid={`tw-research-stock-names-error-${step}`}>
         <p className="cds--helper-text-01">{t("research.tw.stockName.catalogErrorNotice")}</p>
         <Button kind="ghost" size="sm" onClick={retryCatalogNames}>
           {t("research.tw.stockName.retry")}
         </Button>
-      </div>
+      </output>
     ) : null;
   const frozenWatchlistChipQuery = useQuery({
     queryKey: [

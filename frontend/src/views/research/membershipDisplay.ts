@@ -35,11 +35,12 @@ export function catalogLookupIds(groups: Iterable<Iterable<unknown>>): string[] 
   const ids = new Set<string>();
   for (const group of groups) {
     for (const raw of group) {
-      const id = canonicalCatalogId(String(raw ?? ""));
+      if (typeof raw !== "string") continue;
+      const id = canonicalCatalogId(raw);
       if (id) ids.add(id);
     }
   }
-  return [...ids].sort();
+  return [...ids].sort((a, b) => a.localeCompare(b));
 }
 
 type CatalogStockName = Pick<Stock, "id" | "name" | "nameEn" | "nameZhTw">;
@@ -177,10 +178,27 @@ export function themeOptionLabel(
   return disabled ? `${label}${t("research.tw.sector.disabledSuffix")}` : label;
 }
 
+/** Matches backend `settings.quote_batch_ids_max` (default 100). */
+export const CATALOG_NAMES_BATCH_SIZE = 100;
+
+export async function fetchCatalogNamesBatched(
+  ids: string[],
+  fetchBatch: (batchIds: string[]) => Promise<CatalogStocksResponse> = fetchCatalogStocks,
+): Promise<CatalogStocksResponse> {
+  const stocks: Stock[] = [];
+  const missingIds: string[] = [];
+  for (let start = 0; start < ids.length; start += CATALOG_NAMES_BATCH_SIZE) {
+    const page = await fetchBatch(ids.slice(start, start + CATALOG_NAMES_BATCH_SIZE));
+    stocks.push(...page.stocks);
+    missingIds.push(...page.missingIds);
+  }
+  return { stocks, missingIds };
+}
+
 export function useCatalogNames(ids: string[]) {
   const query = useQuery({
     queryKey: ["tw-research-catalog-names", ids.join(",")],
-    queryFn: () => fetchCatalogStocks(ids),
+    queryFn: () => fetchCatalogNamesBatched(ids),
     enabled: ids.length > 0,
     staleTime: 10 * 60_000,
     retry: false,

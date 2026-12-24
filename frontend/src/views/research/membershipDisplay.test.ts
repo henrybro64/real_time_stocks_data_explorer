@@ -1,11 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { TranslationKey } from "../../app/i18n";
 import {
+  CATALOG_NAMES_BATCH_SIZE,
   canonicalCatalogId,
   catalogDisplayName,
   catalogLookupIds,
   catalogNamesFrom,
+  fetchCatalogNamesBatched,
   resolveStockName,
   stockNameLabel,
   themeDisplayLabel,
@@ -149,5 +151,36 @@ describe("industry labels", () => {
     const loading = themeLabelsFrom(undefined, { loading: true, failed: false });
     expect(themeDisplayLabel("tw-packaging-testing", failed, "zh-TW", zhT)).toBe("tw-packaging-testing");
     expect(themeDisplayLabel("tw-packaging-testing", loading, "zh-TW", zhT)).toBe("tw-packaging-testing");
+  });
+});
+
+describe("fetchCatalogNamesBatched", () => {
+  it("splits >100 ids into batches of at most 100 and merges stocks and missingIds", async () => {
+    const ids = Array.from({ length: 205 }, (_, i) => `TW:${String(1000 + i)}`);
+    const fetchBatch = vi.fn(async (batchIds: string[]) => ({
+      stocks: batchIds
+        .filter((id) => !id.endsWith("9"))
+        .map((id) => ({
+          id,
+          symbol: id.slice(3),
+          name: `Stock ${id}`,
+          market: "TW" as const,
+          currency: "TWD",
+          exchange: "TWSE",
+          nameZhTw: `公司${id.slice(3)}`,
+          nameEn: `Company ${id.slice(3)}`,
+        })),
+      missingIds: batchIds.filter((id) => id.endsWith("9")),
+    }));
+
+    const result = await fetchCatalogNamesBatched(ids, fetchBatch);
+
+    expect(CATALOG_NAMES_BATCH_SIZE).toBe(100);
+    expect(fetchBatch).toHaveBeenCalledTimes(3);
+    expect(fetchBatch.mock.calls.map(([batch]) => batch.length)).toEqual([100, 100, 5]);
+    expect(result.stocks.length + result.missingIds.length).toBe(205);
+    expect(result.missingIds).toContain("TW:1009");
+    expect(result.missingIds).toContain("TW:1199");
+    expect(result.stocks.find((s) => s.id === "TW:1204")?.nameZhTw).toBe("公司1204");
   });
 });
