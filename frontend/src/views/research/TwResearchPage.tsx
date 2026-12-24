@@ -3348,11 +3348,17 @@ export function TwResearchPage({
                   {catalogNamesNotice("step1")}
                   <ul data-testid="tw-research-sector-members">
                     {selectedSectorMembers.map((stockId) => {
+                      const ledgerRow = ledger.find(
+                        (item) => item.stockId === stockId || item.stock_id === stockId,
+                      );
                       return (
                       <li key={stockId}>
                         <Stack gap={2} orientation="horizontal">
                           <span data-testid={`tw-research-sector-member-${stockId}`}>
-                            {stockLabel(stockId)}
+                            {stockLabel(stockId, {
+                              name: ledgerRow?.stockName ?? ledgerRow?.stock_name,
+                              nameStatus: ledgerRow?.nameStatus ?? ledgerRow?.name_status,
+                            })}
                           </span>
                           <Button
                             kind="ghost"
