@@ -204,9 +204,11 @@ function IndicatorBlock({
 function ResultCard({
   row,
   t,
+  labelFor,
 }: Readonly<{
   row: TwResearchTechnicalResultCandidate;
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string;
+  labelFor: StockLabelFn;
 }>) {
   const insufficient = insufficientHistoryReasonText(row, t);
   const dailyNotRun = dailyNotRunReasonText(row, t);
@@ -218,7 +220,7 @@ function ResultCard({
       data-stock-id={row.stockId}
     >
       <header className={styles.cardHeader}>
-        <strong>{stockLabel(row.stockId, row.name)}</strong>
+        <strong>{labelFor(row.stockId, row.name)}</strong>
         <Tag size="sm" type={passChipKind(row.overallStageResult)}>
           {passChipLabel(row.overallStageResult, t)}
         </Tag>
@@ -339,9 +341,11 @@ function ResultsIdentity({
 function ResultsTable({
   candidates,
   t,
+  labelFor,
 }: Readonly<{
   candidates: TwResearchTechnicalResultCandidate[];
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string;
+  labelFor: StockLabelFn;
 }>) {
   return (
     <div className={styles.desktopTable} data-testid="tw-research-technical-results-table">
@@ -368,7 +372,7 @@ function ResultsTable({
                   data-testid="tw-research-technical-result-row"
                   data-stock-id={row.stockId}
                 >
-                  <TableCell>{stockLabel(row.stockId, row.name)}</TableCell>
+                  <TableCell>{labelFor(row.stockId, row.name)}</TableCell>
                   <TableCell>
                     {row.monthly ? (
                       <div>
@@ -465,12 +469,16 @@ function ResultsTable({
   );
 }
 
+type StockLabelFn = (stockId: string, name?: string | null) => string;
+
 export type TechnicalResultsPanelProps = {
   results: TwResearchTechnicalResults | null | undefined;
   phase2Message?: string | null;
   empty?: boolean;
   error?: unknown;
   viewingHistorical?: boolean;
+  /** Shared catalog-first label (#384); the row name is passed as a fallback only. */
+  stockLabel?: StockLabelFn;
 };
 
 export function TechnicalResultsPanel({
@@ -479,6 +487,7 @@ export function TechnicalResultsPanel({
   empty = false,
   error = null,
   viewingHistorical = false,
+  stockLabel: labelFor = stockLabel,
 }: Readonly<TechnicalResultsPanelProps>) {
   const { t } = useLanguage();
   const candidates = results?.candidates ?? [];
@@ -532,10 +541,10 @@ export function TechnicalResultsPanel({
         ) : null}
         {!showError && !showEmpty ? (
           <>
-            <ResultsTable candidates={candidates} t={t} />
+            <ResultsTable candidates={candidates} t={t} labelFor={labelFor} />
             <div className={styles.mobileCards} data-testid="tw-research-technical-results-cards">
               {candidates.map((row) => (
-                <ResultCard key={row.stockId} row={row} t={t} />
+                <ResultCard key={row.stockId} row={row} t={t} labelFor={labelFor} />
               ))}
             </div>
           </>

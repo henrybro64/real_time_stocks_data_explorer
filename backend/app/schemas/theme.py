@@ -8,6 +8,10 @@ class ThemeResponse(BaseModel):
     label: str
 
 
+class ThemeListItemResponse(ThemeResponse):
+    labelEn: str | None = None
+
+
 class ThemeStocksResponse(BaseModel):
     theme: ThemeResponse
     stocks: list[StockResponse]

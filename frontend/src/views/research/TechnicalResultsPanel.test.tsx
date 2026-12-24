@@ -151,6 +151,27 @@ describe("TechnicalResultsPanel (#361)", () => {
     expect(screen.getAllByText(/K 72\.16/).length).toBeGreaterThan(0);
   });
 
+  it("labels stocks through the shared resolver, passing the row name only as a fallback (#384)", async () => {
+    window.localStorage.setItem("stock-ticker-language", "zh-TW");
+    const stockLabel = vi.fn((stockId: string, name?: string | null) =>
+      stockId === "TW:2330" ? "台灣積體電路 (2330)" : `${name ?? "?"} (${stockId})`,
+    );
+    render(
+      <LanguageProvider>
+        <TechnicalResultsPanel results={sampleResults} stockLabel={stockLabel} />
+      </LanguageProvider>,
+    );
+    const rows = await screen.findAllByTestId("tw-research-technical-result-row");
+    const row = rows.find((item) => item.getAttribute("data-stock-id") === "TW:2330");
+    expect(row).toHaveTextContent("台灣積體電路 (2330)");
+    expect(row).not.toHaveTextContent("台積電 (TW:2330)");
+    const card = screen
+      .getAllByTestId("tw-research-technical-result-card")
+      .find((item) => item.getAttribute("data-stock-id") === "TW:2330");
+    expect(card).toHaveTextContent("台灣積體電路 (2330)");
+    expect(stockLabel).toHaveBeenCalledWith("TW:2330", "台積電");
+  });
+
   it("shows insufficient-history reason with known bars", async () => {
     await renderPanel(sampleResults);
     const reasons = screen.getAllByTestId("tw-research-tech-insufficient-reason");

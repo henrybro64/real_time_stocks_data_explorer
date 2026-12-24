@@ -434,6 +434,66 @@ type E2eMockState = {
   realizedTrades: RealizedTradeRow[];
   nextRealizedTradeId: number;
   twResearchFirstPass: E2eTwResearchFirstPassFixture | null;
+  /** GET /api/catalog/stocks names (#384); ids not listed are reported missing. */
+  catalogStocks: Record<string, E2eCatalogName>;
+  /** When true, GET /api/catalog/stocks returns 503. */
+  catalogDown: boolean;
+  /** GET /api/themes payload; null → 503. */
+  themes: Array<{ key: string; label: string; labelEn?: string }> | null;
+  /** Editable research membership (GET/PUT); null → the built-in default. */
+  twResearchMembership: Record<string, unknown> | null;
+  /** Sector members before additions/removals, recorded when membership is set. */
+  twResearchMembershipBase: Record<string, string[]>;
+};
+
+/** Mirrors the backend: base sector members + additions − removals; disabled sectors resolve to nothing. */
+function applyE2eMembershipEdit(
+  current: Record<string, unknown>,
+  base: Record<string, string[]>,
+  edit: Record<string, unknown>,
+): Record<string, unknown> {
+  const additions = (edit.sectorAdditions ?? {}) as Record<string, string[]>;
+  const removals = (edit.sectorRemovals ?? {}) as Record<string, string[]>;
+  const disabled = Array.isArray(edit.disabledThemeKeys) ? edit.disabledThemeKeys.map(String) : [];
+  const sectorMembership = Object.fromEntries(
+    Object.entries(base).map(([key, members]) => {
+      const removed = new Set(removals[key] ?? []);
+      const merged = [...members, ...(additions[key] ?? []).filter((id) => !members.includes(id))];
+      return [key, merged.filter((id) => !removed.has(id))];
+    }),
+  );
+  const resolved = new Set<string>();
+  for (const [key, members] of Object.entries(sectorMembership)) {
+    if (!disabled.includes(key)) members.forEach((id) => resolved.add(id));
+  }
+  return {
+    ...current,
+    version: Number(current.version ?? 0) + 1,
+    disabledThemeKeys: disabled,
+    sectorAdditions: additions,
+    sectorRemovals: removals,
+    sectorMembership,
+    resolvedStockIds: [...resolved],
+    updatedAt: "2026-12-24T08:00:00+00:00",
+  };
+}
+
+export type E2eCatalogName = { name: string; nameEn?: string; nameZhTw?: string };
+
+/** Subset of the TW research preset themes (backend `preset.py`). */
+export const E2E_TW_THEMES = [
+  { key: "tw-packaging-testing", label: "封測", labelEn: "Packaging & Testing" },
+  { key: "tw-petrochemical", label: "塑化", labelEn: "Plastics & Petrochemicals" },
+  { key: "tw-ic-design", label: "IC設計", labelEn: "IC Design" },
+  { key: "gpu", label: "GPU" },
+];
+
+export const E2E_CATALOG_STOCKS: Record<string, E2eCatalogName> = {
+  "TW:2330": { name: "台積電", nameZhTw: "台積電", nameEn: "TSMC" },
+  "TW:2454": { name: "聯發科", nameZhTw: "聯發科", nameEn: "MediaTek" },
+  "TW:3711": { name: "日月光投控", nameZhTw: "日月光投控", nameEn: "ASE Technology Holding" },
+  "TW:6239": { name: "力成", nameZhTw: "力成", nameEn: "Powertech Technology" },
+  "TW:1301": { name: "台塑", nameZhTw: "台塑", nameEn: "Formosa Plastics" },
 };
 
 const pagesWithApiMocks = new WeakSet<Page>();
@@ -464,6 +524,11 @@ function getState(page: Page): E2eMockState {
       realizedTrades: [],
       nextRealizedTradeId: 1,
       twResearchFirstPass: null,
+      catalogStocks: { ...E2E_CATALOG_STOCKS },
+      catalogDown: false,
+      themes: [...E2E_TW_THEMES],
+      twResearchMembership: null,
+      twResearchMembershipBase: {},
     };
     pageStates.set(page, state);
   }
@@ -488,6 +553,28 @@ export function setE2eAuthenticatedUser(page: Page, user: E2eAuthUser) {
     user: { ...user },
   };
   state.authStatusDown = false;
+}
+
+/** Stock catalog, theme labels and editable membership for #384 name/label E2E. */
+export function setE2eResearchDisplayData(
+  page: Page,
+  data: {
+    catalogStocks?: Record<string, E2eCatalogName>;
+    catalogDown?: boolean;
+    themes?: Array<{ key: string; label: string; labelEn?: string }> | null;
+    membership?: Record<string, unknown> | null;
+  },
+) {
+  const state = getState(page);
+  if (data.catalogStocks !== undefined) state.catalogStocks = data.catalogStocks;
+  if (data.catalogDown !== undefined) state.catalogDown = data.catalogDown;
+  if (data.themes !== undefined) state.themes = data.themes;
+  if (data.membership !== undefined) {
+    state.twResearchMembership = data.membership;
+    state.twResearchMembershipBase = structuredClone(
+      (data.membership?.sectorMembership ?? {}) as Record<string, string[]>,
+    );
+  }
 }
 
 /** Override first-pass jobs / progress / run for TW research status E2E (#350/#351). */
@@ -1206,6 +1293,19 @@ export async function installE2eApiMocks(page: Page): Promise<void> {
       });
       return;
     }
+    if (path === "/api/tw-research/membership" && state.twResearchMembership) {
+      if (request.method() === "PUT") {
+        state.twResearchMembership = applyE2eMembershipEdit(
+          state.twResearchMembership,
+          state.twResearchMembershipBase,
+          (request.postDataJSON() ?? {}) as Record<string, unknown>,
+        );
+      }
+      if (request.method() === "GET" || request.method() === "PUT") {
+        await fulfillJson(route, { membership: state.twResearchMembership });
+        return;
+      }
+    }
     if (path === "/api/tw-research/membership" && request.method() === "GET") {
       await fulfillJson(route, {
         membership: {
@@ -1805,7 +1905,38 @@ export async function installE2eApiMocks(page: Page): Promise<void> {
       return;
     }
     if (path === "/api/themes" && request.method() === "GET") {
-      await fulfillJson(route, []);
+      if (state.themes) {
+        await fulfillJson(route, state.themes);
+      } else {
+        await fulfillJson(route, { detail: "themes_unavailable" }, 503);
+      }
+      return;
+    }
+
+    if (path === "/api/catalog/stocks" && request.method() === "GET") {
+      if (state.catalogDown) {
+        await fulfillJson(route, { detail: "catalog_unavailable" }, 503);
+        return;
+      }
+      const ids = (url.searchParams.get("ids") ?? "")
+        .split(",")
+        .map((id) => id.trim().toUpperCase())
+        .filter(Boolean);
+      const stocks = ids
+        .filter((id) => state.catalogStocks[id])
+        .map((id) => ({
+          id,
+          market: id.split(":")[0],
+          symbol: id.split(":")[1],
+          exchange: "TWSE",
+          currency: "TWD",
+          timezone: "Asia/Taipei",
+          ...state.catalogStocks[id],
+        }));
+      await fulfillJson(route, {
+        stocks,
+        missingIds: ids.filter((id) => !state.catalogStocks[id]),
+      });
       return;
     }
 

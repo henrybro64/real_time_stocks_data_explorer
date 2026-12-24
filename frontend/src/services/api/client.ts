@@ -580,8 +580,41 @@ export function searchStocks(query: string) {
   return fetchJson<Stock[]>(`/search?q=${encodeURIComponent(query)}`);
 }
 
-/** Matches the backend `QUOTE_BATCH_IDS_MAX` default (#272). */
+/** Matches the backend `QUOTE_BATCH_IDS_MAX` default (#272); also caps `/catalog/stocks`. */
 const QUOTE_IDS_PER_REQUEST = 100;
+
+export type CatalogStocksResponse = {
+  stocks: Stock[];
+  missingIds: string[];
+};
+
+/** Catalog-only names for display labels (#384); never quotes, history or collection. */
+export async function fetchCatalogStocks(ids: string[]): Promise<CatalogStocksResponse> {
+  const pages: CatalogStocksResponse[] = [];
+  for (let start = 0; start < ids.length; start += QUOTE_IDS_PER_REQUEST) {
+    const slice = ids.slice(start, start + QUOTE_IDS_PER_REQUEST);
+    pages.push(
+      await fetchJson<CatalogStocksResponse>(
+        `/catalog/stocks?ids=${encodeURIComponent(slice.join(","))}`,
+      ),
+    );
+  }
+  return {
+    stocks: pages.flatMap((page) => page.stocks),
+    missingIds: pages.flatMap((page) => page.missingIds),
+  };
+}
+
+export type ThemeLabel = {
+  key: string;
+  label: string;
+  /** Present when `label` is not English (TW research presets). */
+  labelEn?: string;
+};
+
+export function fetchThemes() {
+  return fetchJson<ThemeLabel[]>("/themes");
+}
 
 export async function fetchQuotes(ids: string[]) {
   if (ids.length === 0) {
