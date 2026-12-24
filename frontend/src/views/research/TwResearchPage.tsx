@@ -1376,11 +1376,17 @@ export function TwResearchPage({
     retry: false,
   });
   // A scan analyses the candidate set it pinned. An analyst selection approved
-  // after that pin has not been analysed yet, so the newer set drives the Step 4
-  // status (#408); otherwise the scan's pinned selection is used as before.
+  // after that pin for the same first-pass snapshot has not been analysed yet,
+  // so the newer set drives the Step 4 status (#408); unrelated historical
+  // scans keep their pinned selection.
   const pinnedCandidateVersion = Number(scan?.candidateProvenance?.candidateSetVersion ?? 0);
+  const scanFirstPassSnapshotId = scan?.candidateProvenance?.firstPassSnapshotId;
+  const sameFirstPassSnapshot =
+    !scanFirstPassSnapshotId ||
+    candidateSetQuery.data?.firstPassSnapshotId === scanFirstPassSnapshotId;
   const latestCandidateIsNewer =
     Boolean(candidateSetQuery.data?.stockIds) &&
+    sameFirstPassSnapshot &&
     Number(candidateSetQuery.data?.version ?? 0) > pinnedCandidateVersion;
   const watchlistCandidateSet = latestCandidateIsNewer
     ? candidateSetQuery.data
@@ -2650,6 +2656,23 @@ export function TwResearchPage({
     }
     return map;
   }, [frozenPageChipQuery.data]);
+  const analysedStockIds = useMemo(() => {
+    if (!scan) return [];
+    const ids: string[] = [];
+    for (const row of ledger) {
+      const id = String(row.stock_id ?? row.stockId ?? "");
+      if (id) ids.push(id);
+    }
+    for (const list of [
+      scan.qualifiedIds,
+      scan.dailyNotRunByDesignIds,
+      scan.monthlyFailWatchlistIds,
+      scan.monthlyIncompleteIds,
+    ]) {
+      if (Array.isArray(list)) ids.push(...list);
+    }
+    return ids;
+  }, [ledger, scan]);
   const watchlistReasonById = useMemo(
     () =>
       buildWatchlistReasonById({
@@ -2660,15 +2683,15 @@ export function TwResearchPage({
           ? (frozenFirstPassQuery.data?.stockIds as string[])
           : [],
         selectedStockIds: (watchlistCandidateSet?.stockIds as string[] | undefined) ?? [],
-        analysedStockIds: scan?.stockIds,
+        analysedStockIds,
         selectionReasons: (watchlistCandidateSet?.selectionReasons ??
           {}) as Record<string, unknown>,
         firstPassEvidenceText,
       }),
     [
+      analysedStockIds,
       firstPassEvidenceText,
       frozenFirstPassQuery.data?.stockIds,
-      scan?.stockIds,
       scan?.dailyNotRunByDesignIds,
       scan?.monthlyFailWatchlistIds,
       scan?.monthlyIncompleteIds,

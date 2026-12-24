@@ -185,7 +185,7 @@ describe("TwResearchPipelinePanel", () => {
 
     await openDetails(user);
     const table = await screen.findByTestId("tw-research-pipeline-ticks");
-    const rows = within(table).getAllByTestId(/^tw-research-pipeline-tick-\d+$/);
+    const rows = await within(table).findAllByTestId(/^tw-research-pipeline-tick-\d+$/);
     expect(rows.map((row) => row.getAttribute("data-testid"))).toEqual([
       "tw-research-pipeline-tick-3",
       "tw-research-pipeline-tick-2",
