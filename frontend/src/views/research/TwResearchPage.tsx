@@ -38,6 +38,16 @@ import {
 } from "./TwResearchCollectStep";
 import { PAGE_SIZE, describeResearchFailure, formatTwStockLabel } from "./twResearchFormat";
 import {
+  catalogLookupIds,
+  resolveStockName,
+  stockNameLabel,
+  themeDisplayLabel,
+  themeOptionLabel,
+  useCatalogNames,
+  useThemeLabels,
+  type FallbackStockName,
+} from "./membershipDisplay";
+import {
   AdvancedDetailsDisclosure,
   ResearchInvestorSummary,
   type BatchResultView,
@@ -2596,6 +2606,30 @@ export function TwResearchPage({
         .slice(0, 50),
     [watchlistIds, watchlistPage],
   );
+
+  const displayedStockIds = useMemo(
+    () =>
+      catalogLookupIds([
+        Object.values(sectorMembership).flat(),
+        watchlistIds,
+        ledger.map((row) => row.stock_id ?? row.stockId),
+        (technicalResults?.candidates ?? []).map((row) => row.stockId),
+      ]),
+    [ledger, sectorMembership, technicalResults?.candidates, watchlistIds],
+  );
+  const { names: catalogNames, retry: retryCatalogNames } = useCatalogNames(displayedStockIds);
+  const themeLabels = useThemeLabels();
+  const stockLabel = (stockId: string, fallback?: FallbackStockName) =>
+    stockNameLabel(stockId, resolveStockName(stockId, catalogNames, language, fallback), t);
+  const catalogNamesNotice = (step: "step1" | "step4") =>
+    catalogNames.failed && displayedStockIds.length > 0 ? (
+      <output data-testid={`tw-research-stock-names-error-${step}`}>
+        <p className="cds--helper-text-01">{t("research.tw.stockName.catalogErrorNotice")}</p>
+        <Button kind="ghost" size="sm" onClick={retryCatalogNames}>
+          {t("research.tw.stockName.retry")}
+        </Button>
+      </output>
+    ) : null;
   const frozenWatchlistChipQuery = useQuery({
     queryKey: [
       "tw-research-chip-evidence-watchlist-page",
@@ -3239,10 +3273,25 @@ export function TwResearchPage({
                       <SelectItem
                         key={key}
                         value={key}
-                        text={`${key}${disabledThemeKeys.includes(key) ? " (disabled)" : ""}`}
+                        text={themeOptionLabel(
+                          key,
+                          themeLabels,
+                          language,
+                          t,
+                          disabledThemeKeys.includes(key),
+                        )}
                       />
                     ))}
                   </Select>
+                  {themeLabels.failed ? (
+                    <p
+                      className="cds--helper-text-01"
+                      data-testid="tw-research-sector-labels-error"
+                      role="status"
+                    >
+                      {t("research.tw.sector.labelsError")}
+                    </p>
+                  ) : null}
                   {selectedSectorKey ? (
                     <Stack gap={2} orientation="horizontal">
                       <Button
@@ -3296,31 +3345,20 @@ export function TwResearchPage({
                       {t("research.tw.sectorAddStock")}
                     </Button>
                   </Stack>
+                  {catalogNamesNotice("step1")}
                   <ul data-testid="tw-research-sector-members">
                     {selectedSectorMembers.map((stockId) => {
                       const ledgerRow = ledger.find(
-                        (item) =>
-                          String(item.stockId ?? item.stock_id ?? "") === stockId,
-                      );
-                      const name =
-                        String(
-                          ledgerRow?.stockName ??
-                            ledgerRow?.stock_name ??
-                            "",
-                        ) || "";
-                      const nameStatus = String(
-                        ledgerRow?.nameStatus ?? ledgerRow?.name_status ?? "",
+                        (item) => item.stockId === stockId || item.stock_id === stockId,
                       );
                       return (
                       <li key={stockId}>
                         <Stack gap={2} orientation="horizontal">
-                          <span>
-                            {formatTwStockLabel(
-                              stockId,
-                              name || null,
-                              nameStatus || (name ? "ok" : "unavailable"),
-                              t("research.tw.nameUnavailable"),
-                            )}
+                          <span data-testid={`tw-research-sector-member-${stockId}`}>
+                            {stockLabel(stockId, {
+                              name: ledgerRow?.stockName ?? ledgerRow?.stock_name,
+                              nameStatus: ledgerRow?.nameStatus ?? ledgerRow?.name_status,
+                            })}
                           </span>
                           <Button
                             kind="ghost"
@@ -3530,6 +3568,7 @@ export function TwResearchPage({
             }
           >
           <h2 className="cds--productive-heading-03">{t("research.tw.flow.stage4")}</h2>
+          {catalogNamesNotice("step4")}
 
           {technicalResultsScanId ||
           researchUiStage === "technical_analysis" ||
@@ -3548,6 +3587,7 @@ export function TwResearchPage({
                 !technicalResultsQuery.isFetching && !technicalResults
               }
               viewingHistorical={viewingHistoricalTechnicalResults}
+              stockLabel={(stockId, name) => stockLabel(stockId, { name })}
             />
           ) : null}
 
@@ -3637,12 +3677,10 @@ export function TwResearchPage({
                               </Button>
                             </TableCell>
                             <TableCell>
-                              {formatTwStockLabel(
-                                id,
-                                (row?.stockName ?? row?.stock_name) as string | undefined,
-                                (row?.nameStatus ?? row?.name_status) as string | undefined,
-                                t("research.tw.nameUnavailable"),
-                              )}
+                              {stockLabel(id, {
+                                name: row?.stockName ?? row?.stock_name,
+                                nameStatus: row?.nameStatus ?? row?.name_status,
+                              })}
                             </TableCell>
                             <TableCell>{String(monthly?.passStatus ?? "—")}</TableCell>
                             <TableCell>{String(dailyValue ?? "—")}</TableCell>
@@ -3995,13 +4033,8 @@ export function TwResearchPage({
                           </Button>
                         </TableCell>
                         <TableCell>{stockId}</TableCell>
-                        <TableCell>
-                          {formatTwStockLabel(
-                            stockId,
-                            stockName,
-                            nameStatus,
-                            t("research.tw.nameUnavailable"),
-                          )}
+                        <TableCell data-testid={`tw-research-ledger-name-${stockId}`}>
+                          {stockLabel(stockId, { name: stockName, nameStatus })}
                         </TableCell>
                         <TableCell>{displayText(row.stage)}</TableCell>
                         <TableCell>
@@ -4013,7 +4046,11 @@ export function TwResearchPage({
                         <TableCell>{secondPass}</TableCell>
                         <TableCell>{basis || "—"}</TableCell>
                         <TableCell>
-                          {themes.length ? themes.join(", ") : t("research.tw.unclassified")}
+                          {themes.length
+                            ? themes
+                                .map((key) => themeDisplayLabel(key, themeLabels, language, t))
+                                .join(", ")
+                            : t("research.tw.unclassified")}
                         </TableCell>
                         <TableCell>{displayText(row.rejection_reason)}</TableCell>
                       </TableRow>

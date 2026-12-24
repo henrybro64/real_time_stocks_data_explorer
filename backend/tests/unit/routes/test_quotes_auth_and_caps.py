@@ -34,6 +34,7 @@ def test_quotes_reject_anonymous_when_auth_enabled(monkeypatch) -> None:
         ("/api/search", {"q": "aa"}),
         ("/api/markets", None),
         ("/api/themes", None),
+        ("/api/catalog/stocks", {"ids": "TW:2330"}),
         ("/api/quotes/US:AAPL", None),
         ("/api/stocks/US:AAPL/history", None),
         ("/api/stocks/US:AAPL/news", None),

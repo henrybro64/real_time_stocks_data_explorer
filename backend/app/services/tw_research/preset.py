@@ -9,22 +9,29 @@ from __future__ import annotations
 
 from app.services.stock_theme_models import ThemeAssignment, ThemeDefinition
 
-# Theme keys are stable English slugs; labels keep the operator-facing Chinese names.
+# Theme keys are stable English slugs; labels keep the operator-facing Chinese names
+# and ``label_en`` is the English display label (#384).
 TW_RESEARCH_THEME_DEFINITIONS: tuple[ThemeDefinition, ...] = (
-    ThemeDefinition(key="tw-packaging-testing", label="封測"),
-    ThemeDefinition(key="tw-thermal", label="散熱"),
-    ThemeDefinition(key="tw-cpo-optical-comms", label="CPO/光通訊"),
-    ThemeDefinition(key="tw-pcb", label="PCB"),
-    ThemeDefinition(key="tw-abf-substrate", label="ABF載板"),
-    ThemeDefinition(key="tw-petrochemical", label="塑化"),
-    ThemeDefinition(key="tw-fiberglass", label="玻纖布"),
-    ThemeDefinition(key="tw-ccl", label="CCL"),
-    ThemeDefinition(key="tw-ic-design", label="IC設計"),
-    ThemeDefinition(key="tw-server-odm", label="伺服器代工"),
-    ThemeDefinition(key="tw-machine-tools-robotics", label="工具機/機器人"),
-    ThemeDefinition(key="tw-optics", label="光學"),
-    ThemeDefinition(key="tw-panel", label="面板"),
-    ThemeDefinition(key="tw-semiconductor-equipment", label="半導體設備"),
+    ThemeDefinition(key="tw-packaging-testing", label="封測", label_en="Packaging & Testing"),
+    ThemeDefinition(key="tw-thermal", label="散熱", label_en="Thermal Management"),
+    ThemeDefinition(
+        key="tw-cpo-optical-comms", label="CPO/光通訊", label_en="CPO / Optical Communications"
+    ),
+    ThemeDefinition(key="tw-pcb", label="PCB", label_en="PCB"),
+    ThemeDefinition(key="tw-abf-substrate", label="ABF載板", label_en="ABF Substrates"),
+    ThemeDefinition(key="tw-petrochemical", label="塑化", label_en="Plastics & Petrochemicals"),
+    ThemeDefinition(key="tw-fiberglass", label="玻纖布", label_en="Fiberglass Fabric"),
+    ThemeDefinition(key="tw-ccl", label="CCL", label_en="CCL (Copper-Clad Laminates)"),
+    ThemeDefinition(key="tw-ic-design", label="IC設計", label_en="IC Design"),
+    ThemeDefinition(key="tw-server-odm", label="伺服器代工", label_en="Server ODM"),
+    ThemeDefinition(
+        key="tw-machine-tools-robotics", label="工具機/機器人", label_en="Machine Tools / Robotics"
+    ),
+    ThemeDefinition(key="tw-optics", label="光學", label_en="Optics"),
+    ThemeDefinition(key="tw-panel", label="面板", label_en="Display Panels"),
+    ThemeDefinition(
+        key="tw-semiconductor-equipment", label="半導體設備", label_en="Semiconductor Equipment"
+    ),
 )
 
 # Multi-theme overlap is intentional (e.g. PCB/CCL). Membership is metadata only.

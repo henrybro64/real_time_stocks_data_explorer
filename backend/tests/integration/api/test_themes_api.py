@@ -49,6 +49,14 @@ def test_themes_api_lists_default_themes(client) -> None:
     assert "tw-pcb" in keys
     assert "tw-ccl" in keys
     assert payload[1]["label"] == "GPU"
+    # English labels are additive: present for TW presets, absent (not null) elsewhere.
+    assert payload[1] == {"key": "gpu", "label": "GPU"}
+    packaging = next(item for item in payload if item["key"] == "tw-packaging-testing")
+    assert packaging == {
+        "key": "tw-packaging-testing",
+        "label": "封測",
+        "labelEn": "Packaging & Testing",
+    }
 
 
 def test_themes_api_returns_stocks_for_theme(monkeypatch, client) -> None:

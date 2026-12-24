@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.deps import get_effective_user_id
 from app.schemas.stock import stock_to_response
-from app.schemas.theme import ThemeResponse, ThemeStocksResponse
+from app.schemas.theme import ThemeListItemResponse, ThemeResponse, ThemeStocksResponse
 from app.services.stock_theme_service import ThemeStockGroup, ThemeDefinition, stock_theme_service
 
 
@@ -13,9 +13,13 @@ router = APIRouter(
 )
 
 
-@router.get("", response_model=list[ThemeResponse])
-def list_themes() -> list[ThemeResponse]:
-    return [_theme_schema(theme) for theme in stock_theme_service.list_themes()]
+# ``labelEn`` is omitted for themes whose ``label`` is already English.
+@router.get("", response_model=list[ThemeListItemResponse], response_model_exclude_none=True)
+def list_themes() -> list[ThemeListItemResponse]:
+    return [
+        ThemeListItemResponse(key=theme.key, label=theme.label, labelEn=theme.label_en)
+        for theme in stock_theme_service.list_themes()
+    ]
 
 
 @router.get("/{theme_key}/stocks", response_model=ThemeStocksResponse)

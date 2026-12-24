@@ -89,6 +89,7 @@ class StockThemeService:
             ThemeDefinition(
                 key=_normalize_theme_key(theme.key),
                 label=theme.label,
+                label_en=theme.label_en,
             )
             for theme in themes
         )

@@ -13,6 +13,8 @@ from dataclasses import dataclass
 class ThemeDefinition:
     key: str
     label: str
+    # English display label when ``label`` is not English (TW research presets).
+    label_en: str | None = None
 
 
 @dataclass(frozen=True)
