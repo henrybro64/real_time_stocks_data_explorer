@@ -1458,17 +1458,19 @@ describe("TwResearchPage watchlist union (#338)", () => {
     const row2317 = screen.getByTestId("tw-research-watchlist-row-TW:2317");
     expect(row2317).toHaveTextContent("—");
     expect(row2317).not.toHaveTextContent("not_run_by_design");
-    expect(row2317).toHaveTextContent("monthly_fail_watchlist");
+    // Plain labels in the reason column; raw codes never appear there (#408).
+    expect(row2317).toHaveTextContent("月線未通過，保留在觀察清單");
+    expect(row2317).not.toHaveTextContent("monthly_fail_watchlist");
 
     const row2330 = screen.getByTestId("tw-research-watchlist-row-TW:2330");
-    expect(row2330).toHaveTextContent("daily_waiting_or_not_run+monthly_fail_watchlist");
+    expect(row2330).toHaveTextContent("日線待執行或未執行、月線未通過，保留在觀察清單");
 
     const row2881 = screen.getByTestId("tw-research-watchlist-row-TW:2881");
-    expect(row2881).toHaveTextContent("fundamentally_interesting_not_selected");
+    expect(row2881).toHaveTextContent("基本面值得觀察，尚未選入");
     expect(row2881).not.toHaveTextContent("first_pass_fundamental_not_selected");
 
     const row1101 = screen.getByTestId("tw-research-watchlist-row-TW:1101");
-    expect(row1101).toHaveTextContent("insufficient_evidence_fundamental");
+    expect(row1101).toHaveTextContent("基本面證據不足");
 
     expect(screen.getByTestId("tw-research-watchlist-pagination")).toBeInTheDocument();
   });
@@ -1547,14 +1549,14 @@ describe("TwResearchPage watchlist union (#338)", () => {
     renderPage({ initialScanId: SCAN_ID });
     fireEvent.click(await screen.findByTestId("tw-research-tab-watchlist"));
     expect(await screen.findByTestId("tw-research-watchlist-row-TW:1216")).toHaveTextContent(
-      "insufficient_evidence_fundamental",
+      "基本面證據不足",
     );
     // Poor quality without insufficient/unavailable wording stays neutral — never auto-attractive.
     expect(screen.getByTestId("tw-research-watchlist-row-TW:1301")).toHaveTextContent(
-      "first_pass_not_selected_for_technical",
+      "未選入技術計算",
     );
     expect(screen.getByTestId("tw-research-watchlist-row-TW:1301")).not.toHaveTextContent(
-      "fundamentally_interesting",
+      "基本面值得觀察",
     );
   });
 

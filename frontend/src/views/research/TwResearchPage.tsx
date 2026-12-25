@@ -37,6 +37,7 @@ import {
   type TwResearchCollectStepModel,
 } from "./TwResearchCollectStep";
 import { PAGE_SIZE, describeResearchFailure, formatTwStockLabel } from "./twResearchFormat";
+import { normalizeTwStockIds } from "./twStockIds";
 import {
   catalogLookupIds,
   resolveStockName,
@@ -302,40 +303,89 @@ function insufficientIdsFromEvidenceText(evidenceText: string | null | undefined
   return insufficient;
 }
 
-function buildWatchlistReasonById(input: {
+/** Reason code for a stock that was selected but has no technical result yet (#408). */
+export const WATCHLIST_SELECTED_WAITING = "selected_waiting_technical";
+
+/** Plain-language label per watchlist reason code (zh-TW + EN) (#408). */
+const WATCHLIST_REASON_KEYS: Record<string, TranslationKey> = {
+  [WATCHLIST_SELECTED_WAITING]: "research.tw.watchlistReason.selected_waiting_technical",
+  first_pass_not_selected_for_technical: "research.tw.watchlistReason.first_pass_not_selected_for_technical",
+  fundamentally_interesting_not_selected: "research.tw.watchlistReason.fundamentally_interesting_not_selected",
+  insufficient_evidence_fundamental: "research.tw.watchlistReason.insufficient_evidence_fundamental",
+  insufficient_evidence_monthly: "research.tw.watchlistReason.insufficient_evidence_monthly",
+  monthly_fail_watchlist: "research.tw.watchlistReason.monthly_fail_watchlist",
+  daily_waiting_or_not_run: "research.tw.watchlistReason.daily_waiting_or_not_run",
+};
+
+/** Codes for one row; a row can carry several, joined with "+" in the builder. */
+export function watchlistReasonCodes(reason: string | null | undefined): string[] {
+  return String(reason ?? "")
+    .split("+")
+    .map((code) => code.trim())
+    .filter(Boolean);
+}
+
+/** Plain-language reason text. Raw codes never reach the reason column (#408). */
+export function watchlistReasonLabel(
+  reason: string | null | undefined,
+  t: (key: TranslationKey) => string,
+): string {
+  const codes = watchlistReasonCodes(reason);
+  if (codes.length === 0) return "—";
+  return codes
+    .map((code) => {
+      const key = WATCHLIST_REASON_KEYS[code];
+      return key ? t(key) : t("research.tw.watchlistReason.other");
+    })
+    .join(t("research.tw.watchlistReasonJoiner"));
+}
+
+/**
+ * Per-stock status for the Step 4 watchlist. Every id source is normalized at
+ * this one boundary (#408) so `2303` and `TW:2303` cannot be treated as
+ * different stocks. Selected stocks the displayed scan has not analysed yet
+ * get `selected_waiting_technical`; they are never marked "not selected".
+ */
+export function buildWatchlistReasonById(input: {
   dailyNotRunByDesignIds?: string[] | null;
   monthlyFailWatchlistIds?: string[] | null;
   monthlyIncompleteIds?: string[] | null;
   frozenStockIds?: string[] | null;
   selectedStockIds?: string[] | null;
+  analysedStockIds?: string[] | null;
   selectionReasons?: Record<string, unknown> | null;
   firstPassEvidenceText?: string | null;
 }): Map<string, string> {
   const reasonById = new Map<string, string>();
-  for (const id of input.dailyNotRunByDesignIds ?? []) {
-    appendWatchlistReason(reasonById, String(id), "daily_waiting_or_not_run");
+  for (const id of normalizeTwStockIds(input.dailyNotRunByDesignIds)) {
+    appendWatchlistReason(reasonById, id, "daily_waiting_or_not_run");
   }
-  for (const id of input.monthlyFailWatchlistIds ?? []) {
-    appendWatchlistReason(reasonById, String(id), "monthly_fail_watchlist");
+  for (const id of normalizeTwStockIds(input.monthlyFailWatchlistIds)) {
+    appendWatchlistReason(reasonById, id, "monthly_fail_watchlist");
   }
-  for (const id of input.monthlyIncompleteIds ?? []) {
-    appendWatchlistReason(reasonById, String(id), "insufficient_evidence_monthly");
+  for (const id of normalizeTwStockIds(input.monthlyIncompleteIds)) {
+    appendWatchlistReason(reasonById, id, "insufficient_evidence_monthly");
   }
 
-  const selected = new Set((input.selectedStockIds ?? []).map(String));
-  const { interestingIds, insufficientIds } = classifySelectionReasons(
-    (input.selectionReasons ?? {}) as Record<string, unknown>,
-  );
+  const selected = new Set(normalizeTwStockIds(input.selectedStockIds));
+  const analysed = new Set(normalizeTwStockIds(input.analysedStockIds));
+  for (const id of selected) {
+    if (analysed.has(id)) continue;
+    appendWatchlistReason(reasonById, id, WATCHLIST_SELECTED_WAITING);
+  }
+
+  const classified = classifySelectionReasons((input.selectionReasons ?? {}) as Record<string, unknown>);
+  const interesting = new Set(normalizeTwStockIds(classified.interestingIds));
   const insufficient = new Set<string>([
-    ...insufficientIds,
-    ...insufficientIdsFromEvidenceText(input.firstPassEvidenceText),
+    ...normalizeTwStockIds(classified.insufficientIds),
+    ...normalizeTwStockIds(insufficientIdsFromEvidenceText(input.firstPassEvidenceText)),
   ]);
 
-  for (const id of (input.frozenStockIds ?? []).map(String)) {
+  for (const id of normalizeTwStockIds(input.frozenStockIds)) {
     if (selected.has(id)) continue;
     if (insufficient.has(id)) {
       appendWatchlistReason(reasonById, id, "insufficient_evidence_fundamental");
-    } else if (interestingIds.has(id)) {
+    } else if (interesting.has(id)) {
       appendWatchlistReason(reasonById, id, "fundamentally_interesting_not_selected");
     } else {
       appendWatchlistReason(reasonById, id, "first_pass_not_selected_for_technical");
@@ -1325,14 +1375,28 @@ export function TwResearchPage({
     staleTime: 60_000,
     retry: false,
   });
-  const watchlistCandidateSet =
-    pinnedCandidateSetQuery.data ??
-    (scan?.candidateProvenance?.approvedStockIds
-      ? {
-          stockIds: scan.candidateProvenance.approvedStockIds,
-          selectionReasons: {},
-        }
-      : candidateSetQuery.data);
+  // A scan analyses the candidate set it pinned. An analyst selection approved
+  // after that pin for the same first-pass snapshot has not been analysed yet,
+  // so the newer set drives the Step 4 status (#408); unrelated historical
+  // scans keep their pinned selection.
+  const pinnedCandidateVersion = Number(scan?.candidateProvenance?.candidateSetVersion ?? 0);
+  const scanFirstPassSnapshotId = scan?.candidateProvenance?.firstPassSnapshotId;
+  const sameFirstPassSnapshot =
+    !scanFirstPassSnapshotId ||
+    candidateSetQuery.data?.firstPassSnapshotId === scanFirstPassSnapshotId;
+  const latestCandidateIsNewer =
+    Boolean(candidateSetQuery.data?.stockIds) &&
+    sameFirstPassSnapshot &&
+    Number(candidateSetQuery.data?.version ?? 0) > pinnedCandidateVersion;
+  const watchlistCandidateSet = latestCandidateIsNewer
+    ? candidateSetQuery.data
+    : (pinnedCandidateSetQuery.data ??
+      (scan?.candidateProvenance?.approvedStockIds
+        ? {
+            stockIds: scan.candidateProvenance.approvedStockIds,
+            selectionReasons: {},
+          }
+        : candidateSetQuery.data));
   const progress = progressQuery.data?.scanId === scanId ? progressQuery.data : null;
   const displayStatus = progress?.status ?? scan?.status ?? "";
   const displayProcessed = progress?.processedCount ?? scan?.processedCount ?? 0;
@@ -2408,9 +2472,33 @@ export function TwResearchPage({
     },
   });
 
+  // Approval needs the snapshot digest. It is read from the snapshot manifest
+  // automatically, so approving never depends on the advanced Step 2 button (#408).
+  const firstPassManifestDigestQuery = useQuery({
+    queryKey: ["tw-research-first-pass-manifest-digest", firstPassSnapshotId],
+    enabled: Boolean(firstPassSnapshotId) && !firstPassDigest,
+    queryFn: async () => {
+      const manifest = await fetchTwResearchFirstPassManifest(firstPassSnapshotId as string);
+      return typeof manifest.contentDigest === "string" ? manifest.contentDigest : null;
+    },
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+  const effectiveFirstPassDigest =
+    firstPassDigest ?? firstPassManifestDigestQuery.data ?? null;
+  const approveCandidatesReason: TranslationKey | null = !firstPassSnapshotId
+    ? "research.tw.approveReason.firstPassIncomplete"
+    : !candidateIdsText.trim()
+      ? "research.tw.approveReason.needStock"
+      : !effectiveFirstPassDigest
+        ? firstPassManifestDigestQuery.isFetching
+          ? "research.tw.approveReason.loadingDigest"
+          : "research.tw.approveReason.digestError"
+        : null;
+
   const saveCandidateSetMutation = useMutation({
     mutationFn: async () => {
-      if (!firstPassSnapshotId || !firstPassDigest) {
+      if (!firstPassSnapshotId || !effectiveFirstPassDigest) {
         throw new Error("missing_first_pass_snapshot_or_digest");
       }
       // When a First-Pass Job is selected, refuse mismatched snapshot provenance
@@ -2434,8 +2522,8 @@ export function TwResearchPage({
       setCandidateSetConflict(null);
       return submitTwResearchCandidateSet({
         firstPassSnapshotId,
-        firstPassDigest,
-        stockIds: splitLines(candidateIdsText),
+        firstPassDigest: effectiveFirstPassDigest,
+        stockIds: normalizeTwStockIds(splitLines(candidateIdsText)),
         origin: "manual",
         expectedVersion: candidateSetVersion,
       });
@@ -2568,6 +2656,23 @@ export function TwResearchPage({
     }
     return map;
   }, [frozenPageChipQuery.data]);
+  const analysedStockIds = useMemo(() => {
+    if (!scan) return [];
+    const ids: string[] = [];
+    for (const row of ledger) {
+      const id = String(row.stock_id ?? row.stockId ?? "");
+      if (id) ids.push(id);
+    }
+    for (const list of [
+      scan.qualifiedIds,
+      scan.dailyNotRunByDesignIds,
+      scan.monthlyFailWatchlistIds,
+      scan.monthlyIncompleteIds,
+    ]) {
+      if (Array.isArray(list)) ids.push(...list);
+    }
+    return ids;
+  }, [ledger, scan]);
   const watchlistReasonById = useMemo(
     () =>
       buildWatchlistReasonById({
@@ -2578,11 +2683,13 @@ export function TwResearchPage({
           ? (frozenFirstPassQuery.data?.stockIds as string[])
           : [],
         selectedStockIds: (watchlistCandidateSet?.stockIds as string[] | undefined) ?? [],
+        analysedStockIds,
         selectionReasons: (watchlistCandidateSet?.selectionReasons ??
           {}) as Record<string, unknown>,
         firstPassEvidenceText,
       }),
     [
+      analysedStockIds,
       firstPassEvidenceText,
       frozenFirstPassQuery.data?.stockIds,
       scan?.dailyNotRunByDesignIds,
@@ -2599,6 +2706,10 @@ export function TwResearchPage({
       ),
     [watchlistReasonById],
   );
+  // Counts and row labels read the same reason codes, so they always agree (#408).
+  const countWatchlistReason = (code: string) =>
+    watchlistIds.filter((id) => watchlistReasonCodes(watchlistReasonById.get(id)).includes(code))
+      .length;
   const watchlistPageStockIds = useMemo(
     () =>
       watchlistIds
@@ -3499,11 +3610,7 @@ export function TwResearchPage({
                   kind={approveCandidatesIsPrimary ? "primary" : "secondary"}
                   size="sm"
                   data-testid="tw-research-approve-candidates"
-                  disabled={
-                    !firstPassSnapshotId ||
-                    !firstPassDigest ||
-                    saveCandidateSetMutation.isPending
-                  }
+                  disabled={Boolean(approveCandidatesReason) || saveCandidateSetMutation.isPending}
                   onClick={() => saveCandidateSetMutation.mutate()}
                 >
                   {t("research.tw.saveCandidateSet")}
@@ -3527,6 +3634,23 @@ export function TwResearchPage({
                   {t("research.tw.startTechnicalFromCandidates")}
                 </Button>
               </Stack>
+              {approveCandidatesReason ? (
+                <Stack gap={3} orientation="horizontal">
+                  <p className="cds--helper-text-01" data-testid="tw-research-approve-reason">
+                    {t(approveCandidatesReason)}
+                  </p>
+                  {approveCandidatesReason === "research.tw.approveReason.digestError" ? (
+                    <Button
+                      kind="ghost"
+                      size="sm"
+                      data-testid="tw-research-approve-retry"
+                      onClick={() => void firstPassManifestDigestQuery.refetch()}
+                    >
+                      {t("research.tw.approveReason.retry")}
+                    </Button>
+                  ) : null}
+                </Stack>
+              ) : null}
               {!candidateSelectionApproved ? (
                 <p
                   className="cds--helper-text-01"
@@ -3606,21 +3730,14 @@ export function TwResearchPage({
                   monthlyFail: Number(scan?.monthlyFailWatchlistCount ?? 0),
                   notRun: Number(scan?.dailyNotRunByDesignCount ?? 0),
                   monthlyIncomplete: Number(scan?.monthlyIncompleteCount ?? 0),
-                  notSelectedTechnical: watchlistIds.filter((id) =>
-                    String(watchlistReasonById.get(id) ?? "").includes(
-                      "first_pass_not_selected_for_technical",
-                    ),
-                  ).length,
-                  fundamentalWatch: watchlistIds.filter((id) =>
-                    String(watchlistReasonById.get(id) ?? "").includes(
-                      "fundamentally_interesting_not_selected",
-                    ),
-                  ).length,
-                  insufficientFundamental: watchlistIds.filter((id) =>
-                    String(watchlistReasonById.get(id) ?? "").includes(
-                      "insufficient_evidence_fundamental",
-                    ),
-                  ).length,
+                  selectedWaiting: countWatchlistReason(WATCHLIST_SELECTED_WAITING),
+                  notSelectedTechnical: countWatchlistReason(
+                    "first_pass_not_selected_for_technical",
+                  ),
+                  fundamentalWatch: countWatchlistReason("fundamentally_interesting_not_selected"),
+                  insufficientFundamental: countWatchlistReason(
+                    "insufficient_evidence_fundamental",
+                  ),
                 })}
               </p>
               <p className="cds--helper-text-01">{t("research.tw.expandHint")}</p>
@@ -3685,7 +3802,9 @@ export function TwResearchPage({
                             <TableCell>{String(monthly?.passStatus ?? "—")}</TableCell>
                             <TableCell>{String(dailyValue ?? "—")}</TableCell>
                             <TableCell>{String(stageValue ?? "—")}</TableCell>
-                            <TableCell>{watchlistReasonById.get(id) ?? "—"}</TableCell>
+                            <TableCell data-testid={`tw-research-watchlist-reason-${id}`}>
+                              {watchlistReasonLabel(watchlistReasonById.get(id), t)}
+                            </TableCell>
                             <TableCell>{t("research.tw.watchlistRowNote")}</TableCell>
                           </TableRow>
                           {expanded ? (

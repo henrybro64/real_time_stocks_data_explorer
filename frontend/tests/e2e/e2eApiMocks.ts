@@ -381,6 +381,18 @@ type E2eAuthStatus = {
   user: E2eAuthUser | null;
 };
 
+/** Same normalization as backend `dedupe_stock_ids` (#408). Undefined when no ids were sent. */
+export function canonicalE2eStockIds(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const key = String(item ?? "").trim().toUpperCase();
+    if (!key) continue;
+    seen.add(!key.startsWith("TW:") && /^\d+$/.test(key) ? `TW:${key}` : key);
+  }
+  return [...seen];
+}
+
 export type E2eTwResearchFirstPassFixture = {
   /** null → GET research-runs/current returns 404 (first-time). */
   researchRun: Record<string, unknown> | null;
@@ -1355,7 +1367,8 @@ export async function installE2eApiMocks(page: Page): Promise<void> {
           body.firstPassDigest ??
           state.twResearchFirstPass?.candidateSet?.firstPassDigest ??
           "e2e-digest",
-        stockIds: body.stockIds ?? ["TW:2330"],
+        // Mirror backend dedupe_stock_ids: bare codes become TW:<digits> (#408).
+        stockIds: canonicalE2eStockIds(body.stockIds) ?? ["TW:2330"],
         origin: "manual",
       };
       if (state.twResearchFirstPass) {
@@ -1739,6 +1752,17 @@ export async function installE2eApiMocks(page: Page): Promise<void> {
         state.twResearchFirstPass?.deleteRunResult ?? { deleted: true };
       const status = result.deletionState === "requested" ? 202 : 200;
       await fulfillJson(route, result, status);
+      return;
+    }
+    if (
+      path.match(/\/api\/tw-research\/first-pass\/snapshots\/[^/]+\/manifest$/) &&
+      request.method() === "GET"
+    ) {
+      // Step 3 reads the approval digest from the manifest automatically (#408).
+      await fulfillJson(route, {
+        snapshotId: path.split("/")[5],
+        contentDigest: "e2e-digest",
+      });
       return;
     }
     if (
