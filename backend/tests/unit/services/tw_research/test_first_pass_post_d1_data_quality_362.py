@@ -407,6 +407,9 @@ def test_reconcile_persists_when_only_first_pass_progress_counts_change() -> Non
         first_pass_snapshot_id=None,
         technical_scan_id=None,
         first_pass_job_id="fpj_test",
+        candidate_set_id=None,
+        candidate_set_version=None,
+        gates={},
         notes=[],
         dimensions={
             "firstPassProgress": {
