@@ -1333,7 +1333,10 @@ class ResearchRunStore:
             run.first_pass_snapshot_id,
             run.technical_scan_id,
             tuple(run.notes[-3:]),
+            run.candidate_set_id,
+            run.candidate_set_version,
         )
+        prior_gates = dict(run.gates or {})
         prior_progress = dict(run.dimensions.get("firstPassProgress") or {})
         # Prefer phase2 when a technical scan is attached.
         if run.technical_scan_id:
@@ -1346,12 +1349,16 @@ class ResearchRunStore:
             run.first_pass_snapshot_id,
             run.technical_scan_id,
             tuple(run.notes[-3:]),
+            run.candidate_set_id,
+            run.candidate_set_version,
         )
         after_progress = dict(run.dimensions.get("firstPassProgress") or {})
         # Persist when counts/errors move even if phase/status stay ``running``
         # (#362 Post-D1 stale firstPassProgress).
         progress_changed = prior_progress != after_progress
-        if before != after or progress_changed:
+        # The response must match the stored gate (#411).
+        gates_changed = prior_gates != dict(run.gates or {})
+        if before != after or progress_changed or gates_changed:
             run.updated_at = datetime.now(UTC).isoformat()
             return True
         return False
@@ -1489,7 +1496,8 @@ class ResearchRunStore:
         prior_snapshot_id = (
             str(run.first_pass_snapshot_id) if run.first_pass_snapshot_id else None
         )
-        if prior_snapshot_id and prior_snapshot_id != new_snapshot_id:
+        superseded = bool(prior_snapshot_id) and prior_snapshot_id != new_snapshot_id
+        if superseded:
             note = (
                 f"first_pass_snapshot_superseded:{prior_snapshot_id}->{new_snapshot_id}"
             )
@@ -1501,6 +1509,19 @@ class ResearchRunStore:
         run.dimensions["fundamentals"] = (
             "partial" if status == "partial" else "complete_or_partial"
         )
+        # Reconcile runs on every read: re-applying the same snapshot must keep an
+        # analyst decision; only a different snapshot invalidates it (#411).
+        approved = run.gates.get("candidateSelection") == "approved"
+        if approved and not superseded:
+            return
+        if approved and superseded:
+            run.append_note(
+                "candidate_selection_cleared_snapshot_superseded:"
+                f"{run.candidate_set_id} v{run.candidate_set_version} no longer "
+                f"matches first-pass snapshot {new_snapshot_id}; re-approve candidates."
+            )
+            run.candidate_set_id = None
+            run.candidate_set_version = None
         run.gates["candidateSelection"] = "awaiting_analyst"
 
     def _reconcile_from_scan_locked(self, run: ResearchRun) -> None:

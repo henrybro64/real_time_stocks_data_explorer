@@ -1031,6 +1031,46 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
     );
   });
 
+  it.each([
+    { gate: "approved", enabled: true },
+    { gate: "awaiting_analyst", enabled: false },
+  ])(
+    "start technical follows the API gate $gate with a saved candidate version (#411)",
+    async ({ gate, enabled }) => {
+      vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue({
+        researchRunId: "rr_411",
+        status: "gated",
+        phase: "awaiting_analyst_candidate_selection",
+        gates: { candidateSelection: gate },
+        firstPassJobId: "fpj_411",
+        firstPassSnapshotId: "snap_411",
+        candidateSetId: enabled ? "cs_411" : null,
+        candidateSetVersion: enabled ? 5 : null,
+        scheduleEnabled: false,
+      } as never);
+      vi.mocked(fetchTwResearchLatestCandidateSet).mockResolvedValue({
+        version: 5,
+        stockIds: ["TW:2303", "TW:2330"],
+        firstPassSnapshotId: "snap_411",
+        firstPassDigest: "f".repeat(64),
+      });
+      renderPage();
+      const start = await screen.findByTestId("tw-research-start-technical-from-candidates");
+      if (enabled) {
+        await waitFor(() => expect(start).toBeEnabled());
+        expect(screen.queryByTestId("tw-research-technical-gate-hint")).toBeNull();
+        expect(screen.queryByText(/^請先/)).toBeNull();
+      } else {
+        await waitFor(() =>
+          expect(screen.getByTestId("tw-research-technical-gate-hint")).toHaveTextContent(
+            /^請先/,
+          ),
+        );
+        expect(start).toBeDisabled();
+      }
+    },
+  );
+
   it("labels monthly-first progress counters without calling them daily pass", async () => {
     vi.mocked(fetchTwResearchScans).mockResolvedValue({ scans: [summary()] });
     vi.mocked(fetchTwResearchScan).mockResolvedValue(
