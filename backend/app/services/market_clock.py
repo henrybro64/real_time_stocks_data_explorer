@@ -4,6 +4,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from html.parser import HTMLParser
 import logging
+import re
 from threading import Lock
 from time import monotonic
 from zoneinfo import ZoneInfo
@@ -631,7 +632,20 @@ def refresh_tw_market_holidays(year: int) -> frozenset[date]:
             _tw_holiday_refreshing.discard(year)
             _tw_holiday_retry_after[year] = monotonic() + _TW_HOLIDAY_FAILURE_RETRY_SECONDS
             cached = _tw_holiday_success.get(year)
-            return cached if cached is not None else frozenset()
+            if cached is not None:
+                return cached
+        # Memory was empty (restart). Keep the last persisted calendar (#413).
+        loaded = _load_persisted_holidays(year)
+        if loaded is None:
+            return frozenset()
+        holidays, updated_at = loaded
+        with _tw_holiday_lock:
+            _tw_holiday_success[year] = holidays
+            age_seconds = max(
+                0.0, (datetime.now(timezone.utc) - updated_at).total_seconds()
+            )
+            _tw_holiday_success_at[year] = monotonic() - age_seconds
+        return holidays
     with _tw_holiday_lock:
         _tw_holiday_refreshing.discard(year)
         _tw_holiday_retry_after.pop(year, None)
@@ -653,20 +667,22 @@ def _save_persisted_holidays(year: int, holidays: frozenset[date]) -> None:
     save_holiday_snapshot(year, holidays)
 
 
-def _load_tw_market_holidays(year: int) -> frozenset[date]:
-    query_year = year - 1911
-    html = fetch_text(
-        _TWSE_HOLIDAY_URL,
-        params={"response": "html", "queryYear": str(query_year)},
-        headers={"User-Agent": _BROWSER_USER_AGENT},
-        timeout_seconds=8.0,
-        retries=1,
-    )
-    parser = _TableRowParser()
-    parser.feed(html)
+_HOLIDAY_RANGE_RE = re.compile(
+    r"(?:於)?\s*(\d{1,2})月(\d{1,2})日至(?:(\d{1,2})月)?(\d{1,2})日"
+)
 
+
+def _holiday_dates_from_schedule_rows(rows: list[list[str]], year: int) -> frozenset[date]:
+    """Parse TWSE holidaySchedule rows for one Gregorian year.
+
+    Each closed session is its own row, including every day of a multi-day
+    holiday (2023-10-09 and 2023-10-10 are separate 國慶日 rows). Trading-start
+    and last-trading-day rows are not holidays. A description range such as
+    ``於1月22日至1月24日放假`` is expanded so a collapsed multi-day entry still
+    yields every closed date. Dates outside ``year`` are dropped.
+    """
     holidays: set[date] = set()
-    for row in parser.rows:
+    for row in rows:
         if len(row) < 2:
             continue
         try:
@@ -676,5 +692,42 @@ def _load_tw_market_holidays(year: int) -> frozenset[date]:
         label = " ".join(row[1:])
         if "開始交易" in label or "最後交易日" in label:
             continue
-        holidays.add(current_date)
+        if current_date.year == year:
+            holidays.add(current_date)
+        for match in _HOLIDAY_RANGE_RE.finditer(label):
+            start_month = int(match.group(1))
+            start_day = int(match.group(2))
+            end_month = int(match.group(3) or start_month)
+            end_day = int(match.group(4))
+            try:
+                cursor = date(year, start_month, start_day)
+                end = date(year, end_month, end_day)
+            except ValueError:
+                continue
+            if end < cursor or (end - cursor).days > 20:
+                continue
+            while cursor <= end:
+                holidays.add(cursor)
+                cursor += timedelta(days=1)
     return frozenset(holidays)
+
+
+def _load_tw_market_holidays(year: int) -> frozenset[date]:
+    # TWSE ignores ``queryYear`` and returns the latest published year. ``date``
+    # (YYYYMMDD) selects the requested year. A response for the wrong year must
+    # not be persisted under this year's key (#413).
+    html = fetch_text(
+        _TWSE_HOLIDAY_URL,
+        params={"response": "html", "date": f"{year}0101"},
+        headers={"User-Agent": _BROWSER_USER_AGENT},
+        timeout_seconds=8.0,
+        retries=1,
+    )
+    parser = _TableRowParser()
+    parser.feed(html)
+    holidays = _holiday_dates_from_schedule_rows(parser.rows, year)
+    if not holidays:
+        raise HttpFetchError(
+            f"TWSE holiday schedule for {year} contained no dates in that year"
+        )
+    return holidays

@@ -285,7 +285,12 @@ def test_schedule_73_symbol_universe_across_windows(monkeypatch: pytest.MonkeyPa
     assert len(done.records) == 73
     # Completed symbols are not re-fetched.
     assert len(fetches) == first_fetch_count + 23
-    assert done.status in {"completed_processing", "verified_ready", "partial"}
+    assert done.status in {
+        "completed_processing",
+        "completed_no_results",
+        "verified_ready",
+        "partial",
+    }
 
 
 def test_schedule_prefers_prior_day_incomplete_over_new_day(

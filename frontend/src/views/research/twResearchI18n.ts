@@ -407,6 +407,11 @@ const TW_RESEARCH_ROWS = [
     "已完成",
   ],
   [
+    "research.tw.phase2Execution.completedNoResults",
+    "Technical analysis finished, but no stock was analyzed.",
+    "技術分析已結束，但沒有任何股票完成分析。",
+  ],
+  [
     "research.tw.phase2Execution.failed",
     "Technical analysis failed. Review progress details before retrying.",
     "技術分析失敗。請先查看進度細節再重試。",
@@ -852,6 +857,11 @@ const TW_RESEARCH_ROWS = [
     "已驗證，可匯出",
   ],
   [
+    "research.tw.scanStatus.no_results",
+    "Finished with no analyzed stocks",
+    "已結束，沒有完成分析的股票",
+  ],
+  [
     "research.tw.scanStatus.failed",
     "Collection failed",
     "資料收集失敗",
@@ -875,6 +885,11 @@ const TW_RESEARCH_ROWS = [
     "research.tw.scanQuality.incomplete",
     "Incomplete data",
     "資料不完整",
+  ],
+  [
+    "research.tw.scanQuality.no_results",
+    "No analyzed results",
+    "沒有分析結果",
   ],
   [
     "research.tw.scanQuality.unverified",

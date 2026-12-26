@@ -140,9 +140,12 @@ def test_resume_budget_window_clears_retryable_symbols_and_allows_progress() -> 
         now=datetime(2024, 6, 28, 16, 0, tzinfo=TZ),
     )
     assert state.records["TW:2454"].rejection_reason == HISTORY_BUDGET_EXHAUSTED_REASON
+    # TW:2330 spent the last of the budget and returned only ~4 months, so it is
+    # budget-truncated too — not a finished insufficient_history result (#413).
+    assert state.records["TW:2330"].rejection_reason == HISTORY_BUDGET_EXHAUSTED_REASON
     snapshot = state.snapshot()
     assert snapshot["processedCount"] == 2
-    assert snapshot["budgetExhaustedCount"] == 1
+    assert snapshot["budgetExhaustedCount"] == 2
     assert (
         snapshot["definitiveEvaluatedCount"]
         + snapshot["unresolvedCount"]

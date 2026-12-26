@@ -75,7 +75,8 @@ class CreateScanRequest(BaseModel):
     universe: UniverseSelectorRequest = Field(default_factory=UniverseSelectorRequest)
     targetCount: Literal[10, 20] = 10
     tradingDay: str | None = None
-    maxUpstreamMonthFetches: int = Field(default=40, ge=0, le=200)
+    # Omitted → sized from the universe (41 fetches per cold symbol, #413).
+    maxUpstreamMonthFetches: int | None = Field(default=None, ge=0, le=200)
     maxEnrichmentsPerRun: int = Field(default=20, ge=0, le=200)
 
 

@@ -484,7 +484,11 @@ def test_verified_ready_with_history_exhausted_resumes(monkeypatch) -> None:
     result = drain_authorized_first_pass(user_id="owner", enabled=True, dry_run=False)
     assert resumes == ["scan_owned"]
     assert batches == ["scan_owned"]
-    assert result.outcome in {"phase2_batch_ran", "phase2_already_complete"}
+    assert result.outcome in {
+        "phase2_batch_ran",
+        "phase2_ran_and_completed",
+        "phase2_already_complete",
+    }
 
 
 def test_paused_phase2_no_work(monkeypatch) -> None:
