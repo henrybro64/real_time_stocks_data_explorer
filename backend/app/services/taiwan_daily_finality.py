@@ -14,8 +14,9 @@ outside the rolling refresh window at migration time (see migration
 Which days are trading days (for ``latest_final_trading_day`` and the
 missed-finality alert, which is anchored to the next *trading* day) comes from
 ``market_clock.is_trading_day("TW", ...)`` (cached or persisted holiday
-calendar, no network). With no known calendar every weekday counts as a
-trading day.
+calendar). An invalid persisted calendar is refetched once, with retry backoff,
+through the year-specific TWSE request. With no known calendar every weekday
+counts as a trading day.
 """
 
 from __future__ import annotations

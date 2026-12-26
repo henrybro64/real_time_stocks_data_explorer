@@ -145,7 +145,7 @@ export function deriveResearchUiStage(
   if (!run) return "select_scope";
   const phase = String(run.phase ?? "");
   const status = String(run.status ?? "");
-  const approved = String(run.gates?.candidateSelection ?? "") === "approved";
+  const approved = researchValueText(run.gates?.candidateSelection, "") === "approved";
   const phase2State = String(run.phase2Execution?.state ?? "");
   const hasPersistedFirstPass = Boolean(
     run.firstPassJobId || run.firstPassSnapshotId,
@@ -162,13 +162,7 @@ export function deriveResearchUiStage(
     ) {
       return "technical_analysis";
     }
-    if (phase === "phase1_first_pass") {
-      return hasPersistedFirstPass ? "collecting" : "select_scope";
-    }
-    if (hasPersistedFirstPass) {
-      return "collecting";
-    }
-    return "select_scope";
+    return hasPersistedFirstPass ? "collecting" : "select_scope";
   }
 
   if (
@@ -179,10 +173,10 @@ export function deriveResearchUiStage(
   ) {
     return "results";
   }
-  if (phase === "phase2_technical" || (approved && run.technicalScanId)) {
-    return "technical_analysis";
-  }
-  if (approved && phase === "awaiting_analyst_candidate_selection") {
+  if (
+    phase === "phase2_technical" ||
+    (approved && (run.technicalScanId || phase === "awaiting_analyst_candidate_selection"))
+  ) {
     return "technical_analysis";
   }
   if (phase === "awaiting_analyst_candidate_selection" || status === "gated") {
@@ -192,6 +186,19 @@ export function deriveResearchUiStage(
     return "collecting";
   }
   return "select_scope";
+}
+
+function researchFlowStageKey(stage: TwResearchUiStage): TranslationKey {
+  switch (stage) {
+    case "select_scope":
+      return "research.tw.flow.stage1";
+    case "collecting":
+      return "research.tw.flow.stage2";
+    case "awaiting_candidate_selection":
+      return "research.tw.flow.stage3";
+    default:
+      return "research.tw.flow.stage4";
+  }
 }
 
 export { formatTwStockLabel };
@@ -226,6 +233,30 @@ function workerActivity(scan: TwResearchScanSnapshot): "active" | "unknown" | "i
   return ACTIVE_SCAN_STATUSES.has(scan.status) ? "unknown" : "idle";
 }
 
+function researchValueText(value: unknown, fallback: string | number = ""): string {
+  const actual = value ?? fallback;
+  if (
+    typeof actual === "string" ||
+    typeof actual === "number" ||
+    typeof actual === "boolean" ||
+    typeof actual === "bigint"
+  ) {
+    return String(actual);
+  }
+  if (actual instanceof Error) return actual.message;
+  if (Array.isArray(actual)) {
+    return actual.map((item: unknown) => researchValueText(item)).join(",");
+  }
+  if (typeof actual === "object") {
+    try {
+      return JSON.stringify(actual) ?? "";
+    } catch {
+      return String(fallback);
+    }
+  }
+  return typeof actual === "symbol" ? actual.toString() : "";
+}
+
 /** Coerce ledger/UI values without Object's "[object Object]" stringification. */
 function displayText(value: unknown): string {
   if (typeof value === "string") return value;
@@ -256,7 +287,7 @@ function classifySelectionReasons(reasons: Record<string, unknown>): {
     if (key === "dailyOverrideIds" || key === "fundamentalWatchIds" || key === "watchIds") {
       continue;
     }
-    const text = String(value ?? "").toLowerCase();
+    const text = researchValueText(value, "").toLowerCase();
     if (
       text.includes("insufficient") ||
       text.includes("unavailable") ||
@@ -278,11 +309,12 @@ function insufficientIdsFromEvidenceText(evidenceText: string | null | undefined
   if (!evidenceText) return insufficient;
   try {
     const parsed = JSON.parse(evidenceText);
-    const records = Array.isArray(parsed?.records)
-      ? parsed.records
-      : Array.isArray(parsed?.chunk?.rows)
-        ? parsed.chunk.rows
-        : [];
+    let records = [];
+    if (Array.isArray(parsed?.records)) {
+      records = parsed.records;
+    } else if (Array.isArray(parsed?.chunk?.rows)) {
+      records = parsed.chunk.rows;
+    }
     for (const row of records) {
       const id = String(row?.stockId ?? row?.stock_id ?? "");
       if (!id) continue;
@@ -413,9 +445,7 @@ function formatDeletionCounts(counts: unknown): string {
 }
 
 function deletionFailureReasonCode(detail: string): string {
-  const codeMatch = detail.match(
-    /run_owned_requires_full_run_delete|snapshot_shared_with_other_job|snapshot_referenced_by_candidate_set|snapshot_referenced_by_research_run|scan_provenance_references_snapshot|preview_stale|legacy_unowned|worker_quiescence_timeout|deletion_in_progress/,
-  );
+  const codeMatch = /run_owned_requires_full_run_delete|snapshot_shared_with_other_job|snapshot_referenced_by_candidate_set|snapshot_referenced_by_research_run|scan_provenance_references_snapshot|preview_stale|legacy_unowned|worker_quiescence_timeout|deletion_in_progress/.exec(detail);
   return codeMatch?.[0] || "unknown";
 }
 
@@ -425,6 +455,72 @@ function workerActivityLabelKey(
   if (activity === "active") return "research.tw.workerActive";
   if (activity === "idle") return "research.tw.workerIdle";
   return "research.tw.workerUnknown";
+}
+
+function renderFrozenChipEvidence({
+  hasSnapshot,
+  query,
+  chip,
+  stockId,
+  t,
+}: {
+  hasSnapshot: boolean;
+  query: {
+    isPending: boolean;
+    isError: boolean;
+    data: unknown;
+    error: unknown;
+    refetch: () => Promise<unknown>;
+  };
+  chip: ChipEvidenceRow | undefined;
+  stockId: string;
+  t: ReturnType<typeof useLanguage>["t"];
+}) {
+  if (!hasSnapshot) {
+    return (
+      <p className="cds--helper-text-01">
+        {t("research.tw.chipEvidenceNeedSnapshot")}
+      </p>
+    );
+  }
+  if (query.isPending) {
+    return (
+      <InlineLoading
+        description={t("research.tw.chipEvidenceLoading")}
+        status="active"
+      />
+    );
+  }
+  if (query.isError && !query.data) {
+    return (
+      <RequestStateNotice
+        kind={errorToNoticeKind(query.error)}
+        scopeLabel={t("research.tw.chipEvidenceTitle")}
+        status={toApiError(query.error).status}
+        detail={describeResearchFailure(query.error)}
+        onRetry={() => {
+          void query.refetch();
+        }}
+      />
+    );
+  }
+  return (
+    <ChipEvidenceCard
+      row={
+        chip ?? {
+          stockId,
+          status: "not_fetched",
+          reason: "stock_not_in_first_pass_snapshot",
+          notBuySignal: true,
+        }
+      }
+      staleCacheBanner={
+        query.isError && query.data
+          ? { capturedAt: chip?.institutional?.capturedAt ?? null }
+          : null
+      }
+    />
+  );
 }
 
 export function TwResearchPage({
@@ -620,16 +716,16 @@ export function TwResearchPage({
       /* ignore quota / private mode */
     }
   };
-  const [pendingDeletionJobId, setPendingDeletionJobIdState] = useState<string | null>(
+  const [pendingDeletionJobId, setPendingDeletionJobId] = useState<string | null>(
     () => (typeof window === "undefined" ? null : readSession(PENDING_JOB_DELETION_KEY)),
   );
-  const [pendingFullRunDeletion, setPendingFullRunDeletionState] = useState(false);
-  const setPendingDeletionJobId = (jobId: string | null) => {
-    setPendingDeletionJobIdState(jobId);
+  const [pendingFullRunDeletion, setPendingFullRunDeletion] = useState(false);
+  const persistPendingDeletionJobId = (jobId: string | null) => {
+    setPendingDeletionJobId(jobId);
     writeSession(PENDING_JOB_DELETION_KEY, jobId);
   };
-  const setPendingFullRunDeletion = (pending: boolean) => {
-    setPendingFullRunDeletionState(pending);
+  const persistPendingFullRunDeletion = (pending: boolean) => {
+    setPendingFullRunDeletion(pending);
     writeSession(PENDING_RUN_DELETION_KEY, pending ? "1" : null);
   };
   const [confirmModal, setConfirmModal] = useState<
@@ -640,7 +736,7 @@ export function TwResearchPage({
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (readSession(PENDING_RUN_DELETION_KEY) === "1") {
-      setPendingFullRunDeletionState(true);
+      setPendingFullRunDeletion(true);
     }
   }, []);
 
@@ -743,7 +839,7 @@ export function TwResearchPage({
       setDeleteModalOpen(true);
     } catch (error) {
       const detail =
-        error instanceof Error ? error.message : String(error ?? "error");
+        error instanceof Error ? error.message : researchValueText(error, "error");
       setJobManageMessage(detail);
     } finally {
       setJobManageBusy(false);
@@ -787,18 +883,18 @@ export function TwResearchPage({
       setDeletePreview(null);
       if (result.deletionState === "requested") {
         if (deleteModalMode === "full_run") {
-          setPendingFullRunDeletion(true);
+          persistPendingFullRunDeletion(true);
           setJobManageMessage(t("research.tw.deleteFullRunRequested"));
         } else {
           setJobManageMessage(t("research.tw.deleteJobRequested"));
-          if (firstPassJobId) setPendingDeletionJobId(firstPassJobId);
+          if (firstPassJobId) persistPendingDeletionJobId(firstPassJobId);
         }
       } else if (result.deleted) {
         const countsText = formatDeletionCounts(result.counts);
         const deletedId =
           deleteModalMode === "job" ? String(firstPassJobId ?? "") : "";
-        setPendingDeletionJobId(null);
-        setPendingFullRunDeletion(false);
+        persistPendingDeletionJobId(null);
+        persistPendingFullRunDeletion(false);
         setFirstPassJobId(null);
         setFirstPassProgressText("");
         setFirstPassSnapshotId(null);
@@ -819,14 +915,14 @@ export function TwResearchPage({
             ["tw-research-first-pass-jobs", includeArchivedJobs],
             (prev: Array<Record<string, unknown>> | undefined) =>
               Array.isArray(prev)
-                ? prev.filter((job) => String(job.jobId ?? "") !== deletedId)
+                ? prev.filter((job) => researchValueText(job.jobId, "") !== deletedId)
                 : prev,
           );
           queryClient.setQueryData(
             ["tw-research-run-current"],
             (prev: Record<string, unknown> | undefined) => {
               if (!prev || typeof prev !== "object") return prev;
-              if (String(prev.firstPassJobId ?? "") !== deletedId) return prev;
+              if (researchValueText(prev.firstPassJobId, "") !== deletedId) return prev;
               return { ...prev, firstPassJobId: null };
             },
           );
@@ -887,7 +983,7 @@ export function TwResearchPage({
       invalidateJobQueries();
     } catch (error) {
       const detail =
-        error instanceof Error ? error.message : String(error ?? "error");
+        error instanceof Error ? error.message : researchValueText(error, "error");
       setJobManageMessage(detail);
     } finally {
       setJobManageBusy(false);
@@ -908,19 +1004,12 @@ export function TwResearchPage({
       invalidateJobQueries();
     } catch (error) {
       const detail =
-        error instanceof Error ? error.message : String(error ?? "error");
+        error instanceof Error ? error.message : researchValueText(error, "error");
       setJobManageMessage(detail);
       setConfirmModal(null);
     } finally {
       setJobManageBusy(false);
     }
-  };
-
-  const formatTombstoneCounts = (counts: unknown): string => {
-    if (!counts || typeof counts !== "object") return "";
-    return Object.entries(counts as Record<string, unknown>)
-      .map(([k, v]) => `${k}=${String(v)}`)
-      .join(", ");
   };
 
   useEffect(() => {
@@ -932,8 +1021,8 @@ export function TwResearchPage({
         const status = await fetchTwResearchFirstPassDeletionStatus(deletedJobId);
         if (cancelled) return;
         if (status.gone || status.outcome === "deleted") {
-          setPendingDeletionJobId(null);
-          const countsText = formatTombstoneCounts(status.counts);
+          persistPendingDeletionJobId(null);
+          const countsText = formatDeletionCounts(status.counts);
           setJobManageMessage(
             countsText
               ? t("research.tw.deleteJobGone", { counts: countsText })
@@ -957,7 +1046,7 @@ export function TwResearchPage({
           setJobManageMessage(
             t("research.tw.deleteJobFailed", {
               reason: blockerReasonText([
-                String(status.deletionError || "worker_quiescence_timeout"),
+                researchValueText(status.deletionError || "worker_quiescence_timeout"),
               ]),
             }),
           );
@@ -968,7 +1057,7 @@ export function TwResearchPage({
         // Only stop on confirmed missing job; keep polling through transient 5xx/network.
         const api = toApiError(error);
         if (!cancelled && api.status === 404) {
-          setPendingDeletionJobId(null);
+          persistPendingDeletionJobId(null);
         }
       }
     };
@@ -989,13 +1078,13 @@ export function TwResearchPage({
         const status = await fetchTwResearchRunDeletionStatus();
         if (cancelled) return;
         if (status.gone || status.outcome === "deleted") {
-          setPendingFullRunDeletion(false);
-          setPendingDeletionJobId(null);
+          persistPendingFullRunDeletion(false);
+          persistPendingDeletionJobId(null);
           setFirstPassJobId(null);
           setFirstPassProgressText("");
           setFirstPassSnapshotId(null);
           clearCandidateLocalStateAfterDeletion();
-          const countsText = formatTombstoneCounts(status.counts);
+          const countsText = formatDeletionCounts(status.counts);
           setJobManageMessage(
             countsText
               ? t("research.tw.deleteJobGone", { counts: countsText })
@@ -1008,7 +1097,7 @@ export function TwResearchPage({
           setJobManageMessage(
             t("research.tw.deleteJobFailed", {
               reason: blockerReasonText([
-                String(status.deletionError || "unknown"),
+                researchValueText(status.deletionError || "unknown"),
               ]),
             }),
           );
@@ -1018,7 +1107,7 @@ export function TwResearchPage({
       } catch (error) {
         const api = toApiError(error);
         if (!cancelled && api.status === 404) {
-          setPendingFullRunDeletion(false);
+          persistPendingFullRunDeletion(false);
         }
       }
     };
@@ -1388,15 +1477,15 @@ export function TwResearchPage({
     Boolean(candidateSetQuery.data?.stockIds) &&
     sameFirstPassSnapshot &&
     Number(candidateSetQuery.data?.version ?? 0) > pinnedCandidateVersion;
+  const scanCandidateSet = scan?.candidateProvenance?.approvedStockIds
+    ? {
+        stockIds: scan.candidateProvenance.approvedStockIds,
+        selectionReasons: {},
+      }
+    : candidateSetQuery.data;
   const watchlistCandidateSet = latestCandidateIsNewer
     ? candidateSetQuery.data
-    : (pinnedCandidateSetQuery.data ??
-      (scan?.candidateProvenance?.approvedStockIds
-        ? {
-            stockIds: scan.candidateProvenance.approvedStockIds,
-            selectionReasons: {},
-          }
-        : candidateSetQuery.data));
+    : (pinnedCandidateSetQuery.data ?? scanCandidateSet);
   const progress = progressQuery.data?.scanId === scanId ? progressQuery.data : null;
   const displayStatus = progress?.status ?? scan?.status ?? "";
   const displayProcessed = progress?.processedCount ?? scan?.processedCount ?? 0;
@@ -2337,7 +2426,7 @@ export function TwResearchPage({
             Array.isArray(result.records)
               ? (result.records as Array<Record<string, unknown>>)
               : []
-          ).filter((row) => wanted.has(String(row.stockId ?? "")));
+          ).filter((row) => wanted.has(researchValueText(row.stockId, "")));
         } catch {
           failedSymbols = [];
         }
@@ -2428,8 +2517,8 @@ export function TwResearchPage({
           String((row as { displayLabel?: string }).displayLabel ?? "") ||
           formatTwStockLabel(
             stockId,
-            String(evidence.stockName ?? (row as { stockName?: string }).stockName ?? ""),
-            String(evidence.nameStatus ?? (row as { nameStatus?: string }).nameStatus ?? ""),
+            researchValueText(evidence.stockName ?? (row as { stockName?: string }).stockName, ""),
+            researchValueText(evidence.nameStatus ?? (row as { nameStatus?: string }).nameStatus, ""),
             t("research.tw.nameUnavailable"),
           );
         return { ...row, displayLabel };
@@ -2488,15 +2577,16 @@ export function TwResearchPage({
   });
   const effectiveFirstPassDigest =
     firstPassDigest ?? firstPassManifestDigestQuery.data ?? null;
-  const approveCandidatesReason: TranslationKey | null = !firstPassSnapshotId
-    ? "research.tw.approveReason.firstPassIncomplete"
-    : !candidateIdsText.trim()
-      ? "research.tw.approveReason.needStock"
-      : !effectiveFirstPassDigest
-        ? firstPassManifestDigestQuery.isFetching
-          ? "research.tw.approveReason.loadingDigest"
-          : "research.tw.approveReason.digestError"
-        : null;
+  let approveCandidatesReason: TranslationKey | null = null;
+  if (!firstPassSnapshotId) {
+    approveCandidatesReason = "research.tw.approveReason.firstPassIncomplete";
+  } else if (!candidateIdsText.trim()) {
+    approveCandidatesReason = "research.tw.approveReason.needStock";
+  } else if (!effectiveFirstPassDigest) {
+    approveCandidatesReason = firstPassManifestDigestQuery.isFetching
+      ? "research.tw.approveReason.loadingDigest"
+      : "research.tw.approveReason.digestError";
+  }
 
   const saveCandidateSetMutation = useMutation({
     mutationFn: async () => {
@@ -2558,7 +2648,7 @@ export function TwResearchPage({
         setCandidateConflictServerIds(serverIds);
         setCandidateSetConflict(
           t("research.tw.candidateVersionConflict", {
-            version: String(latest.version ?? 0),
+            version: researchValueText(latest.version, 0),
           }),
         );
       } catch {
@@ -2629,7 +2719,7 @@ export function TwResearchPage({
   const ledgerPageStockIds = useMemo(
     () =>
       pageRows
-        .map((row) => String(row.stock_id ?? row.stockId ?? ""))
+        .map((row) => researchValueText(row.stock_id ?? row.stockId, ""))
         .filter(Boolean)
         .slice(0, 50),
     [pageRows],
@@ -2662,7 +2752,7 @@ export function TwResearchPage({
     if (!scan) return [];
     const ids: string[] = [];
     for (const row of ledger) {
-      const id = String(row.stock_id ?? row.stockId ?? "");
+      const id = researchValueText(row.stock_id ?? row.stockId, "");
       if (id) ids.push(id);
     }
     for (const list of [
@@ -2970,22 +3060,23 @@ export function TwResearchPage({
     };
   }, [batchMutationData, firstPassJobId, t]);
 
-  const firstPassBatchDisabledReason: TranslationKey | null = !firstPassJobId
-    ? "research.tw.batchDisabledNeedJob"
-    : firstPassJobIsTerminalFailed
-      ? "research.tw.batchDisabledFailed"
-      : firstPassBatchMutation.isPending
-        ? "research.tw.batchDisabledBusy"
-        : null;
+  let firstPassBatchDisabledReason: TranslationKey | null = null;
+  if (!firstPassJobId) {
+    firstPassBatchDisabledReason = "research.tw.batchDisabledNeedJob";
+  } else if (firstPassJobIsTerminalFailed) {
+    firstPassBatchDisabledReason = "research.tw.batchDisabledFailed";
+  } else if (firstPassBatchMutation.isPending) {
+    firstPassBatchDisabledReason = "research.tw.batchDisabledBusy";
+  }
 
   const progressSnapshotId = firstPassProgressQuery.data?.activeSnapshotId;
   const listedSnapshotId = selectedFirstPassJob?.activeSnapshotId;
-  const artifactSnapshotId =
-    typeof progressSnapshotId === "string" && progressSnapshotId
-      ? progressSnapshotId
-      : typeof listedSnapshotId === "string" && listedSnapshotId
-        ? listedSnapshotId
-        : null;
+  let artifactSnapshotId: string | null = null;
+  if (typeof progressSnapshotId === "string" && progressSnapshotId) {
+    artifactSnapshotId = progressSnapshotId;
+  } else if (typeof listedSnapshotId === "string" && listedSnapshotId) {
+    artifactSnapshotId = listedSnapshotId;
+  }
 
   const collectStepModel: TwResearchCollectStepModel = {
     t,
@@ -3296,13 +3387,7 @@ export function TwResearchPage({
           >
           <p className="cds--helper-text-01" data-testid="tw-research-flow-current">
             {t("research.tw.flow.currentStage")}:{" "}
-            {researchUiStage === "select_scope"
-              ? t("research.tw.flow.stage1")
-              : researchUiStage === "collecting"
-                ? t("research.tw.flow.stage2")
-                : researchUiStage === "awaiting_candidate_selection"
-                  ? t("research.tw.flow.stage3")
-                  : t("research.tw.flow.stage4")}
+            {t(researchFlowStageKey(researchUiStage))}
           </p>
                 <Stack gap={6}>
           <section
@@ -3701,13 +3786,11 @@ export function TwResearchPage({
           researchUiStage === "results" ? (
             <TechnicalResultsPanel
               results={technicalResults}
-              phase2Message={
-                viewingHistoricalTechnicalResults
-                  ? null
-                  : showPhase2ExecutionMessage
-                    ? phase2ExecutionMessage
-                    : null
-              }
+                phase2Message={
+                  !viewingHistoricalTechnicalResults && showPhase2ExecutionMessage
+                  ? phase2ExecutionMessage
+                  : null
+                }
               error={technicalResultsQuery.error}
               empty={
                 !technicalResultsQuery.isFetching && !technicalResults
@@ -3765,7 +3848,7 @@ export function TwResearchPage({
                       .map((id) => {
                         const row = ledger.find(
                           (item) =>
-                            String(item.stockId ?? item.stock_id ?? "") === id,
+                            researchValueText(item.stockId ?? item.stock_id, "") === id,
                         );
                         const monthly = row?.monthly as { passStatus?: string } | undefined;
                         const daily = row?.daily as {
@@ -3803,7 +3886,7 @@ export function TwResearchPage({
                             </TableCell>
                             <TableCell>{String(monthly?.passStatus ?? "—")}</TableCell>
                             <TableCell>{String(dailyValue ?? "—")}</TableCell>
-                            <TableCell>{String(stageValue ?? "—")}</TableCell>
+                            <TableCell>{researchValueText(stageValue, "—")}</TableCell>
                             <TableCell data-testid={`tw-research-watchlist-reason-${id}`}>
                               {watchlistReasonLabel(watchlistReasonById.get(id), t)}
                             </TableCell>
@@ -3813,50 +3896,13 @@ export function TwResearchPage({
                             <TableRow>
                               <TableCell colSpan={7}>
                                 <div data-testid={`tw-research-watchlist-detail-${id}`}>
-                                  {!pinnedFirstPassSnapshotId ? (
-                                    <p className="cds--helper-text-01">
-                                      {t("research.tw.chipEvidenceNeedSnapshot")}
-                                    </p>
-                                  ) : frozenWatchlistChipQuery.isPending ? (
-                                    <InlineLoading
-                                      description={t("research.tw.chipEvidenceLoading")}
-                                      status="active"
-                                    />
-                                  ) : frozenWatchlistChipQuery.isError &&
-                                    !frozenWatchlistChipQuery.data ? (
-                                    <RequestStateNotice
-                                      kind={errorToNoticeKind(frozenWatchlistChipQuery.error)}
-                                      scopeLabel={t("research.tw.chipEvidenceTitle")}
-                                      status={toApiError(frozenWatchlistChipQuery.error).status}
-                                      detail={describeResearchFailure(
-                                        frozenWatchlistChipQuery.error,
-                                      )}
-                                      onRetry={() => {
-                                        void frozenWatchlistChipQuery.refetch();
-                                      }}
-                                    />
-                                  ) : (
-                                    <ChipEvidenceCard
-                                      row={
-                                        frozenWatchlistChipByStockId.get(id) ?? {
-                                          stockId: id,
-                                          status: "not_fetched",
-                                          reason: "stock_not_in_first_pass_snapshot",
-                                          notBuySignal: true,
-                                        }
-                                      }
-                                      staleCacheBanner={
-                                        frozenWatchlistChipQuery.isError &&
-                                        frozenWatchlistChipQuery.data
-                                          ? {
-                                              capturedAt:
-                                                frozenWatchlistChipByStockId.get(id)?.institutional
-                                                  ?.capturedAt ?? null,
-                                            }
-                                          : null
-                                      }
-                                    />
-                                  )}
+                                  {renderFrozenChipEvidence({
+                                    hasSnapshot: Boolean(pinnedFirstPassSnapshotId),
+                                    query: frozenWatchlistChipQuery,
+                                    chip: frozenWatchlistChipByStockId.get(id),
+                                    stockId: id,
+                                    t,
+                                  })}
                                   <pre
                                     className="cds--body-compact-01"
                                     style={{ whiteSpace: "pre-wrap", margin: 0 }}
@@ -4179,46 +4225,13 @@ export function TwResearchPage({
                         <TableRow>
                           <TableCell colSpan={10}>
                             <div data-testid={`tw-research-detail-${stockId}`}>
-                              {!pinnedFirstPassSnapshotId ? (
-                                <p className="cds--helper-text-01">
-                                  {t("research.tw.chipEvidenceNeedSnapshot")}
-                                </p>
-                              ) : frozenPageChipQuery.isPending ? (
-                                <InlineLoading
-                                  description={t("research.tw.chipEvidenceLoading")}
-                                  status="active"
-                                />
-                              ) : frozenPageChipQuery.isError && !frozenPageChipQuery.data ? (
-                                <RequestStateNotice
-                                  kind={errorToNoticeKind(frozenPageChipQuery.error)}
-                                  scopeLabel={t("research.tw.chipEvidenceTitle")}
-                                  status={toApiError(frozenPageChipQuery.error).status}
-                                  detail={describeResearchFailure(frozenPageChipQuery.error)}
-                                  onRetry={() => {
-                                    void frozenPageChipQuery.refetch();
-                                  }}
-                                />
-                              ) : (
-                                <ChipEvidenceCard
-                                  row={
-                                    frozenChipByStockId.get(stockId) ?? {
-                                      stockId,
-                                      status: "not_fetched",
-                                      reason: "stock_not_in_first_pass_snapshot",
-                                      notBuySignal: true,
-                                    }
-                                  }
-                                  staleCacheBanner={
-                                    frozenPageChipQuery.isError && frozenPageChipQuery.data
-                                      ? {
-                                          capturedAt:
-                                            frozenChipByStockId.get(stockId)?.institutional
-                                              ?.capturedAt ?? null,
-                                        }
-                                      : null
-                                  }
-                                />
-                              )}
+                              {renderFrozenChipEvidence({
+                                hasSnapshot: Boolean(pinnedFirstPassSnapshotId),
+                                query: frozenPageChipQuery,
+                                chip: frozenChipByStockId.get(stockId),
+                                stockId: stockId,
+                                t,
+                              })}
                               <pre
                                 className="cds--body-compact-01"
                                 style={{ whiteSpace: "pre-wrap", margin: 0 }}

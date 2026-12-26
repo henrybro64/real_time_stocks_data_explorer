@@ -139,7 +139,8 @@ def test_contract_marks_enrichment_fields_and_reuses_closed_issues() -> None:
     assert "macd_kd_daily" in names
     assert "institutional_net_buys_5d" in names
     joined = " ".join(contract.notes)
-    assert "#269" in joined and "#272" in joined
+    assert "#269" in joined
+    assert "#272" in joined
 
 
 def test_scan_batches_paginate_and_never_reject_for_missing_theme() -> None:

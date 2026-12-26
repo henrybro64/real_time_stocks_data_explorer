@@ -298,6 +298,116 @@ def market_ohlcv_ready_for_trading_day(
     return False
 
 
+def _empty_schedule_result(
+    outcome: ScheduleOutcome,
+    day: str,
+    notes: tuple[str, ...],
+    *,
+    dry_run: bool = False,
+) -> ScheduleRunResult:
+    return ScheduleRunResult(
+        outcome=outcome,
+        trading_day=day,
+        scan_id=None,
+        status=None,
+        quality_status=None,
+        batches_run=0,
+        enrich_batches_run=0,
+        resumed=False,
+        notes=notes,
+        dry_run=dry_run,
+    )
+
+
+def _acquire_schedule_tick_lock(
+    scan_service: TwResearchScanService,
+    *,
+    day: str,
+    lock_name: str,
+    tick_token: str,
+) -> tuple[Any | None, ScheduleRunResult | None]:
+    repo = None
+    # Durable schedule ticks must hold the PostgreSQL tick lock. Never fall
+    # through to uncoordinated work when persist=True (#330 Fix 1).
+    if getattr(scan_service, "_persist", True):
+        try:
+            from app.repositories.tw_research_repository import tw_research_repository
+
+            repo = tw_research_repository
+            if not repo.is_available():
+                return None, _empty_schedule_result(
+                    "deferred_lock",
+                    day,
+                    ("schedule_coordination_unavailable",),
+                )
+            claimed = repo.claim_schedule_tick_lock(
+                lock_name=lock_name,
+                owner_token=tick_token,
+                lease_seconds=SCHEDULE_TICK_LEASE_SECONDS,
+            )
+            if not claimed.get("acquired"):
+                return None, _empty_schedule_result(
+                    "deferred_lock",
+                    day,
+                    ("schedule_tick_lock_held",),
+                )
+            return repo, None
+        except Exception:  # noqa: BLE001 — fail closed on coordination errors
+            logger.exception("tw_research schedule tick lock failed")
+            return None, _empty_schedule_result("failed", day, ("schedule_tick_lock_error",))
+
+    return None, None
+
+
+def _release_schedule_tick_lock(repo: Any, lock_name: str, tick_token: str) -> None:
+    try:
+        repo.release_schedule_tick_lock(
+            lock_name=lock_name,
+            owner_token=tick_token,
+        )
+    except Exception:  # noqa: BLE001 — lease expiry recovers
+        logger.warning(
+            "tw_research schedule tick lock release failed",
+            exc_info=True,
+        )
+
+
+def _schedule_preflight_result(
+    *,
+    enabled: bool,
+    dry_run: bool,
+    day: str,
+    skip: Any,
+    trading_day: str | None,
+    notes: list[str],
+    limits: tuple[int, int, int],
+) -> ScheduleRunResult | None:
+    if not enabled:
+        return _empty_schedule_result(
+            "skipped_disabled", day, ("schedule_disabled",), dry_run=dry_run
+        )
+
+    if skip is not None and trading_day is None:
+        if skip == "skipped_data_not_ready":
+            return _empty_schedule_result(skip, day, (skip,), dry_run=dry_run)
+        notes.append(skip)
+
+    if dry_run:
+        max_batches, max_enrich_batches, target_count = limits
+        return _empty_schedule_result(
+            "dry_run",
+            day,
+            (
+                "dry_run_plan",
+                f"max_batches={max_batches}",
+                f"max_enrich_batches={max_enrich_batches}",
+                f"target_count={target_count}",
+            ),
+            dry_run=True,
+        )
+    return None
+
+
 def run_scheduled_research(
     *,
     user_id: str,
@@ -319,54 +429,17 @@ def run_scheduled_research(
     day, skip = resolve_schedule_trading_day(
         now=now, override=trading_day, allow_holiday_fetch=allow_holiday_fetch
     )
-    if not enabled:
-        return ScheduleRunResult(
-            outcome="skipped_disabled",
-            trading_day=day,
-            scan_id=None,
-            status=None,
-            quality_status=None,
-            batches_run=0,
-            enrich_batches_run=0,
-            resumed=False,
-            notes=("schedule_disabled",),
-            dry_run=dry_run,
-        )
-
-    if skip is not None and trading_day is None:
-        if skip == "skipped_data_not_ready":
-            return ScheduleRunResult(
-                outcome=skip,
-                trading_day=day,
-                scan_id=None,
-                status=None,
-                quality_status=None,
-                batches_run=0,
-                enrich_batches_run=0,
-                resumed=False,
-                notes=(skip,),
-                dry_run=dry_run,
-            )
-        notes.append(skip)
-
-    if dry_run:
-        return ScheduleRunResult(
-            outcome="dry_run",
-            trading_day=day,
-            scan_id=None,
-            status=None,
-            quality_status=None,
-            batches_run=0,
-            enrich_batches_run=0,
-            resumed=False,
-            notes=(
-                "dry_run_plan",
-                f"max_batches={max_batches}",
-                f"max_enrich_batches={max_enrich_batches}",
-                f"target_count={target_count}",
-            ),
-            dry_run=True,
-        )
+    preflight = _schedule_preflight_result(
+        enabled=enabled,
+        dry_run=dry_run,
+        day=day,
+        skip=skip,
+        trading_day=trading_day,
+        notes=notes,
+        limits=(max_batches, max_enrich_batches, target_count),
+    )
+    if preflight is not None:
+        return preflight
 
     scan_service = service or tw_research_scan_service
     # Post-close OHLCV readiness for *creating* today's work. Backlog for prior
@@ -387,61 +460,11 @@ def run_scheduled_research(
 
     tick_token = uuid4().hex
     lock_name = f"schedule:{user_id}:starter_preset:{CALCULATION_VERSION}:t{target_count}"
-    lock_held = False
-    repo = None
-    # Durable schedule ticks must hold the PostgreSQL tick lock. Never fall
-    # through to uncoordinated work when persist=True (#330 Fix 1).
-    if getattr(scan_service, "_persist", True):
-        try:
-            from app.repositories.tw_research_repository import tw_research_repository
-
-            repo = tw_research_repository
-            if not repo.is_available():
-                return ScheduleRunResult(
-                    outcome="deferred_lock",
-                    trading_day=day,
-                    scan_id=None,
-                    status=None,
-                    quality_status=None,
-                    batches_run=0,
-                    enrich_batches_run=0,
-                    resumed=False,
-                    notes=("schedule_coordination_unavailable",),
-                    dry_run=False,
-                )
-            claimed = repo.claim_schedule_tick_lock(
-                lock_name=lock_name,
-                owner_token=tick_token,
-                lease_seconds=SCHEDULE_TICK_LEASE_SECONDS,
-            )
-            if not claimed.get("acquired"):
-                return ScheduleRunResult(
-                    outcome="deferred_lock",
-                    trading_day=day,
-                    scan_id=None,
-                    status=None,
-                    quality_status=None,
-                    batches_run=0,
-                    enrich_batches_run=0,
-                    resumed=False,
-                    notes=("schedule_tick_lock_held",),
-                    dry_run=False,
-                )
-            lock_held = True
-        except Exception:  # noqa: BLE001 — fail closed on coordination errors
-            logger.exception("tw_research schedule tick lock failed")
-            return ScheduleRunResult(
-                outcome="failed",
-                trading_day=day,
-                scan_id=None,
-                status=None,
-                quality_status=None,
-                batches_run=0,
-                enrich_batches_run=0,
-                resumed=False,
-                notes=("schedule_tick_lock_error",),
-                dry_run=False,
-            )
+    repo, lock_error = _acquire_schedule_tick_lock(
+        scan_service, day=day, lock_name=lock_name, tick_token=tick_token
+    )
+    if lock_error is not None:
+        return lock_error
 
     try:
         return _run_scheduled_research_locked(
@@ -456,26 +479,26 @@ def run_scheduled_research(
             now=now,
             notes=notes,
             tick_deadline_seconds=tick_deadline_seconds,
-            lock_name=lock_name if lock_held else None,
-            tick_token=tick_token if lock_held else None,
-            repo=repo if lock_held else None,
+            lease=_ScheduleTickLease(
+                lock_name=lock_name if repo is not None else None,
+                tick_token=tick_token if repo is not None else None,
+                repo=repo,
+            ),
             market_data_skip=skip if skip == "skipped_market_data_not_ready" else None,
         )
     finally:
-        if lock_held and repo is not None:
-            try:
-                repo.release_schedule_tick_lock(
-                    lock_name=lock_name,
-                    owner_token=tick_token,
-                )
-            except Exception:  # noqa: BLE001 — lease expiry recovers
-                logger.warning(
-                    "tw_research schedule tick lock release failed",
-                    exc_info=True,
-                )
+        if repo is not None:
+            _release_schedule_tick_lock(repo, lock_name, tick_token)
 
 
-def _run_scheduled_research_locked(
+@dataclass(frozen=True)
+class _ScheduleTickLease:
+    lock_name: str | None
+    tick_token: str | None
+    repo: Any
+
+
+def _run_scheduled_research_locked(  # NOSONAR(S3776) pre-existing scheduler lease and batch branches
     *,
     scan_service: TwResearchScanService,
     user_id: str,
@@ -488,11 +511,10 @@ def _run_scheduled_research_locked(
     now: datetime | None,
     notes: list[str],
     tick_deadline_seconds: int,
-    lock_name: str | None,
-    tick_token: str | None,
-    repo: Any,
+    lease: _ScheduleTickLease,
     market_data_skip: ScheduleOutcome | None,
 ) -> ScheduleRunResult:
+    lock_name, tick_token, repo = lease.lock_name, lease.tick_token, lease.repo
     selector = UniverseSelector(mode="starter_preset")
     universe_version = UNIVERSE_PRESET_VERSION
     started = time.monotonic()
@@ -885,15 +907,11 @@ def _classify_outcome(
     pending = pending_enrichment_ids(state)
     if state.status == "verified_ready" and state.active_snapshot_id and not pending:
         return "verified_ready"
-    if state.status == "verified_ready" and pending:
+    if state.status in {"verified_ready", "completed_processing"} and pending:
         if enrichment_budget_remaining(state) <= 0:
             return "enrichment_budget_exhausted"
         return "enrichment_partial"
     if state.status == "completed_processing":
-        if pending:
-            if enrichment_budget_remaining(state) <= 0:
-                return "enrichment_budget_exhausted"
-            return "enrichment_partial"
         return "technically_complete"
     if state.status == "budget_exhausted":
         return "budget_exhausted"
@@ -906,7 +924,7 @@ def _classify_outcome(
     return "partial"
 
 
-def _select_scan_for_tick(
+def _load_durable_schedule_candidates(
     service: TwResearchScanService,
     *,
     user_id: str,
@@ -914,21 +932,8 @@ def _select_scan_for_tick(
     universe_version: str,
     calculation_version: str,
     target_count: int,
-    now: datetime | None,
-) -> dict[str, Any] | None:
-    """Prefer oldest backlog with remaining work; else reuse preferred-day scan.
-
-    A preferred-day scan that is already complete (no remaining technical or
-    enrichment work) is still returned so the tick reports idempotent completion
-    instead of creating a duplicate same-day scan.
-    """
-    current = now or datetime.now(TAIPEI)
-    if current.tzinfo is None:
-        current = current.replace(tzinfo=TAIPEI)
-    else:
-        current = current.astimezone(TAIPEI)
-    min_day = (current.date() - timedelta(days=SCHEDULE_BACKLOG_MAX_CALENDAR_DAYS)).isoformat()
-
+    min_day: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     candidates: list[dict[str, Any]] = []
     preferred_day_row: dict[str, Any] | None = None
     if getattr(service, "_persist", True):
@@ -964,33 +969,28 @@ def _select_scan_for_tick(
         except Exception:  # noqa: BLE001
             logger.warning("tw_research schedule scan selection failed", exc_info=True)
 
-    if not candidates:
-        # Durable selection already applied target/universe/calculation filters.
-        # Only fall back to process/list memory when PostgreSQL is unavailable so
-        # a target-10 row cannot satisfy a target-20 tick (or version skew).
-        use_memory_fallback = not getattr(service, "_persist", True)
-        if getattr(service, "_persist", True):
-            try:
-                from app.repositories.tw_research_repository import tw_research_repository
+    return candidates, preferred_day_row
 
-                use_memory_fallback = not tw_research_repository.is_available()
-            except Exception:  # noqa: BLE001
-                use_memory_fallback = False
-        if use_memory_fallback:
-            mem = _find_reusable_scan_memory(
-                service,
-                user_id=user_id,
-                preferred_day=preferred_day,
-                # Preferred day itself is always eligible; backlog window only
-                # bounds older incomplete days.
-                min_trading_day=min(min_day, preferred_day),
-                universe_version=universe_version,
-                calculation_version=calculation_version,
-                target_count=target_count,
-            )
-            if mem is not None:
-                candidates.append(mem)
 
+def _schedule_memory_fallback_enabled(service: TwResearchScanService) -> bool:
+    # Durable selection already applied target/universe/calculation filters.
+    # Only fall back to process/list memory when PostgreSQL is unavailable so
+    # a target-10 row cannot satisfy a target-20 tick (or version skew).
+    if not getattr(service, "_persist", True):
+        return True
+    try:
+        from app.repositories.tw_research_repository import tw_research_repository
+
+        return not tw_research_repository.is_available()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _choose_schedule_candidate(
+    service: TwResearchScanService,
+    candidates: list[dict[str, Any]],
+    preferred_day: str,
+) -> dict[str, Any] | None:
     first_done: dict[str, Any] | None = None
     for candidate in candidates:
         scan_id = candidate.get("scan_id") or candidate.get("scanId")
@@ -1007,18 +1007,114 @@ def _select_scan_for_tick(
         if state.trading_day == preferred_day and first_done is None:
             first_done = {"scan_id": state.scan_id, "status": state.status}
 
+    return first_done
+
+
+def _reusable_preferred_day_scan(
+    service: TwResearchScanService, preferred_day_row: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    if preferred_day_row is None:
+        return None
+    scan_id = preferred_day_row.get("scan_id") or preferred_day_row.get("scanId")
+    if not scan_id:
+        return None
+    state = service.get_scan(str(scan_id))
+    if state is not None and state.status != "failed":
+        return {"scan_id": state.scan_id, "status": state.status}
+    return None
+
+
+def _select_scan_for_tick(
+    service: TwResearchScanService,
+    *,
+    user_id: str,
+    preferred_day: str,
+    universe_version: str,
+    calculation_version: str,
+    target_count: int,
+    now: datetime | None,
+) -> dict[str, Any] | None:
+    """Prefer oldest backlog with remaining work; else reuse preferred-day scan.
+
+    A preferred-day scan that is already complete (no remaining technical or
+    enrichment work) is still returned so the tick reports idempotent completion
+    instead of creating a duplicate same-day scan.
+    """
+    current = now or datetime.now(TAIPEI)
+    current = (
+        current.replace(tzinfo=TAIPEI)
+        if current.tzinfo is None
+        else current.astimezone(TAIPEI)
+    )
+    min_day = (current.date() - timedelta(days=SCHEDULE_BACKLOG_MAX_CALENDAR_DAYS)).isoformat()
+
+    candidates, preferred_day_row = _load_durable_schedule_candidates(
+        service,
+        user_id=user_id,
+        preferred_day=preferred_day,
+        universe_version=universe_version,
+        calculation_version=calculation_version,
+        target_count=target_count,
+        min_day=min_day,
+    )
+
+    if not candidates and _schedule_memory_fallback_enabled(service):
+        mem = _find_reusable_scan_memory(
+            service,
+            user_id=user_id,
+            preferred_day=preferred_day,
+            # Preferred day itself is always eligible; backlog window only
+            # bounds older incomplete days.
+            min_trading_day=min(min_day, preferred_day),
+            universe_version=universe_version,
+            calculation_version=calculation_version,
+            target_count=target_count,
+        )
+        if mem is not None:
+            candidates.append(mem)
+
+    first_done = _choose_schedule_candidate(service, candidates, preferred_day)
+
     if first_done is not None:
         return first_done
 
     # Preferred-day row may be complete and therefore absent from incomplete
     # backlog status filtering — still reuse it to avoid duplicate creates.
-    if preferred_day_row is not None:
-        scan_id = preferred_day_row.get("scan_id") or preferred_day_row.get("scanId")
-        if scan_id:
-            state = service.get_scan(str(scan_id))
-            if state is not None and state.status != "failed":
-                return {"scan_id": state.scan_id, "status": state.status}
-    return None
+    return _reusable_preferred_day_scan(service, preferred_day_row)
+
+
+def _memory_scan_matches(
+    item: dict[str, Any],
+    *,
+    preferred_day: str,
+    min_trading_day: str,
+    universe_version: str,
+    calculation_version: str,
+    target_count: int,
+) -> bool:
+    trading = str(item.get("tradingDay") or item.get("trading_day") or "")
+    mode = item.get("selectorMode") or (item.get("selector_json") or {}).get("mode")
+    if mode != "starter_preset":
+        return False
+    status = str(item.get("status") or "")
+    if status == "failed" or status not in INCOMPLETE_SCHEDULE_STATUSES:
+        return False
+    if trading < min_trading_day or trading > preferred_day:
+        return False
+    item_universe = str(
+        item.get("universeVersion") or item.get("universe_version") or ""
+    )
+    item_calculation = str(
+        item.get("calculationVersion") or item.get("calculation_version") or ""
+    )
+    item_target = int(item.get("targetCount") or item.get("target_count") or 0)
+    pairs = (
+        (item_universe, universe_version),
+        (item_calculation, calculation_version),
+    )
+    if any(actual and actual != expected for actual, expected in pairs):
+        return False
+    return not item_target or item_target == int(target_count)
 
 
 def _find_reusable_scan_memory(
@@ -1037,30 +1133,17 @@ def _find_reusable_scan_memory(
         return None
     incomplete: list[tuple[str, dict[str, Any]]] = []
     for item in scans:
+        if not _memory_scan_matches(
+            item,
+            preferred_day=preferred_day,
+            min_trading_day=min_trading_day,
+            universe_version=universe_version,
+            calculation_version=calculation_version,
+            target_count=target_count,
+        ):
+            continue
         trading = str(item.get("tradingDay") or item.get("trading_day") or "")
-        mode = item.get("selectorMode") or (item.get("selector_json") or {}).get("mode")
-        if mode != "starter_preset":
-            continue
         status = str(item.get("status") or "")
-        if status == "failed":
-            continue
-        if trading < min_trading_day or trading > preferred_day:
-            continue
-        if status not in INCOMPLETE_SCHEDULE_STATUSES:
-            continue
-        item_universe = str(
-            item.get("universeVersion") or item.get("universe_version") or ""
-        )
-        item_calculation = str(
-            item.get("calculationVersion") or item.get("calculation_version") or ""
-        )
-        item_target = int(item.get("targetCount") or item.get("target_count") or 0)
-        if item_universe and item_universe != universe_version:
-            continue
-        if item_calculation and item_calculation != calculation_version:
-            continue
-        if item_target and item_target != int(target_count):
-            continue
         incomplete.append(
             (
                 trading,

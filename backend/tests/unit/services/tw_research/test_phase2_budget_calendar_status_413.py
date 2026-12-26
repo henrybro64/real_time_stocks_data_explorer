@@ -23,6 +23,8 @@ from app.services.tw_research.constants import (
 )
 from app.services.tw_research.first_pass_drain import drain_authorized_first_pass
 from app.services.tw_research.research_run import research_run_store
+from app.services.daily_price_history_service import HistoryFetchStats
+from app.services.tw_research import scan as scan_module
 from app.services.tw_research.scan import TwResearchScanService
 from app.services.tw_research.universe import UniverseSelector
 from tests.support import stock_record
@@ -136,6 +138,12 @@ def test_two_cold_stocks_budget_40_labels_second_budget_exhausted(monkeypatch) -
         del limit
         take = min(need[stock.id], max(0, max_month_fetches))
         need[stock.id] -= take
+        scan_module._LAST_HISTORY_FETCH_STATS.set(
+            HistoryFetchStats(
+                months_attempted=take,
+                stopped_budget_exhausted=need[stock.id] > 0,
+            )
+        )
         return _month_candles(take) if take else [], take
 
     catalog = _catalog("TW:1815", "TW:5274")

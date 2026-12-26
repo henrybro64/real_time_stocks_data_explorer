@@ -12,7 +12,7 @@ import json
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 from app.repositories.tw_research_repository import tw_research_repository
 from app.services.tw_research.first_pass import FirstPassBatchResult, dedupe_stock_ids
@@ -132,6 +132,68 @@ def persist_first_pass_batch(
     )
 
 
+def _candidate_selection_reasons(
+    deduped: list[str],
+    daily_override_ids: list[str] | None,
+    selection_reasons: dict[str, Any] | None,
+) -> tuple[list[str], dict[str, Any]]:
+    overrides = dedupe_stock_ids(daily_override_ids or [])
+    override_rejected = [sid for sid in overrides if sid not in set(deduped)]
+    if override_rejected:
+        raise CandidateSetValidationError(
+            f"daily_override_ids_outside_candidate_set:{','.join(override_rejected[:8])}"
+        )
+    reasons = dict(selection_reasons or {})
+    if overrides:
+        reasons["dailyOverrideIds"] = overrides
+    return overrides, reasons
+
+
+def _candidate_persistence_notes(notes: list[str] | None, overrides: list[str]) -> list[str]:
+    result = list(notes or []) + [
+        "Analyst/manual compute subset only — not a Notion report list.",
+        "Changing selection creates a new version; historical sets remain.",
+    ]
+    if overrides:
+        result.append(
+            "dailyOverrideIds allow bounded daily MACD/KD despite monthly fail (#338)."
+        )
+    return result
+
+
+def _raise_candidate_persistence_error(
+    exc: ValueError, repo: Any, user_id: str, expected_version: int
+) -> NoReturn:
+    if "version_mismatch" in str(exc):
+        latest = repo.latest_candidate_set(user_id)
+        raise CandidateSetConflict(
+            reason="version_mismatch",
+            current_version=int(latest["version"]) if latest else 0,
+            expected_version=expected_version,
+        ) from exc
+    raise CandidateSetValidationError(str(exc)) from exc
+
+
+def _submitted_candidate_set_dict(saved: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "candidateSetId": saved["candidate_set_id"],
+        "version": saved["version"],
+        "firstPassSnapshotId": saved["first_pass_snapshot_id"],
+        "firstPassDigest": saved["first_pass_digest"],
+        "stockIds": list(saved["stock_ids"]),
+        "origin": saved["origin"],
+        "selectionReasons": dict(saved["selection_reasons"]),
+        "dailyOverrideIds": list(
+            (saved["selection_reasons"] or {}).get("dailyOverrideIds") or []
+        ),
+        "decisionDate": saved["decision_date"],
+        "notes": list(saved["notes"]),
+        "createdAt": saved["created_at"],
+        "durable": True,
+        "notNotionReportList": True,
+    }
+
+
 def submit_candidate_set(
     *,
     user_id: str,
@@ -169,15 +231,9 @@ def submit_candidate_set(
             f"stock_ids_outside_first_pass_universe:{','.join(rejected[:8])}"
         )
 
-    overrides = dedupe_stock_ids(daily_override_ids or [])
-    override_rejected = [sid for sid in overrides if sid not in set(deduped)]
-    if override_rejected:
-        raise CandidateSetValidationError(
-            f"daily_override_ids_outside_candidate_set:{','.join(override_rejected[:8])}"
-        )
-    reasons = dict(selection_reasons or {})
-    if overrides:
-        reasons["dailyOverrideIds"] = overrides
+    overrides, reasons = _candidate_selection_reasons(
+        deduped, daily_override_ids, selection_reasons
+    )
 
     candidate_set_id = f"cs_{uuid.uuid4().hex[:24]}"
     try:
@@ -191,46 +247,12 @@ def submit_candidate_set(
             origin=origin,
             selection_reasons=reasons,
             decision_date=decision_date,
-            notes=list(notes or [])
-            + [
-                "Analyst/manual compute subset only — not a Notion report list.",
-                "Changing selection creates a new version; historical sets remain.",
-            ]
-            + (
-                [
-                    "dailyOverrideIds allow bounded daily MACD/KD despite monthly fail (#338)."
-                ]
-                if overrides
-                else []
-            ),
+            notes=_candidate_persistence_notes(notes, overrides),
         )
     except ValueError as exc:
-        if "version_mismatch" in str(exc):
-            latest = repo.latest_candidate_set(user_id)
-            raise CandidateSetConflict(
-                reason="version_mismatch",
-                current_version=int(latest["version"]) if latest else 0,
-                expected_version=expected_version,
-            ) from exc
-        raise CandidateSetValidationError(str(exc)) from exc
+        _raise_candidate_persistence_error(exc, repo, user_id, expected_version)
 
-    return {
-        "candidateSetId": saved["candidate_set_id"],
-        "version": saved["version"],
-        "firstPassSnapshotId": saved["first_pass_snapshot_id"],
-        "firstPassDigest": saved["first_pass_digest"],
-        "stockIds": list(saved["stock_ids"]),
-        "origin": saved["origin"],
-        "selectionReasons": dict(saved["selection_reasons"]),
-        "dailyOverrideIds": list(
-            (saved["selection_reasons"] or {}).get("dailyOverrideIds") or []
-        ),
-        "decisionDate": saved["decision_date"],
-        "notes": list(saved["notes"]),
-        "createdAt": saved["created_at"],
-        "durable": True,
-        "notNotionReportList": True,
-    }
+    return _submitted_candidate_set_dict(saved)
 
 
 def submit_candidate_set_for_research_run(
@@ -257,25 +279,12 @@ def submit_candidate_set_for_research_run(
         raise ResearchMembershipUnavailable("candidate_set_store_unavailable")
 
     deduped = dedupe_stock_ids(stock_ids)
-    overrides = dedupe_stock_ids(daily_override_ids or [])
-    override_rejected = [sid for sid in overrides if sid not in set(deduped)]
-    if override_rejected:
-        raise CandidateSetValidationError(
-            f"daily_override_ids_outside_candidate_set:{','.join(override_rejected[:8])}"
-        )
-    reasons = dict(selection_reasons or {})
-    if overrides:
-        reasons["dailyOverrideIds"] = overrides
+    overrides, reasons = _candidate_selection_reasons(
+        deduped, daily_override_ids, selection_reasons
+    )
 
     candidate_set_id = f"cs_{uuid.uuid4().hex[:24]}"
-    persist_notes = list(notes or []) + [
-        "Analyst/manual compute subset only — not a Notion report list.",
-        "Changing selection creates a new version; historical sets remain.",
-    ] + (
-        ["dailyOverrideIds allow bounded daily MACD/KD despite monthly fail (#338)."]
-        if overrides
-        else []
-    )
+    persist_notes = _candidate_persistence_notes(notes, overrides)
     try:
         result = repo.approve_candidate_set_for_research_run(
             user_id=user_id,
@@ -291,38 +300,12 @@ def submit_candidate_set_for_research_run(
             _fail_after_candidate_flush=_fail_after_candidate_flush,
         )
     except ValueError as exc:
-        if "version_mismatch" in str(exc):
-            latest = repo.latest_candidate_set(user_id)
-            raise CandidateSetConflict(
-                reason="version_mismatch",
-                current_version=int(latest["version"]) if latest else 0,
-                expected_version=expected_version,
-            ) from exc
-        if str(exc) == "first_pass_digest_mismatch":
-            raise CandidateSetValidationError("first_pass_digest_mismatch") from exc
-        if str(exc).startswith("stock_ids_outside_first_pass_universe:"):
-            raise CandidateSetValidationError(str(exc)) from exc
-        raise CandidateSetValidationError(str(exc)) from exc
+        _raise_candidate_persistence_error(exc, repo, user_id, expected_version)
 
     saved = result["candidate_set"]
-    return {
-        "candidateSetId": saved["candidate_set_id"],
-        "version": saved["version"],
-        "firstPassSnapshotId": saved["first_pass_snapshot_id"],
-        "firstPassDigest": saved["first_pass_digest"],
-        "stockIds": list(saved["stock_ids"]),
-        "origin": saved["origin"],
-        "selectionReasons": dict(saved["selection_reasons"]),
-        "dailyOverrideIds": list(
-            (saved["selection_reasons"] or {}).get("dailyOverrideIds") or []
-        ),
-        "decisionDate": saved["decision_date"],
-        "notes": list(saved["notes"]),
-        "createdAt": saved["created_at"],
-        "durable": True,
-        "notNotionReportList": True,
-        "approvalOutcome": result.get("outcome"),
-    }
+    response = _submitted_candidate_set_dict(saved)
+    response["approvalOutcome"] = result.get("outcome")
+    return response
 
 
 def _candidate_set_api_dict(saved: dict[str, Any]) -> dict[str, Any]:
@@ -380,35 +363,13 @@ def get_candidate_set(
     return _candidate_set_api_dict(saved)
 
 
-def create_technical_scan_from_candidate_set(
+def _load_approved_candidate_set(
+    repository: Any,
     *,
     user_id: str,
-    expected_version: int | None = None,
-    candidate_set_id: str | None = None,
-    target_count: int = 10,
-    trading_day: str | None = None,
-    max_upstream_month_fetches: int | None = None,
-    max_enrichments_per_run: int | None = None,
-    daily_override_ids: list[str] | None = None,
-    research_run_id: str | None = None,
-    repository: Any | None = None,
-    scan_service: Any | None = None,
-) -> dict[str, Any]:
-    """Create a monthly/daily MACD/KD scan from an approved candidate set (#336).
-
-    Consumes only the explicitly selected candidate IDs. Rejects the operation
-    when catalog resolution would silently drop or add membership. Does not
-    publish Notion report recommendations.
-    """
-    from app.services.tw_research.constants import (
-        CALCULATION_VERSION_MONTHLY_FIRST,
-        DEFAULT_MAX_ENRICHMENTS_PER_RUN,
-        MONTHLY_FIRST_DAILY_CONTINUATION_POLICY,
-        STAGE_ORDER_MONTHLY_FIRST,
-    )
-    from app.services.tw_research.scan import TwResearchDurableStoreError, tw_research_scan_service
-    from app.services.tw_research.universe import UniverseSelector, resolve_universe
-
+    expected_version: int | None,
+    candidate_set_id: str | None,
+) -> tuple[Any, dict[str, Any], list[str]]:
     repo = repository or tw_research_repository
     if not repo.is_available():
         raise ResearchMembershipUnavailable("candidate_set_store_unavailable")
@@ -462,12 +423,10 @@ def create_technical_scan_from_candidate_set(
             },
         )
 
-    approved = dedupe_stock_ids(stock_ids)
-    service = scan_service or tw_research_scan_service
-    stock_resolver = getattr(service, "_stock_loader", None)
-    selector = UniverseSelector(mode="stock_ids", stock_ids=tuple(approved))
-    # Single authoritative catalog resolution for this candidate set.
-    resolved = resolve_universe(selector, stock_resolver=stock_resolver)
+    return repo, saved, stock_ids
+
+
+def _validate_candidate_universe(approved: list[str], resolved: Any) -> list[str]:
     resolved_ids = list(resolved.stock_ids)
     approved_set = set(approved)
     resolved_set = set(resolved_ids)
@@ -488,6 +447,53 @@ def create_technical_scan_from_candidate_set(
                 "unexpectedAdditions": unexpected,
             },
         )
+
+    return resolved_ids
+
+
+def create_technical_scan_from_candidate_set(
+    *,
+    user_id: str,
+    expected_version: int | None = None,
+    candidate_set_id: str | None = None,
+    target_count: int = 10,
+    trading_day: str | None = None,
+    max_upstream_month_fetches: int | None = None,
+    max_enrichments_per_run: int | None = None,
+    daily_override_ids: list[str] | None = None,
+    research_run_id: str | None = None,
+    repository: Any | None = None,
+    scan_service: Any | None = None,
+) -> dict[str, Any]:
+    """Create a monthly/daily MACD/KD scan from an approved candidate set (#336).
+
+    Consumes only the explicitly selected candidate IDs. Rejects the operation
+    when catalog resolution would silently drop or add membership. Does not
+    publish Notion report recommendations.
+    """
+    from app.services.tw_research.constants import (
+        CALCULATION_VERSION_MONTHLY_FIRST,
+        DEFAULT_MAX_ENRICHMENTS_PER_RUN,
+        MONTHLY_FIRST_DAILY_CONTINUATION_POLICY,
+        STAGE_ORDER_MONTHLY_FIRST,
+    )
+    from app.services.tw_research.scan import tw_research_scan_service
+    from app.services.tw_research.universe import UniverseSelector, resolve_universe
+
+    repo, saved, stock_ids = _load_approved_candidate_set(
+        repository,
+        user_id=user_id,
+        expected_version=expected_version,
+        candidate_set_id=candidate_set_id,
+    )
+
+    approved = dedupe_stock_ids(stock_ids)
+    service = scan_service or tw_research_scan_service
+    stock_resolver = getattr(service, "_stock_loader", None)
+    selector = UniverseSelector(mode="stock_ids", stock_ids=tuple(approved))
+    # Single authoritative catalog resolution for this candidate set.
+    resolved = resolve_universe(selector, stock_resolver=stock_resolver)
+    resolved_ids = _validate_candidate_universe(approved, resolved)
 
     # Freeze the validated membership (canonical resolved order) before persist.
     frozen_selector = UniverseSelector(
@@ -558,29 +564,27 @@ def create_technical_scan_from_candidate_set(
         ),
         "Not a Notion report list — final report selection remains external.",
     ]
-    try:
-        state = service.create_scan(
-            frozen_selector,
-            target_count=target_count,
-            trading_day=effective_trading_day,
-            # None → scan sizes the budget from the candidate count (#413).
-            max_upstream_month_fetches=max_upstream_month_fetches,
-            max_enrichments_per_run=(
-                DEFAULT_MAX_ENRICHMENTS_PER_RUN
-                if max_enrichments_per_run is None
-                else max_enrichments_per_run
-            ),
-            user_id=user_id,
-            extra_notes=extra_notes,
-            candidate_provenance=provenance,
-            # Pass the already-validated resolution — create_scan must not
-            # re-resolve against a possibly mutated catalog.
-            resolved_universe=resolved,
-            calculation_version=CALCULATION_VERSION_MONTHLY_FIRST,
-        )
-    except TwResearchDurableStoreError:
-        # Fail closed — never return a scan without durable provenance.
-        raise
+    # Fail closed — a durable store error propagates, so no scan is returned
+    # without durable provenance.
+    state = service.create_scan(
+        frozen_selector,
+        target_count=target_count,
+        trading_day=effective_trading_day,
+        # None → scan sizes the budget from the candidate count (#413).
+        max_upstream_month_fetches=max_upstream_month_fetches,
+        max_enrichments_per_run=(
+            DEFAULT_MAX_ENRICHMENTS_PER_RUN
+            if max_enrichments_per_run is None
+            else max_enrichments_per_run
+        ),
+        user_id=user_id,
+        extra_notes=extra_notes,
+        candidate_provenance=provenance,
+        # Pass the already-validated resolution — create_scan must not
+        # re-resolve against a possibly mutated catalog.
+        resolved_universe=resolved,
+        calculation_version=CALCULATION_VERSION_MONTHLY_FIRST,
+    )
 
     return {
         "scan": state,
@@ -592,6 +596,39 @@ def create_technical_scan_from_candidate_set(
         "candidateProvenance": provenance,
         "notNotionReportList": True,
     }
+
+
+def _matches_local_candidate_scan(
+    state: Any,
+    *,
+    user_id: str,
+    candidate_set_id: str,
+    candidate_set_version: int,
+    trading_day: str,
+    calculation_version: str,
+    wanted_overrides: list[str],
+) -> bool:
+    if getattr(state, "user_id", None) != user_id:
+        return False
+    if str(getattr(state, "trading_day", "")) != str(trading_day):
+        return False
+    if str(getattr(state, "calculation_version", "")) != str(calculation_version):
+        return False
+    if getattr(state, "status", None) == "failed":
+        return False
+    provenance = getattr(state, "candidate_provenance", None) or {}
+    if str(provenance.get("candidateSetId") or "") != str(candidate_set_id):
+        return False
+    if int(provenance.get("candidateSetVersion") or -1) != int(candidate_set_version):
+        return False
+    overrides = sorted(
+        {
+            str(item).upper()
+            for item in (provenance.get("dailyOverrideIds") or [])
+            if item
+        }
+    )
+    return overrides == wanted_overrides
 
 
 def _find_existing_candidate_scan(
@@ -626,27 +663,14 @@ def _find_existing_candidate_scan(
     scans = getattr(service, "_scans", None)
     if isinstance(scans, dict):
         for state in scans.values():
-            if getattr(state, "user_id", None) != user_id:
-                continue
-            if str(getattr(state, "trading_day", "")) != str(trading_day):
-                continue
-            if str(getattr(state, "calculation_version", "")) != str(calculation_version):
-                continue
-            if getattr(state, "status", None) == "failed":
-                continue
-            provenance = getattr(state, "candidate_provenance", None) or {}
-            if str(provenance.get("candidateSetId") or "") != str(candidate_set_id):
-                continue
-            if int(provenance.get("candidateSetVersion") or -1) != int(candidate_set_version):
-                continue
-            overrides = sorted(
-                {
-                    str(item).upper()
-                    for item in (provenance.get("dailyOverrideIds") or [])
-                    if item
-                }
-            )
-            if overrides != wanted_overrides:
-                continue
-            return state
+            if _matches_local_candidate_scan(
+                state,
+                user_id=user_id,
+                candidate_set_id=candidate_set_id,
+                candidate_set_version=candidate_set_version,
+                trading_day=trading_day,
+                calculation_version=calculation_version,
+                wanted_overrides=wanted_overrides,
+            ):
+                return state
     return None

@@ -22,6 +22,17 @@ class ReferenceSnapshotRepository(SessionBoundRepository):
                 return None
             return dict(row.payload), row.updated_at
 
+    def list_keys(self, prefix: str) -> list[str]:
+        session_factory = self._session_factory()
+        with session_factory() as session:
+            return list(
+                session.execute(
+                    select(ReferenceSnapshot.cache_key)
+                    .where(ReferenceSnapshot.cache_key.startswith(prefix, autoescape=True))
+                    .order_by(ReferenceSnapshot.cache_key)
+                ).scalars()
+            )
+
     def put_payload(self, cache_key: str, payload: dict) -> None:
         session_factory = self._session_factory()
         with session_factory() as session:

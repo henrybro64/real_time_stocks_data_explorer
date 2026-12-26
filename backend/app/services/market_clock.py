@@ -88,10 +88,18 @@ def is_trading_day(
         if not allow_holiday_fetch:
             holidays = _tw_holiday_success.get(current_date.year)
             # A missing calendar must not start a TWSE request on this path.
-            if holidays is None:
+            if holidays is None or not _valid_tw_holiday_calendar(
+                current_date.year, holidays
+            ):
                 return True
             return current_date not in holidays
-        return current_date not in _tw_market_holidays(current_date.year)
+        year = current_date.year
+        holidays = _tw_market_holidays(year)
+        if not holidays and _holiday_needs_repair(year):
+            # A persisted legacy calendar held foreign-year dates or was empty.
+            # Repair it through the year-specific TWSE request (#413).
+            holidays = refresh_tw_market_holidays(year)
+        return current_date not in holidays
     raise KeyError(market)
 
 
@@ -522,17 +530,26 @@ _tw_holiday_refreshing: set[int] = set()
 
 def _clear_tw_market_holiday_cache() -> None:
     with _tw_holiday_lock:
+        from app.services.reference_data_store import _invalid_holiday_years
+
+        _invalid_holiday_years.clear()
         _tw_holiday_success.clear()
         _tw_holiday_success_at.clear()
         _tw_holiday_retry_after.clear()
         _tw_holiday_refreshing.clear()
 
 
+def _valid_tw_holiday_calendar(year: int, holidays: frozenset[date]) -> bool:
+    return bool(holidays) and all(day.year == year for day in holidays)
+
+
 def tw_holiday_calendar_known(year: int) -> bool:
-    """True when a TW holiday calendar for ``year`` is in memory or on disk."""
-    if year in _tw_holiday_success:
+    """True when a valid TW holiday calendar for ``year`` is in memory or on disk."""
+    cached = _tw_holiday_success.get(year)
+    if cached is not None and _valid_tw_holiday_calendar(year, cached):
         return True
-    return _load_persisted_holidays(year) is not None
+    loaded = _load_persisted_holidays(year)
+    return loaded is not None and _valid_tw_holiday_calendar(year, loaded[0])
 
 
 def ensure_tw_holiday_calendars_loaded(years: list[int] | tuple[int, ...] | set[int]) -> bool:
@@ -591,14 +608,14 @@ def preload_tw_holiday_calendars(
 def _tw_market_holidays(year: int) -> frozenset[date]:
     """Return the cached or persisted calendar. This path does not call TWSE."""
     cached = _tw_holiday_success.get(year)
-    if cached is not None:
+    if cached is not None and _valid_tw_holiday_calendar(year, cached):
         return cached
     with _tw_holiday_lock:
         cached = _tw_holiday_success.get(year)
-        if cached is not None:
+        if cached is not None and _valid_tw_holiday_calendar(year, cached):
             return cached
         loaded = _load_persisted_holidays(year)
-        if loaded is None:
+        if loaded is None or not _valid_tw_holiday_calendar(year, loaded[0]):
             return frozenset()
         holidays, updated_at = loaded
         _tw_holiday_success[year] = holidays
@@ -607,11 +624,35 @@ def _tw_market_holidays(year: int) -> frozenset[date]:
         return holidays
 
 
+def _holiday_refresh_fallback(year: int) -> frozenset[date]:
+    """Record a failed fetch and retain the last valid calendar."""
+    with _tw_holiday_lock:
+        _tw_holiday_refreshing.discard(year)
+        _tw_holiday_retry_after[year] = monotonic() + _TW_HOLIDAY_FAILURE_RETRY_SECONDS
+        cached = _tw_holiday_success.get(year)
+        if cached is not None and _valid_tw_holiday_calendar(year, cached):
+            return cached
+    # Memory was empty (restart). Keep the last persisted calendar (#413).
+    loaded = _load_persisted_holidays(year)
+    if loaded is None or not _valid_tw_holiday_calendar(year, loaded[0]):
+        return frozenset()
+    holidays, updated_at = loaded
+    with _tw_holiday_lock:
+        _tw_holiday_success[year] = holidays
+        age_seconds = max(
+            0.0, (datetime.now(timezone.utc) - updated_at).total_seconds()
+        )
+        _tw_holiday_success_at[year] = monotonic() - age_seconds
+    return holidays
+
+
 def refresh_tw_market_holidays(year: int) -> frozenset[date]:
     """Fetch the TWSE holiday page, keep the previous calendar on failure, and persist it."""
     now_mono = monotonic()
     with _tw_holiday_lock:
         cached = _tw_holiday_success.get(year)
+        if cached is not None and not _valid_tw_holiday_calendar(year, cached):
+            cached = None
         cached_at = _tw_holiday_success_at.get(year)
         if (
             cached is not None
@@ -628,24 +669,7 @@ def refresh_tw_market_holidays(year: int) -> frozenset[date]:
         holidays = _load_tw_market_holidays(year)
     except HttpFetchError:
         logger.warning("Failed to fetch TWSE holiday schedule for %s", year)
-        with _tw_holiday_lock:
-            _tw_holiday_refreshing.discard(year)
-            _tw_holiday_retry_after[year] = monotonic() + _TW_HOLIDAY_FAILURE_RETRY_SECONDS
-            cached = _tw_holiday_success.get(year)
-            if cached is not None:
-                return cached
-        # Memory was empty (restart). Keep the last persisted calendar (#413).
-        loaded = _load_persisted_holidays(year)
-        if loaded is None:
-            return frozenset()
-        holidays, updated_at = loaded
-        with _tw_holiday_lock:
-            _tw_holiday_success[year] = holidays
-            age_seconds = max(
-                0.0, (datetime.now(timezone.utc) - updated_at).total_seconds()
-            )
-            _tw_holiday_success_at[year] = monotonic() - age_seconds
-        return holidays
+        return _holiday_refresh_fallback(year)
     with _tw_holiday_lock:
         _tw_holiday_refreshing.discard(year)
         _tw_holiday_retry_after.pop(year, None)
@@ -661,6 +685,12 @@ def _load_persisted_holidays(year: int) -> tuple[frozenset[date], datetime] | No
     return load_holiday_snapshot(year)
 
 
+def _holiday_needs_repair(year: int) -> bool:
+    from app.services.reference_data_store import holiday_snapshot_needs_repair
+
+    return year in _tw_holiday_success or holiday_snapshot_needs_repair(year)
+
+
 def _save_persisted_holidays(year: int, holidays: frozenset[date]) -> None:
     from app.services.reference_data_store import save_holiday_snapshot
 
@@ -670,6 +700,32 @@ def _save_persisted_holidays(year: int, holidays: frozenset[date]) -> None:
 _HOLIDAY_RANGE_RE = re.compile(
     r"(?:於)?\s*(\d{1,2})月(\d{1,2})日至(?:(\d{1,2})月)?(\d{1,2})日"
 )
+
+
+def _is_makeup_work_range(label: str, start: int, end: int) -> bool:
+    """True when a description range refers to makeup work days (補行上班)."""
+    clause_start = max(label.rfind(sep, 0, start) for sep in "，,。；;") + 1
+    ends = [pos for sep in "，,。；;" if (pos := label.find(sep, end)) != -1]
+    clause_end = min(ends) if ends else len(label)
+    clause = label[clause_start:clause_end]
+    return "補行上班" in clause or "補班" in clause
+
+
+def _description_range_dates(label: str, match: re.Match[str], year: int) -> list[date]:
+    """Expand one closure range from a holiday description."""
+    if _is_makeup_work_range(label, match.start(), match.end()):
+        return []
+    start_month = int(match.group(1))
+    end_month = int(match.group(3) or start_month)
+    try:
+        start = date(year, start_month, int(match.group(2)))
+        end = date(year, end_month, int(match.group(4)))
+    except ValueError:
+        return []
+    span = (end - start).days
+    if span < 0 or span > 20:
+        return []
+    return [start + timedelta(days=offset) for offset in range(span + 1)]
 
 
 def _holiday_dates_from_schedule_rows(rows: list[list[str]], year: int) -> frozenset[date]:
@@ -692,23 +748,11 @@ def _holiday_dates_from_schedule_rows(rows: list[list[str]], year: int) -> froze
         label = " ".join(row[1:])
         if "開始交易" in label or "最後交易日" in label:
             continue
-        if current_date.year == year:
-            holidays.add(current_date)
+        if current_date.year != year:
+            continue
+        holidays.add(current_date)
         for match in _HOLIDAY_RANGE_RE.finditer(label):
-            start_month = int(match.group(1))
-            start_day = int(match.group(2))
-            end_month = int(match.group(3) or start_month)
-            end_day = int(match.group(4))
-            try:
-                cursor = date(year, start_month, start_day)
-                end = date(year, end_month, end_day)
-            except ValueError:
-                continue
-            if end < cursor or (end - cursor).days > 20:
-                continue
-            while cursor <= end:
-                holidays.add(cursor)
-                cursor += timedelta(days=1)
+            holidays.update(_description_range_dates(label, match, year))
     return frozenset(holidays)
 
 

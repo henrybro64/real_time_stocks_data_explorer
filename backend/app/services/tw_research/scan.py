@@ -23,7 +23,7 @@ import logging
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, time as dt_time, timezone
 from inspect import Parameter, signature
 from threading import Event, Lock, Thread
@@ -1424,9 +1424,10 @@ class TwResearchScanService:
         budget_blocked = (
             months_used == 0 and remaining_budget <= 0 and not candles
         ) or (not candles and remaining_after <= 0 and months_used == 0)
-        # This symbol spent the rest of the scan's month-fetch budget. A short
-        # series after that is budget truncation, not a short listing (#413).
-        history_budget_truncated = remaining_budget > 0 and months_used >= remaining_budget
+        # The loader reports whether missing months were left unfetched (#413).
+        history_budget_truncated = bool(
+            fetch_stats is not None and fetch_stats.stopped_budget_exhausted
+        )
         first_bar = completed[0].time[:10] if completed else None
         last_bar = completed[-1].time[:10] if completed else None
         history_provenance = daily_price_history_service.resolve_history_provenance(
@@ -1517,13 +1518,18 @@ class TwResearchScanService:
             coverage={"daily": daily_coverage_payload},
         )
         monthly_coverage_ok = False
-        if (
-            history_budget_truncated
-            and len(assemble_monthly_candles(completed, now=now))
-            < MIN_MONTHLY_BARS_FOR_MACD_KD
-        ):
-            record.rejection_reason = HISTORY_BUDGET_EXHAUSTED_REASON
-            record.readiness = "rejected"
+        # A definitive daily failure does not need monthly evaluation.
+        deferred = _deferred_budget_record(
+            record,
+            candles=candles,
+            completed=completed,
+            now=now,
+            truncated=history_budget_truncated and daily.pass_status != "fail",
+            blocked=False,
+        )
+        if deferred is not None:
+            record.rejection_reason = deferred.rejection_reason
+            record.readiness = deferred.readiness
             return record, monthly_coverage_ok
         if daily.pass_status == "pass":
             if budget_blocked and not candles:
@@ -1587,48 +1593,27 @@ class TwResearchScanService:
         del daily_coverage
         override_ids = _daily_override_ids(state)
 
-        if budget_blocked and not candles:
-            record = SymbolScanRecord(
+        deferred = _deferred_budget_record(
+            SymbolScanRecord(
                 stock_id=stock_id,
                 stage="rejected",
                 readiness="rejected",
                 technical_stage=TECHNICAL_STAGE_DEFERRED,
                 stock_name=display_name,
                 name_status=name_status,
-                rejection_reason=HISTORY_BUDGET_EXHAUSTED_REASON,
                 checkpoint=checkpoint.as_tuple(),
                 coverage={"daily": daily_coverage_payload},
-            )
-            return record, False
+            ),
+            candles=candles,
+            completed=completed,
+            now=now,
+            truncated=history_budget_truncated,
+            blocked=budget_blocked,
+        )
+        if deferred is not None:
+            return deferred, False
 
         monthly_bars = assemble_monthly_candles(completed, now=now)
-        if (
-            history_budget_truncated
-            and len(monthly_bars) < MIN_MONTHLY_BARS_FOR_MACD_KD
-        ):
-            # Partial history because the fetch budget ran out. Keep the symbol
-            # resumable; do not call it insufficient_history (#413).
-            record = SymbolScanRecord(
-                stock_id=stock_id,
-                stage="rejected",
-                readiness="rejected",
-                technical_stage=TECHNICAL_STAGE_DEFERRED,
-                stock_name=display_name,
-                name_status=name_status,
-                rejection_reason=HISTORY_BUDGET_EXHAUSTED_REASON,
-                checkpoint=checkpoint.as_tuple(),
-                coverage={
-                    "monthly": {
-                        "ok": False,
-                        "reason": HISTORY_BUDGET_EXHAUSTED_REASON,
-                        "barCount": len(monthly_bars),
-                        "missingTradingDays": [],
-                    },
-                    "daily": daily_coverage_payload,
-                },
-            )
-            return record, False
-
         monthly = monthly_macd_kd_snapshot(candles, market="TW", now=now)
         from app.services.tw_research.coverage import monthly_series_verified
 
@@ -1850,11 +1835,7 @@ class TwResearchScanService:
     def _refresh_status_locked(self, state: ScanState) -> None:
         if state.status == "failed":
             return
-        budget_symbols_remain = any(
-            record.rejection_reason == HISTORY_BUDGET_EXHAUSTED_REASON
-            for record in state.records.values()
-        )
-        if budget_symbols_remain:
+        if _has_budget_exhausted_symbols(state):
             # Cursor may have passed a truncated symbol; the scan stays resumable.
             state.status = "budget_exhausted"
         elif state.cursor >= len(state.stock_ids):
@@ -1867,6 +1848,10 @@ class TwResearchScanService:
         elif state.status not in {"partial", "failed"}:
             state.status = "running"
 
+        state.quality_status = self._quality_status_for(state)
+
+    @staticmethod
+    def _quality_status_for(state: ScanState) -> QualityStatus:
         verified = sum(
             1
             for record in state.records.values()
@@ -1885,34 +1870,33 @@ class TwResearchScanService:
         )
         # Scan-level verified_ready is reserved for successful immutable finalize.
         if state.active_snapshot_id and state.status == "verified_ready":
-            state.quality_status = "verified_ready"
+            quality = "verified_ready"
         elif state.status == "completed_no_results":
-            state.quality_status = "completed_no_results"
+            quality = "completed_no_results"
         elif state.status in {"completed_processing", "budget_exhausted"}:
             # Finalize-eligible; incompletes are labeled via sourceCompleteness.
-            state.quality_status = (
+            quality = (
                 "source_incomplete" if incomplete else "technically_qualified"
             )
         elif incomplete:
-            state.quality_status = "source_incomplete"
+            quality = "source_incomplete"
         elif qualified or verified:
-            state.quality_status = "technically_qualified"
+            quality = "technically_qualified"
         else:
-            state.quality_status = "processed"
+            quality = "processed"
+
+        return quality
 
     def _maybe_finalize(
         self, state: ScanState, *, allow_verified_refresh: bool = False
     ) -> None:
         if not self._persist:
             return
-        if state.status in {"budget_exhausted", "completed_no_results"}:
-            return
-        if any(
-            record.rejection_reason == HISTORY_BUDGET_EXHAUSTED_REASON
-            for record in state.records.values()
+        if (
+            state.status in {"budget_exhausted", "completed_no_results"}
+            or _has_budget_exhausted_symbols(state)
+            or _scan_analyzed_count(state) == 0
         ):
-            return
-        if _scan_analyzed_count(state) == 0:
             return
         publishable_status = {
             "completed_processing",
@@ -2841,19 +2825,57 @@ def _daily_override_ids(state: ScanState) -> set[str]:
     return set()
 
 
+def _has_budget_exhausted_symbols(state: ScanState) -> bool:
+    return any(
+        record.rejection_reason == HISTORY_BUDGET_EXHAUSTED_REASON
+        for record in state.records.values()
+    )
+
+
+def _deferred_budget_record(
+    base: SymbolScanRecord,
+    *,
+    candles: list[CandleRecord],
+    completed: list[CandleRecord],
+    now: datetime,
+    truncated: bool,
+    blocked: bool,
+) -> SymbolScanRecord | None:
+    """Build a resumable result when the fetch budget left history incomplete."""
+    coverage = dict(base.coverage or {})
+    if not (blocked and not candles):
+        if not truncated:
+            return None
+        monthly_count = len(assemble_monthly_candles(completed, now=now))
+        if monthly_count >= MIN_MONTHLY_BARS_FOR_MACD_KD:
+            return None
+        coverage["monthly"] = {
+            "ok": False,
+            "reason": HISTORY_BUDGET_EXHAUSTED_REASON,
+            "barCount": monthly_count,
+            "missingTradingDays": [],
+        }
+    return replace(
+        base,
+        stage="rejected",
+        readiness="rejected",
+        technical_stage=TECHNICAL_STAGE_DEFERRED,
+        rejection_reason=HISTORY_BUDGET_EXHAUSTED_REASON,
+        daily=None,
+        coverage=coverage,
+    )
+
+
 def _scan_analyzed_count(state: ScanState) -> int:
     """Symbols whose monthly or daily indicators were actually calculated."""
     count = 0
     for record in state.records.values():
         if record.rejection_reason == HISTORY_BUDGET_EXHAUSTED_REASON:
             continue
-        monthly = record.monthly or {}
-        daily = record.daily or {}
-        if (
-            monthly.get("quality") == "ok"
-            or daily.get("quality") == "ok"
-            or monthly.get("passStatus") in {"pass", "fail"}
-            or daily.get("passStatus") in {"pass", "fail"}
+        frames = (record.monthly or {}, record.daily or {})
+        if any(
+            frame.get("quality") == "ok" or frame.get("passStatus") in {"pass", "fail"}
+            for frame in frames
         ):
             count += 1
     return count
