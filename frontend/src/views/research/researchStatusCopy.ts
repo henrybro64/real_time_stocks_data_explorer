@@ -616,6 +616,7 @@ export type TechnicalScanPlainStatusKey =
   | "waiting_retry"
   | "budget_exhausted"
   | "processed_not_verified"
+  | "no_results"
   | "verified"
   | "failed";
 
@@ -635,6 +636,7 @@ export function technicalScanPlainStatusKey(
   if (value === "partial" || value === "deferred") return "waiting_retry";
   if (value === "budget_exhausted") return "budget_exhausted";
   if (value === "completed_processing") return "processed_not_verified";
+  if (value === "completed_no_results") return "no_results";
   if (value === "verified_ready") return "verified";
   if (value === "failed") return "failed";
   return "paused";
@@ -646,6 +648,7 @@ export type TechnicalScanQualityPlainKey =
   | "attempted"
   | "partial"
   | "incomplete"
+  | "no_results"
   | "unverified";
 
 export function technicalScanQualityPlainKey(
@@ -653,6 +656,7 @@ export function technicalScanQualityPlainKey(
 ): TechnicalScanQualityPlainKey {
   const value = String(qualityStatus ?? "").trim().toLowerCase();
   if (value === "verified_ready") return "verified";
+  if (value === "completed_no_results") return "no_results";
   if (value === "complete_attempted") return "attempted";
   if (value === "processed" || value === "partial") return "partial";
   if (value === "source_incomplete" || value === "incomplete") return "incomplete";

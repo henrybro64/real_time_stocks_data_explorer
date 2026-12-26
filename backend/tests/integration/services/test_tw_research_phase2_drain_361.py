@@ -193,7 +193,11 @@ def test_phase2_drain_advances_persisted_scan_rows(db_session, monkeypatch) -> N
         batch_size=2,
         time_budget_seconds=60,
     )
-    assert result.outcome in {"phase2_batch_ran", "phase2_already_complete"}
+    assert result.outcome in {
+        "phase2_batch_ran",
+        "phase2_ran_and_completed",
+        "phase2_already_complete",
+    }
     assert result.technical_scan_id == state.scan_id
 
     after = service.get_scan(state.scan_id)
@@ -214,6 +218,7 @@ def test_phase2_drain_advances_persisted_scan_rows(db_session, monkeypatch) -> N
     )
     assert again.outcome in {
         "phase2_batch_ran",
+        "phase2_ran_and_completed",
         "phase2_lease_held",
         "phase2_already_complete",
     }
@@ -279,7 +284,11 @@ def test_phase2_budget_exhausted_resumes_across_ticks(db_session, monkeypatch) -
         batch_size=2,
         time_budget_seconds=60,
     )
-    assert tick1.outcome in {"phase2_batch_ran", "phase2_already_complete"}
+    assert tick1.outcome in {
+        "phase2_batch_ran",
+        "phase2_ran_and_completed",
+        "phase2_already_complete",
+    }
     assert "budget_window_resumed" in tick1.notes
     after1 = service.get_scan(state.scan_id)
     assert after1 is not None
@@ -297,6 +306,7 @@ def test_phase2_budget_exhausted_resumes_across_ticks(db_session, monkeypatch) -
     )
     assert tick2.outcome in {
         "phase2_batch_ran",
+        "phase2_ran_and_completed",
         "phase2_already_complete",
         "phase2_lease_held",
         "phase2_no_progress",
@@ -304,7 +314,7 @@ def test_phase2_budget_exhausted_resumes_across_ticks(db_session, monkeypatch) -
     }
     after2 = service.get_scan(state.scan_id)
     assert after2 is not None
-    if tick2.outcome == "phase2_batch_ran":
+    if tick2.outcome in {"phase2_batch_ran", "phase2_ran_and_completed"}:
         assert int(after2.cursor or 0) > cursor_mid
     else:
         assert int(after2.cursor or 0) >= cursor_mid
@@ -425,7 +435,11 @@ def test_phase2_pause_then_resume_integration(db_session, monkeypatch) -> None:
         batch_size=2,
         time_budget_seconds=60,
     )
-    assert resumed.outcome in {"phase2_batch_ran", "phase2_already_complete"}
+    assert resumed.outcome in {
+        "phase2_batch_ran",
+        "phase2_ran_and_completed",
+        "phase2_already_complete",
+    }
     after = service.get_scan(state.scan_id)
     assert after is not None
     assert after.cursor > 0

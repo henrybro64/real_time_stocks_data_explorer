@@ -217,7 +217,7 @@ def schedule_has_remaining_work(state: ScanState) -> bool:
         return True
     if state.status in {"queued", "running", "partial", "budget_exhausted"}:
         return True
-    if state.status in {"completed_processing", "verified_ready"}:
+    if state.status in {"completed_processing", "completed_no_results", "verified_ready"}:
         pending = pending_enrichment_ids(state)
         if not pending:
             return False
@@ -742,7 +742,11 @@ def _run_scheduled_research_locked(
             if state.status == "budget_exhausted":
                 notes.append("budget_exhausted_stop")
                 break
-            if state.status in {"completed_processing", "verified_ready"}:
+            if state.status in {
+                "completed_processing",
+                "completed_no_results",
+                "verified_ready",
+            }:
                 break
 
         while (
@@ -897,7 +901,7 @@ def _classify_outcome(
         return "created_scan"
     if existing is not None and batches_run == 0 and enrich_batches_run == 0 and not resumed:
         return "reused_scan"
-    if state.status in {"completed_processing", "verified_ready"}:
+    if state.status in {"completed_processing", "completed_no_results", "verified_ready"}:
         return "completed_window"
     return "partial"
 

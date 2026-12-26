@@ -474,11 +474,13 @@ describe("technicalScanPlainStatusKey / technicalScanQualityPlainKey", () => {
       "processed_not_verified",
     );
     expect(technicalScanPlainStatusKey("verified_ready")).toBe("verified");
+    expect(technicalScanPlainStatusKey("completed_no_results")).toBe("no_results");
     expect(technicalScanPlainStatusKey("failed")).toBe("failed");
   });
 
   it("maps scan quality without treating complete_attempted as verified", () => {
     expect(technicalScanQualityPlainKey("verified_ready")).toBe("verified");
+    expect(technicalScanQualityPlainKey("completed_no_results")).toBe("no_results");
     expect(technicalScanQualityPlainKey("complete_attempted")).toBe("attempted");
     expect(technicalScanQualityPlainKey("processed")).toBe("partial");
     expect(technicalScanQualityPlainKey("partial")).toBe("partial");

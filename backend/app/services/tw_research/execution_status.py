@@ -442,6 +442,10 @@ def classify_phase2_execution(
         state = "failed"
         blocker = "phase2_failed"
         next_action = "inspect_errors_or_retry"
+    elif scan_status == "completed_no_results":
+        state = "completed_no_results"
+        blocker = "no_analyzed_results"
+        next_action = "review_progress"
     elif complete:
         # Authoritative completion wins over a stale budget lastOutcome (#361/#362).
         state = "completed"
@@ -526,7 +530,12 @@ def classify_phase2_execution(
             if available or blocker is None:
                 blocker = "phase2_scheduling_paused"
             next_action = "poll_progress"
-        elif state not in {"completed", "failed", "waiting_for_budget_window"}:
+        elif state not in {
+            "completed",
+            "completed_no_results",
+            "failed",
+            "waiting_for_budget_window",
+        }:
             state = "paused"
             blocker = "phase2_paused"
             next_action = "resume_phase2_drain"

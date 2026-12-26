@@ -122,6 +122,7 @@ _JOB_TERMINAL = frozenset(
 _SCAN_TERMINAL = frozenset(
     {
         "completed_processing",
+        "completed_no_results",
         "verified_ready",
         "failed",
         "budget_exhausted",
@@ -1560,6 +1561,14 @@ class ResearchRunStore:
             run.dimensions["monthlyTechnical"] = "cancelled"
             if "technical_scan_cancelled" not in run.notes:
                 run.append_note("technical_scan_cancelled")
+            return
+        if status == "completed_no_results":
+            # Terminal, but nothing was analyzed — do not call this evidence-ready.
+            run.phase = "awaiting_analyst_report_decision"
+            run.status = "gated"
+            run.dimensions["monthlyTechnical"] = "completed_no_results"
+            run.dimensions["dailyTechnical"] = "completed_no_results"
+            run.gates["reportDecision"] = "awaiting_analyst"
             return
         if status in {"completed_processing", "verified_ready"}:
             run.phase = "awaiting_analyst_report_decision"

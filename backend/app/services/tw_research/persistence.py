@@ -485,8 +485,9 @@ def finalize_verified_snapshot(
     if state.status not in {
         "completed_processing",
         "verified_ready",
-        "budget_exhausted",
     }:
+        return None
+    if _analyzed_record_count(state) == 0:
         return None
     if getattr(state, "quality_status", None) not in {
         "technically_qualified",
@@ -589,6 +590,26 @@ def finalize_verified_snapshot(
         if hasattr(stored["finalized_at"], "isoformat")
         else str(stored["finalized_at"]),
     }
+
+
+def _analyzed_record_count(state: ScanState) -> int:
+    """Symbols with a completed monthly or daily indicator calculation."""
+    from app.services.tw_research.constants import HISTORY_BUDGET_EXHAUSTED_REASON
+
+    count = 0
+    for record in state.records.values():
+        if record.rejection_reason == HISTORY_BUDGET_EXHAUSTED_REASON:
+            continue
+        monthly = record.monthly or {}
+        daily = record.daily or {}
+        if (
+            monthly.get("quality") == "ok"
+            or daily.get("quality") == "ok"
+            or monthly.get("passStatus") in {"pass", "fail"}
+            or daily.get("passStatus") in {"pass", "fail"}
+        ):
+            count += 1
+    return count
 
 
 def mark_persist_failure(state: ScanState, reason: str) -> None:

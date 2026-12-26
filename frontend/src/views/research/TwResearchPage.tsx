@@ -1778,6 +1778,8 @@ export function TwResearchPage({
         return t("research.tw.phase2Execution.waitingForRetry");
       case "completed":
         return t("research.tw.phase2Execution.completed");
+      case "completed_no_results":
+        return t("research.tw.phase2Execution.completedNoResults");
       case "failed":
         return t("research.tw.phase2Execution.failed");
       default:
