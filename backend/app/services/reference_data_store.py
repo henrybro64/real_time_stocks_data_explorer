@@ -91,7 +91,7 @@ def list_invalid_holiday_snapshot_years() -> list[int]:
         return []
     try:
         keys = reference_snapshot_repository.list_keys("holiday:TW:")
-    except Exception as exc:  # noqa: BLE001 - missing table or a down database
+    except Exception as exc:
         logger.debug(
             "Holiday snapshot listing failed",
             extra={"error_type": type(exc).__name__},
@@ -138,7 +138,7 @@ def _read_record(cache_key: str) -> tuple[dict, datetime] | None:
         return None
     try:
         return reference_snapshot_repository.get_record(cache_key)
-    except Exception as exc:  # noqa: BLE001 - missing table or a down database
+    except Exception as exc:
         logger.debug(
             "Reference snapshot read failed",
             extra={

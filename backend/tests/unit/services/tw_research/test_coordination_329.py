@@ -255,11 +255,10 @@ def test_history_flight_renew_fail_closed_after_consecutive_errors(
 
     from app.services.tw_research.scan import TwResearchHistoryCoordinationError
 
-    stock = _tw("TW:2330")
     with pytest.raises(TwResearchHistoryCoordinationError):
         service._load_history_single_flight(  # noqa: SLF001
             state,
-            stock,
+            _tw("TW:2330"),
             remaining_budget=5,
         )
     assert renew_failures["n"] >= HISTORY_FLIGHT_MAX_CONSECUTIVE_RENEW_FAILURES
@@ -423,11 +422,10 @@ def test_history_flight_stale_raises_coordination_error(
         now=datetime(2024, 6, 28, 16, 0, tzinfo=TZ),
     )
     service._persist = True
-    stock = _tw("TW:2330")
     with pytest.raises(TwResearchHistoryCoordinationError):
         service._load_history_single_flight(  # noqa: SLF001
             state,
-            stock,
+            _tw("TW:2330"),
             remaining_budget=5,
         )
     assert complete_calls
@@ -490,11 +488,10 @@ def test_history_flight_waiter_timeout_raises_coordination_error(
         now=datetime(2024, 6, 28, 16, 0, tzinfo=TZ),
     )
     service._persist = True
-    stock = _tw("TW:2330")
     with pytest.raises(TwResearchHistoryCoordinationError):
         service._load_history_single_flight(  # noqa: SLF001
             state,
-            stock,
+            _tw("TW:2330"),
             remaining_budget=5,
         )
     assert loader_calls == []

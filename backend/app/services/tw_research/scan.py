@@ -1613,8 +1613,8 @@ class TwResearchScanService:
         if deferred is not None:
             return deferred, False
 
-        monthly_bars = assemble_monthly_candles(completed, now=now)
         monthly = monthly_macd_kd_snapshot(candles, market="TW", now=now)
+        monthly_bars = assemble_monthly_candles(completed, now=now)
         from app.services.tw_research.coverage import monthly_series_verified
 
         monthly_coverage = monthly_series_verified(

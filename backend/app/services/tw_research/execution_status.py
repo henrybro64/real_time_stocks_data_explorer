@@ -51,185 +51,6 @@ def _drain_outcome_is_noop(last_outcome: object) -> bool | None:
     return False
 
 
-def _first_pass_job_counts(
-    job: dict[str, Any],
-    universe_size_i: int | None,
-    symbol_counts: dict[str, Any] | None,
-) -> tuple[int | None, int | None]:
-    counts = symbol_counts
-    if counts is None:
-        # Prefer explicit aggregates over cursor (cursor is a watermark).
-        counts = {
-            "ok": job.get("okCount") or job.get("ok_count"),
-            "partial": job.get("partialCount") or job.get("partial_count"),
-            "failed": job.get("failedCount") or job.get("failed_count"),
-            "total": job.get("symbolTotal") or job.get("symbol_total"),
-        }
-    if universe_size_i is None:
-        return None, None
-    try:
-        ok = int(counts.get("ok") or 0) if isinstance(counts, dict) else 0
-        partial = int(counts.get("partial") or 0) if isinstance(counts, dict) else 0
-        failed = int(counts.get("failed") or 0) if isinstance(counts, dict) else 0
-        processed = ok + partial + failed
-        pending = max(0, universe_size_i - processed)
-    except (TypeError, ValueError):
-        return None, None
-    return processed, pending
-
-
-def _first_pass_job_updated_at(job: dict[str, Any]) -> str | None:
-    raw_job_updated = job.get("updated_at") or job.get("updatedAt")
-    if isinstance(raw_job_updated, str):
-        return raw_job_updated
-    if raw_job_updated is not None:
-        parsed_updated = _parse_iso(raw_job_updated)
-        if parsed_updated is not None:
-            return parsed_updated.isoformat()
-    return None
-
-
-def _first_pass_universe_size(job: dict[str, Any]) -> int | None:
-    universe_size = job.get("universe_size") or job.get("universeSize")
-    if universe_size is None:
-        stock_ids = job.get("stock_ids") or job.get("stockIds") or []
-        if isinstance(stock_ids, list):
-            universe_size = len(stock_ids)
-    try:
-        return int(universe_size) if universe_size is not None else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _first_pass_job_details(
-    job: dict[str, Any] | None,
-    symbol_counts: dict[str, Any] | None,
-    symbol_counts_available: bool,
-) -> dict[str, Any]:
-    details: dict[str, Any] = {
-        "job_status": "",
-        "lease_active": False,
-        "lease_expires_at": None,
-        "processed": None,
-        "pending": None,
-        "universe_size": None,
-        "job_updated_at": None,
-    }
-    if job is None:
-        return details
-    details["job_status"] = str(job.get("status") or job.get("job_status") or "")
-    lease_expires = job.get("reserve_expires_at") or job.get("reserveExpiresAt")
-    parsed_lease = _parse_iso(lease_expires) if lease_expires else None
-    if parsed_lease is not None:
-        details["lease_expires_at"] = parsed_lease.isoformat()
-        details["lease_active"] = parsed_lease > datetime.now(UTC)
-    details["job_updated_at"] = _first_pass_job_updated_at(job)
-    universe_size = _first_pass_universe_size(job)
-    details["universe_size"] = universe_size
-    if symbol_counts_available:
-        details["processed"], details["pending"] = _first_pass_job_counts(
-            job, universe_size, symbol_counts
-        )
-    # else: count read failed — keep processed/pending null (no fabricated 0/N).
-    return details
-
-
-def _first_pass_terminal_state(
-    run_status: str, phase: str, job_status: str
-) -> str | None:
-    if phase == "awaiting_analyst_candidate_selection" or run_status == "gated":
-        return "awaiting_analyst_candidate_selection"
-    if run_status == "cancelled" or job_status == "cancelled":
-        return "cancelled"
-    if run_status in {"failed", "budget_exhausted"} or job_status in {
-        "failed",
-        "budget_exhausted",
-    }:
-        return "failed"
-    if job_status in {"completed", "partial"}:
-        return "completed" if job_status == "completed" else "partially_complete"
-    return None
-
-
-def _first_pass_active_state(
-    run: ResearchRun,
-    *,
-    run_status: str,
-    job_status: str,
-    lease_active: bool,
-    available: bool,
-    schedule_enabled: bool,
-    drain_fresh: bool,
-    processed: int | None,
-    pending: int | None,
-) -> str:
-    if lease_active and job_status in {"running", "pending", "queued"}:
-        # Only a live batch lease proves active collection — not run.status=running.
-        return "actively_collecting"
-    if job_status == "deferred" or run_status == "waiting_for_next_window":
-        return "waiting_for_retry"
-    if not run.first_pass_job_id:
-        return "queued"
-    if not available:
-        return "executor_unavailable"
-    if not schedule_enabled:
-        return "job_created"
-    if drain_fresh:
-        return "execution_authorized"
-    if (
-        not lease_active
-        and isinstance(processed, int)
-        and processed > 0
-        and isinstance(pending, int)
-        and pending > 0
-    ):
-        # Mid-job, armed, but no recent tick and no lease — stalled pending operator check.
-        return "stalled"
-    return "executor_not_ticking"
-
-
-_FIRST_PASS_NEXT_ACTIONS = {
-    "execution_authorized": "waiting_for_drain_tick",
-    "actively_collecting": "poll_progress",
-    "waiting_for_retry": "wait_for_retry_window",
-    "awaiting_analyst_candidate_selection": "select_candidates",
-    "completed": "review_evidence",
-    "partially_complete": "review_evidence",
-    "failed": "inspect_errors_or_retry",
-}
-
-
-def _first_pass_action(
-    state: str, drain_reason: Any, schedule_enabled: bool
-) -> tuple[Any, str]:
-    if state == "executor_unavailable":
-        return (
-            drain_reason or "first_pass_drain_unavailable",
-            "wait_for_executor_or_run_manual_batch",
-        )
-    if state == "stalled":
-        return "first_pass_drain_stalled", "wait_or_contact_operator"
-    if state == "executor_not_ticking":
-        return "first_pass_drain_not_ticking", "wait_or_contact_operator"
-    if state == "job_created" and not schedule_enabled:
-        return drain_reason or "schedule_not_authorized", "enable_drain_or_run_manual_batch"
-    return None, _FIRST_PASS_NEXT_ACTIONS.get(state, "start_or_wait")
-
-
-def _run_drain_metadata(run: ResearchRun, key: str) -> dict[str, Any]:
-    if isinstance(run.dimensions, dict):
-        raw = run.dimensions.get(key)
-        if isinstance(raw, dict):
-            return raw
-    return {}
-
-
-def _valid_progress_timestamp(value: str | None) -> str | None:
-    if isinstance(value, str) and value.strip():
-        return value
-    return None
-
-
 def classify_first_pass_execution(
     run: ResearchRun,
     *,
@@ -245,16 +66,68 @@ def classify_first_pass_execution(
     job aggregates.
     """
     available, drain_reason = first_pass_drain_availability(run.user_id)
-    details = _first_pass_job_details(job, symbol_counts, symbol_counts_available)
-    job_status = details["job_status"]
-    lease_active = details["lease_active"]
-    lease_expires_at = details["lease_expires_at"]
-    processed = details["processed"]
-    pending = details["pending"]
-    universe_size = details["universe_size"]
-    job_updated_at = details["job_updated_at"]
+    job_status = ""
+    lease_active = False
+    lease_expires_at = None
+    processed = None
+    pending = None
+    universe_size = None
+    job_updated_at = None
+    if job is not None:
+        job_status = str(job.get("status") or job.get("job_status") or "")
+        lease_expires = job.get("reserve_expires_at") or job.get("reserveExpiresAt")
+        parsed_lease = _parse_iso(lease_expires) if lease_expires else None
+        if parsed_lease is not None:
+            lease_expires_at = parsed_lease.isoformat()
+            lease_active = parsed_lease > datetime.now(UTC)
+        raw_job_updated = job.get("updated_at") or job.get("updatedAt")
+        if isinstance(raw_job_updated, str):
+            job_updated_at = raw_job_updated
+        elif raw_job_updated is not None:
+            parsed_updated = _parse_iso(raw_job_updated)
+            if parsed_updated is not None:
+                job_updated_at = parsed_updated.isoformat()
+        universe_size = job.get("universe_size") or job.get("universeSize")
+        if universe_size is None:
+            stock_ids = job.get("stock_ids") or job.get("stockIds") or []
+            if isinstance(stock_ids, list):
+                universe_size = len(stock_ids)
+        try:
+            universe_size_i = int(universe_size) if universe_size is not None else None
+        except (TypeError, ValueError):
+            universe_size_i = None
+        universe_size = universe_size_i
+        if symbol_counts_available:
+            counts = symbol_counts
+            if counts is None:
+                # Prefer explicit aggregates over cursor (cursor is a watermark).
+                counts = {
+                    "ok": job.get("okCount") or job.get("ok_count"),
+                    "partial": job.get("partialCount") or job.get("partial_count"),
+                    "failed": job.get("failedCount") or job.get("failed_count"),
+                    "total": job.get("symbolTotal") or job.get("symbol_total"),
+                }
+            if universe_size_i is not None:
+                try:
+                    ok = int(counts.get("ok") or 0) if isinstance(counts, dict) else 0
+                    partial = (
+                        int(counts.get("partial") or 0) if isinstance(counts, dict) else 0
+                    )
+                    failed = (
+                        int(counts.get("failed") or 0) if isinstance(counts, dict) else 0
+                    )
+                    processed = ok + partial + failed
+                    pending = max(0, universe_size_i - processed)
+                except (TypeError, ValueError):
+                    processed = None
+                    pending = None
+        # else: count read failed — keep processed/pending null (no fabricated 0/N).
 
-    drain_meta = _run_drain_metadata(run, "firstPassDrain")
+    drain_meta = {}
+    if isinstance(run.dimensions, dict):
+        raw = run.dimensions.get("firstPassDrain")
+        if isinstance(raw, dict):
+            drain_meta = raw
     last_tick_at = drain_meta.get("lastTickAt")
     last_tick = _parse_iso(last_tick_at)
     drain_fresh = (
@@ -270,21 +143,79 @@ def classify_first_pass_execution(
     schedule_enabled = bool(run.schedule_enabled)
     authorized = bool(schedule_enabled and available and run.first_pass_job_id)
 
-    state = _first_pass_terminal_state(run_status, phase, job_status)
-    if state is None:
-        state = _first_pass_active_state(
-            run,
-            run_status=run_status,
-            job_status=job_status,
-            lease_active=lease_active,
-            available=available,
-            schedule_enabled=schedule_enabled,
-            drain_fresh=drain_fresh,
-            processed=processed,
-            pending=pending,
-        )
+    if phase == "awaiting_analyst_candidate_selection" or run_status == "gated":
+        state = "awaiting_analyst_candidate_selection"
+    elif run_status == "cancelled" or job_status == "cancelled":
+        state = "cancelled"
+    elif run_status in {"failed", "budget_exhausted"} or job_status in {
+        "failed",
+        "budget_exhausted",
+    }:
+        state = "failed"
+    elif job_status in {"completed", "partial"}:
+        state = "completed" if job_status == "completed" else "partially_complete"
+    elif lease_active and job_status in {"running", "pending", "queued"}:
+        # Only a live batch lease proves active collection — not run.status=running.
+        state = "actively_collecting"
+    elif job_status == "deferred" or run_status == "waiting_for_next_window":
+        state = "waiting_for_retry"
+    elif run.first_pass_job_id and not available:
+        state = "executor_unavailable"
+    elif (
+        run.first_pass_job_id
+        and schedule_enabled
+        and available
+        and not lease_active
+        and not drain_fresh
+        and isinstance(processed, int)
+        and processed > 0
+        and isinstance(pending, int)
+        and pending > 0
+    ):
+        # Mid-job, armed, but no recent tick and no lease — stalled pending operator check.
+        state = "stalled"
+    elif (
+        run.first_pass_job_id
+        and schedule_enabled
+        and available
+        and not drain_fresh
+    ):
+        state = "executor_not_ticking"
+    elif run.first_pass_job_id and schedule_enabled and available:
+        state = "execution_authorized"
+    elif run.first_pass_job_id:
+        state = "job_created"
+    else:
+        state = "queued"
 
-    blocker, next_action = _first_pass_action(state, drain_reason, schedule_enabled)
+    blocker = None
+    next_action = None
+    if state == "executor_unavailable":
+        blocker = drain_reason or "first_pass_drain_unavailable"
+        next_action = "wait_for_executor_or_run_manual_batch"
+    elif state == "stalled":
+        blocker = "first_pass_drain_stalled"
+        next_action = "wait_or_contact_operator"
+    elif state == "executor_not_ticking":
+        blocker = "first_pass_drain_not_ticking"
+        next_action = "wait_or_contact_operator"
+    elif state == "execution_authorized":
+        next_action = "waiting_for_drain_tick"
+    elif state == "job_created" and not schedule_enabled:
+        blocker = drain_reason or "schedule_not_authorized"
+        next_action = "enable_drain_or_run_manual_batch"
+    elif state == "actively_collecting":
+        next_action = "poll_progress"
+    elif state == "waiting_for_retry":
+        next_action = "wait_for_retry_window"
+    elif state == "awaiting_analyst_candidate_selection":
+        next_action = "select_candidates"
+    elif state in {"completed", "partially_complete"}:
+        next_action = "review_evidence"
+    elif state == "failed":
+        next_action = "inspect_errors_or_retry"
+    else:
+        next_action = "start_or_wait"
 
     return {
         "state": state,
@@ -299,7 +230,9 @@ def classify_first_pass_execution(
         # jobUpdatedAt = any Job row mutation (lease renew, admin, status).
         "jobUpdatedAt": job_updated_at,
         # lastDataProgressAt = MAX(symbol.updated_at) for ok/partial/failed only.
-        "lastDataProgressAt": _valid_progress_timestamp(last_data_progress_at),
+        "lastDataProgressAt": last_data_progress_at
+        if isinstance(last_data_progress_at, str) and last_data_progress_at.strip()
+        else None,
         "blocker": blocker,
         "nextAction": next_action,
         "jobId": run.first_pass_job_id,
@@ -324,7 +257,23 @@ def classify_first_pass_execution(
     }
 
 
-def classify_phase2_execution(  # NOSONAR(S3776) pre-existing Phase-2 classification branches
+_PHASE2_PAUSE_EXEMPT_STATES = frozenset(
+    {"completed", "completed_no_results", "failed", "waiting_for_budget_window"}
+)
+
+
+def _phase2_completion_status(
+    scan_status: str, complete: bool
+) -> tuple[str, str | None, str] | None:
+    if scan_status == "completed_no_results":
+        return "completed_no_results", "no_analyzed_results", "review_progress"
+    if complete:
+        # Authoritative completion wins over a stale budget lastOutcome (#361/#362).
+        return "completed", None, "review_evidence"
+    return None
+
+
+def classify_phase2_execution(
     run: ResearchRun,
     *,
     scan: dict[str, Any] | None = None,
@@ -341,7 +290,11 @@ def classify_phase2_execution(  # NOSONAR(S3776) pre-existing Phase-2 classifica
         return None
 
     available, drain_reason = first_pass_drain_availability(run.user_id)
-    phase2_meta = _run_drain_metadata(run, "phase2Drain")
+    phase2_meta = {}
+    if isinstance(run.dimensions, dict):
+        raw = run.dimensions.get("phase2Drain")
+        if isinstance(raw, dict):
+            phase2_meta = raw
     phase2_enabled = True if "enabled" not in phase2_meta else bool(phase2_meta.get("enabled"))
 
     if approved and not scan_id:
@@ -376,7 +329,11 @@ def classify_phase2_execution(  # NOSONAR(S3776) pre-existing Phase-2 classifica
     # Do not early-return on phase2Enabled=False: pausing future scheduling must
     # not hide scan progress or claim an in-flight lease has stopped (#361/#362).
 
-    drain_meta = _run_drain_metadata(run, "firstPassDrain")
+    drain_meta = {}
+    if isinstance(run.dimensions, dict):
+        raw = run.dimensions.get("firstPassDrain")
+        if isinstance(raw, dict):
+            drain_meta = raw
     last_tick_at = phase2_meta.get("lastTickAt") or drain_meta.get("lastTickAt")
     last_tick = _parse_iso(last_tick_at)
     now = _phase2_now()
@@ -404,12 +361,13 @@ def classify_phase2_execution(  # NOSONAR(S3776) pre-existing Phase-2 classifica
             lease_expires_at = parsed_lease.isoformat()
             lease_active = parsed_lease > now
         try:
-            raw_universe_size = scan.get("universeSize")
-            if raw_universe_size is None:
-                raw_universe_size = scan.get("universe_size")
-            if raw_universe_size is None:
-                raw_universe_size = len(scan.get("stockIds") or scan.get("stock_ids") or [])
-            universe_size = int(raw_universe_size)
+            universe_size = int(
+                scan.get("universeSize")
+                if scan.get("universeSize") is not None
+                else scan.get("universe_size")
+                if scan.get("universe_size") is not None
+                else len(scan.get("stockIds") or scan.get("stock_ids") or [])
+            )
         except (TypeError, ValueError):
             universe_size = None
         try:
@@ -479,10 +437,18 @@ def classify_phase2_execution(  # NOSONAR(S3776) pre-existing Phase-2 classifica
     phase = str(run.phase or "")
 
     terminal_status = scan_status in _PHASE2_TERMINAL_OK
-    complete = has_technical_work is not True and (
-        (terminal_status and has_technical_work is False)
-        or phase in {"awaiting_analyst_report_decision", "complete_evidence_ready"}
-    )
+    complete = False
+    if terminal_status and has_technical_work is False:
+        complete = True
+    elif terminal_status and has_technical_work is None and phase in {
+        "awaiting_analyst_report_decision",
+        "complete_evidence_ready",
+    }:
+        complete = True
+    elif phase in {"awaiting_analyst_report_decision", "complete_evidence_ready"} and (
+        has_technical_work is False or has_technical_work is None
+    ):
+        complete = True
 
     if run_status == "cancelled" or scan_status == "cancelled":
         state = "failed"
@@ -492,15 +458,8 @@ def classify_phase2_execution(  # NOSONAR(S3776) pre-existing Phase-2 classifica
         state = "failed"
         blocker = "phase2_failed"
         next_action = "inspect_errors_or_retry"
-    elif scan_status == "completed_no_results":
-        state = "completed_no_results"
-        blocker = "no_analyzed_results"
-        next_action = "review_progress"
-    elif complete:
-        # Authoritative completion wins over a stale budget lastOutcome (#361/#362).
-        state = "completed"
-        blocker = None
-        next_action = "review_evidence"
+    elif (completion := _phase2_completion_status(scan_status, complete)) is not None:
+        state, blocker, next_action = completion
     elif last_outcome == "phase2_budget_cap_reached" or (
         scan_status == "budget_exhausted" and has_technical_work is not False
     ):
@@ -559,7 +518,11 @@ def classify_phase2_execution(  # NOSONAR(S3776) pre-existing Phase-2 classifica
         state = "between_batches"
         blocker = None
         next_action = "waiting_for_next_batch"
-    elif available and last_tick is not None and not drain_fresh:
+    elif available and last_tick is None:
+        state = "technical_scan_created"
+        blocker = None
+        next_action = "waiting_for_drain_tick"
+    elif available and not drain_fresh:
         state = "executor_not_ticking"
         blocker = "first_pass_drain_not_ticking"
         next_action = "wait_or_contact_operator"
@@ -576,12 +539,7 @@ def classify_phase2_execution(  # NOSONAR(S3776) pre-existing Phase-2 classifica
             if available or blocker is None:
                 blocker = "phase2_scheduling_paused"
             next_action = "poll_progress"
-        elif state not in {
-            "completed",
-            "completed_no_results",
-            "failed",
-            "waiting_for_budget_window",
-        }:
+        elif state not in _PHASE2_PAUSE_EXEMPT_STATES:
             state = "paused"
             blocker = "phase2_paused"
             next_action = "resume_phase2_drain"

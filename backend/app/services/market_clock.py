@@ -728,6 +728,30 @@ def _description_range_dates(label: str, match: re.Match[str], year: int) -> lis
     return [start + timedelta(days=offset) for offset in range(span + 1)]
 
 
+def _parse_schedule_row_date(row: list[str], year: int) -> date | None:
+    """Return the holiday date of one schedule row, if it belongs to ``year``."""
+    if len(row) < 2:
+        return None
+    try:
+        current_date = date.fromisoformat(row[0])
+    except ValueError:
+        return None
+    label = " ".join(row[1:])
+    if "開始交易" in label or "最後交易日" in label:
+        return None
+    if current_date.year != year:
+        return None
+    return current_date
+
+
+def _expand_description_ranges(label: str, year: int) -> list[date]:
+    """Expand every closure range in a holiday description."""
+    dates: list[date] = []
+    for match in _HOLIDAY_RANGE_RE.finditer(label):
+        dates.extend(_description_range_dates(label, match, year))
+    return dates
+
+
 def _holiday_dates_from_schedule_rows(rows: list[list[str]], year: int) -> frozenset[date]:
     """Parse TWSE holidaySchedule rows for one Gregorian year.
 
@@ -739,20 +763,11 @@ def _holiday_dates_from_schedule_rows(rows: list[list[str]], year: int) -> froze
     """
     holidays: set[date] = set()
     for row in rows:
-        if len(row) < 2:
-            continue
-        try:
-            current_date = date.fromisoformat(row[0])
-        except ValueError:
-            continue
-        label = " ".join(row[1:])
-        if "開始交易" in label or "最後交易日" in label:
-            continue
-        if current_date.year != year:
+        current_date = _parse_schedule_row_date(row, year)
+        if current_date is None:
             continue
         holidays.add(current_date)
-        for match in _HOLIDAY_RANGE_RE.finditer(label):
-            holidays.update(_description_range_dates(label, match, year))
+        holidays.update(_expand_description_ranges(" ".join(row[1:]), year))
     return frozenset(holidays)
 
 

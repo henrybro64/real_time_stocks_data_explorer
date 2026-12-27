@@ -376,7 +376,7 @@ def test_drain_distinguishes_ran_and_completed_from_already_complete(monkeypatch
     )
     research_run_store.begin_phase1("owner", trading_day="2024-06-27")
     research_run_store.attach_first_pass_job("owner", first_pass_job_id="fpj_1")
-    with research_run_store._lock:  # noqa: SLF001
+    with research_run_store._lock:
         locked = research_run_store._require_locked("owner")
         locked.phase = "phase2_technical"
         locked.status = "running"
