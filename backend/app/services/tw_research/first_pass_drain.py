@@ -249,7 +249,9 @@ _PHASE2_BLOCKED_RUN_STATUSES = frozenset({"failed", "cancelled"})
 _TERMINAL_JOB_STATUSES = frozenset(
     {"completed", "partial", "failed", "budget_exhausted"}
 )
-_PHASE2_TERMINAL_SCAN = frozenset({"completed_processing", "verified_ready"})
+_PHASE2_TERMINAL_SCAN = frozenset(
+    {"completed_processing", "completed_no_results", "verified_ready"}
+)
 _PHASE2_BLOCKED_SCAN = frozenset({"cancelled", "failed"})
 
 
@@ -969,7 +971,9 @@ def _run_phase2_technical_batch(  # NOSONAR(S3776) pre-existing Phase-2 resume/b
     if lease_held:
         stop_reason = "phase2_lease_held"
     elif already_complete:
-        stop_reason = "phase2_already_complete"
+        # This tick ran the batch that finished the scan. Distinct from a tick
+        # that found the scan already complete before doing any work (#413).
+        stop_reason = "phase2_ran_and_completed"
     elif symbols == 0:
         stop_reason = "phase2_no_progress"
     elif status_after == "budget_exhausted" and schedule_has_technical_work(result_state):

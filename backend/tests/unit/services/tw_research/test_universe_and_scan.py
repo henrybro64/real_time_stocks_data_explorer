@@ -266,7 +266,9 @@ def test_scan_multi_batch_over_eighty_symbols_without_loading_all_at_once() -> N
 
     assert batches == 9
     assert state.cursor == 81
-    assert state.status == "completed_processing"
+    # Five bars cannot produce an indicator result, so the scan is not "processed".
+    assert state.status == "completed_no_results"
+    assert state.quality_status != "verified_ready"
     assert len(state.records) == 81
     assert state.day_pass_ids == []
 

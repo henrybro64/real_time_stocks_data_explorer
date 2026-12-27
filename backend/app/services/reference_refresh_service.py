@@ -78,13 +78,26 @@ class ReferenceRefreshService:
         from app.services.market_clock import refresh_tw_market_holidays
         from app.services.providers.tw_provider import TWProvider
         from app.services.providers.us_provider import USProvider
+        from app.services.reference_data_store import list_invalid_holiday_snapshot_years
 
         TWProvider().refresh_catalog()
         USProvider().refresh_catalog()
         now = datetime.now(ZoneInfo("Asia/Taipei"))
+        refreshed = {now.year}
         refresh_tw_market_holidays(now.year)
         if now.month == 12:
             refresh_tw_market_holidays(now.year + 1)
+            refreshed.add(now.year + 1)
+        # Repair legacy calendars for past years, which are otherwise only
+        # refetched when a caller reads that year (#413).
+        repaired = 0
+        for year in list_invalid_holiday_snapshot_years():
+            if year in refreshed:
+                continue
+            if repaired >= 8:
+                break
+            refresh_tw_market_holidays(year)
+            repaired += 1
 
     def refresh_closed_daily_months(self) -> None:
         from app.services.daily_price_history_service import daily_price_history_service

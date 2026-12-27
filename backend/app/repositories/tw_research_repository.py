@@ -261,6 +261,7 @@ _SCAN_STATUS_RANK = {
     "partial": 2,
     "budget_exhausted": 3,
     "completed_processing": 4,
+    "completed_no_results": 4,
     "verified_ready": 5,
     "failed": 6,
     # Sticky terminal: never overwritten by rank comparison (#355 round-2).

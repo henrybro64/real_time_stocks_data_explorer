@@ -403,7 +403,6 @@ def create_technical_scan_from_candidate_set(
     from app.services.tw_research.constants import (
         CALCULATION_VERSION_MONTHLY_FIRST,
         DEFAULT_MAX_ENRICHMENTS_PER_RUN,
-        DEFAULT_MAX_UPSTREAM_MONTH_FETCHES,
         MONTHLY_FIRST_DAILY_CONTINUATION_POLICY,
         STAGE_ORDER_MONTHLY_FIRST,
     )
@@ -564,11 +563,8 @@ def create_technical_scan_from_candidate_set(
             frozen_selector,
             target_count=target_count,
             trading_day=effective_trading_day,
-            max_upstream_month_fetches=(
-                DEFAULT_MAX_UPSTREAM_MONTH_FETCHES
-                if max_upstream_month_fetches is None
-                else max_upstream_month_fetches
-            ),
+            # None → scan sizes the budget from the candidate count (#413).
+            max_upstream_month_fetches=max_upstream_month_fetches,
             max_enrichments_per_run=(
                 DEFAULT_MAX_ENRICHMENTS_PER_RUN
                 if max_enrichments_per_run is None

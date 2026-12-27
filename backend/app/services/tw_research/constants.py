@@ -72,9 +72,28 @@ QUOTE_PROVIDER_CHUNK_SIZE = 20  # TWProvider.get_quotes_batch layer; distinct fr
 DEFAULT_EXTERNAL_WORKERS = 1
 DEFAULT_RUN_TIMEOUT_SECONDS = 120
 DEFAULT_MAX_UPSTREAM_MONTH_FETCHES = 40
+# Cold-symbol history window: months_needed_for_limit(PREFERRED_DAILY_HISTORY_LIMIT=800)
+# = ceil(800/20)+1 = 41 upstream month fetches. The monthly MACD/KD gate needs 35
+# closed months; 41 covers that plus the forming month and a truncated leading month.
+# Observed Phase-2 run (#413): TW:1815 needed 38 monthly bars (2023-10..2026-11).
+MONTH_FETCHES_PER_COLD_SYMBOL = 41
 # #329: each explicit resume opens another bounded month-fetch window.
 DEFAULT_BUDGET_WINDOW_MONTH_FETCHES = 40
 MAX_UPSTREAM_MONTH_FETCHES_CAP = 200
+
+
+def default_month_fetch_budget(universe_size: int) -> int:
+    """Initial month-fetch budget sized for a cold candidate universe (#413).
+
+    ``max(40, 41 × symbols)``, capped at 200. A 2-stock cold scan gets 82 and can
+    finish in one window. Universes above 4 cold symbols hit the cap and rely on
+    the existing bounded resume windows. An explicit caller budget is unchanged.
+    """
+    sized = max(1, int(universe_size)) * MONTH_FETCHES_PER_COLD_SYMBOL
+    return min(
+        MAX_UPSTREAM_MONTH_FETCHES_CAP,
+        max(DEFAULT_MAX_UPSTREAM_MONTH_FETCHES, sized),
+    )
 # #361 Phase-2 drain: auto-reopen history windows per scan trading day (bounded).
 PHASE2_MAX_BUDGET_WINDOWS_PER_DAY = 24
 # Cluster-wide concurrent scan-batch leases (manual + scheduled). Not a universe cap.
@@ -114,6 +133,8 @@ INCOMPLETE_SCHEDULE_STATUSES = frozenset(
         "partial",
         "budget_exhausted",
         "completed_processing",
+        # Finished with zero analyzed symbols — not a verified result (#413).
+        "completed_no_results",
         # May still need enrichment after an early immutable snapshot.
         "verified_ready",
     }

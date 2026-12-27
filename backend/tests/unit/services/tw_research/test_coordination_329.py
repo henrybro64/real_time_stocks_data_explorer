@@ -143,7 +143,9 @@ def test_memory_resume_preserves_completed_symbols(monkeypatch: pytest.MonkeyPat
         del stock, limit
         if max_month_fetches <= 0:
             return [], 0
-        return _rising(), min(2, max_month_fetches)
+        # Full history so the first symbol is a completed evaluation, not a
+        # budget-truncated partial series (#413).
+        return _rising(900), min(2, max_month_fetches)
 
     service = TwResearchScanService(
         history_loader=loader,

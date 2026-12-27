@@ -257,6 +257,22 @@ def classify_first_pass_execution(
     }
 
 
+_PHASE2_PAUSE_EXEMPT_STATES = frozenset(
+    {"completed", "completed_no_results", "failed", "waiting_for_budget_window"}
+)
+
+
+def _phase2_completion_status(
+    scan_status: str, complete: bool
+) -> tuple[str, str | None, str] | None:
+    if scan_status == "completed_no_results":
+        return "completed_no_results", "no_analyzed_results", "review_progress"
+    if complete:
+        # Authoritative completion wins over a stale budget lastOutcome (#361/#362).
+        return "completed", None, "review_evidence"
+    return None
+
+
 def classify_phase2_execution(
     run: ResearchRun,
     *,
@@ -442,11 +458,8 @@ def classify_phase2_execution(
         state = "failed"
         blocker = "phase2_failed"
         next_action = "inspect_errors_or_retry"
-    elif complete:
-        # Authoritative completion wins over a stale budget lastOutcome (#361/#362).
-        state = "completed"
-        blocker = None
-        next_action = "review_evidence"
+    elif (completion := _phase2_completion_status(scan_status, complete)) is not None:
+        state, blocker, next_action = completion
     elif last_outcome == "phase2_budget_cap_reached" or (
         scan_status == "budget_exhausted" and has_technical_work is not False
     ):
@@ -526,7 +539,7 @@ def classify_phase2_execution(
             if available or blocker is None:
                 blocker = "phase2_scheduling_paused"
             next_action = "poll_progress"
-        elif state not in {"completed", "failed", "waiting_for_budget_window"}:
+        elif state not in _PHASE2_PAUSE_EXEMPT_STATES:
             state = "paused"
             blocker = "phase2_paused"
             next_action = "resume_phase2_drain"

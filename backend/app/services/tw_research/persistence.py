@@ -28,6 +28,7 @@ from app.services.tw_research.scan import (
     ScanState,
     SymbolScanRecord,
     TwResearchDurableStoreError,
+    _scan_analyzed_count,
     describe_worker_activity,
 )
 from app.services.tw_research.universe import UniverseSelector
@@ -485,8 +486,9 @@ def finalize_verified_snapshot(
     if state.status not in {
         "completed_processing",
         "verified_ready",
-        "budget_exhausted",
     }:
+        return None
+    if _scan_analyzed_count(state) == 0:
         return None
     if getattr(state, "quality_status", None) not in {
         "technically_qualified",

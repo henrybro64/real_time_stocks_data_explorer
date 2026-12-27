@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 CATALOG_TW_KEY = "catalog:TW"
 CATALOG_US_KEY = "catalog:US"
+_invalid_holiday_years: set[int] = set()
 
 
 def _aware(value: datetime) -> datetime:
@@ -56,15 +57,54 @@ def save_catalog_snapshot(
 def load_holiday_snapshot(year: int) -> tuple[frozenset[date], datetime] | None:
     record = _read_record(f"holiday:TW:{year}")
     if record is None:
+        _invalid_holiday_years.discard(year)
         return None
     payload, updated_at = record
     holidays: set[date] = set()
+    foreign_year = False
     for raw in payload.get("dates") or []:
         try:
-            holidays.add(date.fromisoformat(str(raw)[:10]))
+            day = date.fromisoformat(str(raw)[:10])
         except ValueError:
             continue
+        if day.year != year:
+            foreign_year = True
+            continue
+        holidays.add(day)
+    if foreign_year or not holidays:
+        # Legacy snapshots may hold another year's schedule. Report the year as
+        # unknown so the bounded preload refetches it and replaces the row (#413).
+        _invalid_holiday_years.add(year)
+        return None
+    _invalid_holiday_years.discard(year)
     return frozenset(holidays), _aware(updated_at)
+
+
+def holiday_snapshot_needs_repair(year: int) -> bool:
+    """True if the last read of this persisted calendar found it invalid."""
+    return year in _invalid_holiday_years
+
+
+def list_invalid_holiday_snapshot_years() -> list[int]:
+    """Persisted TW holiday years that are empty or contain foreign-year dates."""
+    if not reference_snapshot_repository.is_available():
+        return []
+    try:
+        keys = reference_snapshot_repository.list_keys("holiday:TW:")
+    except Exception as exc:
+        logger.debug(
+            "Holiday snapshot listing failed",
+            extra={"error_type": type(exc).__name__},
+        )
+        return []
+    invalid: list[int] = []
+    for key in keys:
+        suffix = key.removeprefix("holiday:TW:")
+        if len(suffix) == 4 and suffix.isdigit():
+            year = int(suffix)
+            if load_holiday_snapshot(year) is None and holiday_snapshot_needs_repair(year):
+                invalid.append(year)
+    return sorted(invalid)
 
 
 def save_holiday_snapshot(year: int, holidays: frozenset[date]) -> None:
@@ -98,7 +138,7 @@ def _read_record(cache_key: str) -> tuple[dict, datetime] | None:
         return None
     try:
         return reference_snapshot_repository.get_record(cache_key)
-    except Exception as exc:  # noqa: BLE001 - missing table or a down database
+    except Exception as exc:
         logger.debug(
             "Reference snapshot read failed",
             extra={

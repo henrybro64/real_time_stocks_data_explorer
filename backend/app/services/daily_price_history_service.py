@@ -61,6 +61,8 @@ class HistoryFetchStats:
     upstream_bars_obtained: int = 0
     had_readable_postgres: bool = False
     persisted_upstream: bool = False
+    # True only when missing months were left unfetched because of the budget.
+    stopped_budget_exhausted: bool = False
 
 
 def exchange_upstream_source(stock: StockRecord) -> str:
@@ -146,6 +148,7 @@ class DailyPriceHistoryService:
                     upstream_bars_obtained=0,
                     had_readable_postgres=False,
                     persisted_upstream=False,
+                    stopped_budget_exhausted=True,
                 )
                 return [], 0, empty_stats
             # Legacy full-range pull counts as one upstream attempt for budgeting.
@@ -155,19 +158,23 @@ class DailyPriceHistoryService:
             months_attempted = 1
             upstream_bars_obtained = len(stored)
             persisted_upstream = False
+            stopped_budget_exhausted = False
         else:
+            all_missing = self._missing_months(stock, stored, candle_limit)
+            selected = _apply_month_budget(all_missing, max_month_fetches)
+            stopped_budget_exhausted = len(selected) < len(all_missing)
             (
                 stored,
                 months_attempted,
                 upstream_bars_obtained,
                 persisted_upstream,
-            ) = self._backfill_missing_months(
+            ) = self._backfill_selected_months(
                 stock,
                 stored,
+                selected,
                 range_name=range_name,
                 candle_limit=candle_limit,
                 provider=provider,
-                max_month_fetches=max_month_fetches,
             )
 
         stats = HistoryFetchStats(
@@ -175,26 +182,23 @@ class DailyPriceHistoryService:
             upstream_bars_obtained=upstream_bars_obtained,
             had_readable_postgres=had_readable_postgres,
             persisted_upstream=persisted_upstream,
+            stopped_budget_exhausted=stopped_budget_exhausted,
         )
         merged = self._merge_forming_candle_from_cache(stock, stored)
         if candle_limit > 0 and len(merged) > candle_limit:
             return merged[-candle_limit:], months_attempted, stats
         return merged, months_attempted, stats
 
-    def _backfill_missing_months(
+    def _backfill_selected_months(
         self,
         stock: StockRecord,
         stored: list[CandleRecord],
+        missing: list[date],
         *,
         range_name: str,
         candle_limit: int,
         provider,
-        max_month_fetches: int | None,
     ) -> tuple[list[CandleRecord], int, int, bool]:
-        """Returns ``(candles, months_attempted, upstream_bars_obtained, persisted_upstream)``."""
-        missing = _apply_month_budget(
-            self._missing_months(stock, stored, candle_limit), max_month_fetches
-        )
         if not missing:
             return stored, 0, 0, False
         fetched, failed = self._fetch_missing_months(
