@@ -32,7 +32,10 @@ from app.services.tw_research.constants import (
     WAITING_FOR_NEXT_WINDOW,
 )
 from app.services.tw_research.evaluation import map_recoverable_status
-from app.services.tw_research.scan_results import is_published_scan, symbol_was_analyzed
+from app.services.tw_research.scan_results import (
+    is_published_scan,
+    is_verified_analyzed_evidence,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1765,8 +1768,11 @@ def _repository_scan_has_analysis(repo: Any, scan_id: str) -> bool:
         return False
     for row in lister(scan_id):
         payload = row.get("payload_json") or {}
-        if symbol_was_analyzed(
-            payload.get("monthly"), payload.get("daily"), payload.get("rejection_reason")
+        if is_verified_analyzed_evidence(
+            readiness=row.get("readiness"),
+            rejection_reason=payload.get("rejection_reason"),
+            monthly=payload.get("monthly"),
+            daily=payload.get("daily"),
         ):
             return True
     return False

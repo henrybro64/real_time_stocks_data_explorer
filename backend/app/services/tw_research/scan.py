@@ -2872,12 +2872,8 @@ def _deferred_budget_record(
 
 
 def _scan_analyzed_count(state: ScanState) -> int:
-    """Symbols whose monthly or daily indicators were actually calculated."""
-    return sum(
-        1
-        for record in state.records.values()
-        if symbol_was_analyzed(record.monthly, record.daily, record.rejection_reason)
-    )
+    """Symbols that count as verified analyzed evidence."""
+    return sum(1 for record in state.records.values() if symbol_was_analyzed(record))
 
 
 def _monthly_technical_stage(pass_status: str | None) -> str:

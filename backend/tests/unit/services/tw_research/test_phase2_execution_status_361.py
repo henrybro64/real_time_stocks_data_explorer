@@ -381,7 +381,11 @@ def test_analyzed_count_excludes_failed_and_insufficient(monkeypatch) -> None:
         status="running",
         stock_ids=("TW:1", "TW:2", "TW:3", "TW:4", "TW:5"),
         records={
-            "TW:1": SimpleNamespace(rejection_reason=None, readiness="processed"),
+            "TW:1": SimpleNamespace(
+                rejection_reason=None,
+                readiness="processed",
+                monthly={"quality": "ok", "passStatus": "fail"},
+            ),
             "TW:2": SimpleNamespace(
                 rejection_reason=HISTORY_BUDGET_EXHAUSTED_REASON,
                 readiness="source_incomplete",
@@ -391,7 +395,10 @@ def test_analyzed_count_excludes_failed_and_insufficient(monkeypatch) -> None:
             ),
             # TW:4 pending (no record)
             "TW:5": SimpleNamespace(
-                rejection_reason=None, readiness="technically_qualified"
+                rejection_reason=None,
+                readiness="technically_qualified",
+                monthly={"quality": "ok", "passStatus": "pass"},
+                daily={"quality": "ok", "passStatus": "pass"},
             ),
         },
     )

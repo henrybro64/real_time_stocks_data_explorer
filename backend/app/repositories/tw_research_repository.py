@@ -51,18 +51,11 @@ BATCH_LEASE_SECONDS = 300
 
 
 def _first_analyzed_snapshot(rows: Any) -> dict[str, Any] | None:
-    from app.services.tw_research.scan_results import symbol_was_analyzed
+    from app.services.tw_research.scan_results import ledger_row_was_analyzed
 
     try:
         for row in rows:
-            if any(
-                symbol_was_analyzed(
-                    item.get("monthly"),
-                    item.get("daily"),
-                    item.get("rejectionReason"),
-                )
-                for item in (row.ledger_json or [])
-            ):
+            if any(ledger_row_was_analyzed(item) for item in (row.ledger_json or [])):
                 return _snapshot_to_dict(row)
         return None
     finally:
@@ -902,32 +895,35 @@ class TwResearchRepository(SessionBoundRepository):
             return [_symbol_to_dict(row) for row in rows]
 
     def scan_ids_with_analyzed_symbols(self, scan_ids: list[str]) -> set[str]:
-        """Return the subset of scans with at least one calculated indicator result."""
-        from app.services.tw_research.constants import HISTORY_BUDGET_EXHAUSTED_REASON
+        """Return the subset of scans with at least one verified analyzed symbol."""
+        from app.services.tw_research.scan_results import is_verified_analyzed_evidence
 
         if not scan_ids:
             return set()
         payload = TwResearchSymbolResult.payload_json
-
-        def analyzed(frame: str):
-            return or_(
-                payload[frame]["quality"].as_string() == "ok",
-                payload[frame]["passStatus"].as_string().in_(["pass", "fail"]),
-            )
-
         session_factory = self._session_factory()
         with session_factory() as session:
             rows = session.execute(
-                select(TwResearchSymbolResult.scan_id)
-                .where(
-                    TwResearchSymbolResult.scan_id.in_(scan_ids),
-                    func.coalesce(payload["rejection_reason"].as_string(), "")
-                    != HISTORY_BUDGET_EXHAUSTED_REASON,
-                    or_(analyzed("monthly"), analyzed("daily")),
+                select(
+                    TwResearchSymbolResult.scan_id,
+                    TwResearchSymbolResult.readiness,
+                    payload["rejection_reason"].as_string(),
+                    payload["monthly"]["quality"].as_string(),
+                    payload["monthly"]["passStatus"].as_string(),
+                    payload["daily"]["quality"].as_string(),
+                    payload["daily"]["passStatus"].as_string(),
+                ).where(TwResearchSymbolResult.scan_id.in_(scan_ids))
+            )
+            return {
+                str(scan_id)
+                for scan_id, readiness, reason, m_quality, m_pass, d_quality, d_pass in rows
+                if is_verified_analyzed_evidence(
+                    readiness=readiness,
+                    rejection_reason=reason,
+                    monthly={"quality": m_quality, "passStatus": m_pass},
+                    daily={"quality": d_quality, "passStatus": d_pass},
                 )
-                .distinct()
-            ).scalars()
-            return {str(scan_id) for scan_id in rows}
+            }
 
     def list_symbol_evaluation_fields(self, scan_id: str) -> list[dict[str, Any]]:
         """Lean readiness/rejection/pass fields for progress counters (#329).

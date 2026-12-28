@@ -23,7 +23,6 @@ from zoneinfo import ZoneInfo
 from app.core.config import settings
 from app.services.tw_research.constants import (
     DEFAULT_RUN_TIMEOUT_SECONDS,
-    HISTORY_BUDGET_EXHAUSTED_REASON,
     PHASE2_MAX_BUDGET_WINDOWS_PER_DAY,
     SCAN_BATCH_SIZE,
 )
@@ -41,6 +40,7 @@ from app.services.tw_research.scan import (
     TwResearchConflictError,
     tw_research_scan_service,
 )
+from app.services.tw_research.scan_results import coverage_bucket, monthly_computed_unverified
 from app.services.tw_research.scheduler import schedule_has_technical_work
 
 logger = logging.getLogger(__name__)
@@ -479,39 +479,33 @@ def _phase2_needs_budget_resume(state: ScanState) -> bool:
     return False
 
 
-def _coverage_counts(state: ScanState) -> dict[str, int]:  # NOSONAR(S3776) pre-existing bucket loop
+def _coverage_counts(state: ScanState) -> dict[str, int]:
     """Mutually exclusive Phase-2 symbol buckets for drain coverage (#361/#362).
 
-    ``analyzed`` is evaluated indicator work only — never failed, insufficient,
-    or pending rows (avoids double-counting in success-rate style ratios).
+    ``analyzed`` counts verified analyzed evidence only (#416), never failed,
+    insufficient, or pending rows. ``monthlyComputedUnverified`` overlaps the
+    other buckets: monthly indicators exist, but the symbol is not evidence.
     """
-    analyzed = 0
-    insufficient = 0
-    deferred = 0
-    failed = 0
-    pending = 0
+    counts = dict.fromkeys(
+        ("analyzed", "insufficientHistory", "deferred", "failed", "pending"), 0
+    )
+    counts["monthlyComputedUnverified"] = 0
+    deferred = str(getattr(state, "status", "") or "") == "deferred"
+    records = getattr(state, "records", {}) or {}
     for stock_id in getattr(state, "stock_ids", ()) or ():
-        record = (getattr(state, "records", {}) or {}).get(stock_id)
+        record = records.get(stock_id)
         if record is None:
-            pending += 1
+            counts["pending"] += 1
             continue
-        reason = str(getattr(record, "rejection_reason", "") or "")
-        readiness = str(getattr(record, "readiness", "") or "")
-        if reason == HISTORY_BUDGET_EXHAUSTED_REASON or readiness == "source_incomplete":
-            insufficient += 1
-        elif readiness == "rejected" or reason:
-            failed += 1
-        else:
-            analyzed += 1
-        if str(getattr(state, "status", "") or "") == "deferred":
-            deferred += 1
-    return {
-        "analyzed": analyzed,
-        "insufficientHistory": insufficient,
-        "deferred": deferred,
-        "failed": failed,
-        "pending": pending,
-    }
+        bucket = coverage_bucket(record)
+        counts[bucket] += 1
+        counts["deferred"] += int(deferred)
+        counts["monthlyComputedUnverified"] += int(
+            monthly_computed_unverified(
+                getattr(record, "monthly", None), analyzed=bucket == "analyzed"
+            )
+        )
+    return counts
 
 
 def _build_phase2_step(  # NOSONAR(S3776) pre-existing Phase-2 step branches
