@@ -7,14 +7,15 @@ the UI should show next.
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app.services.tw_research.constants import HISTORY_BUDGET_EXHAUSTED_REASON
 from app.services.tw_research.research_run import (
     ResearchRun,
     first_pass_drain_availability,
 )
+from app.services.tw_research.scan_results import coverage_bucket
 from app.services.tw_research.scheduler import schedule_has_technical_work
 
 _DRAIN_STALE_AFTER = timedelta(minutes=15)
@@ -396,24 +397,12 @@ def classify_phase2_execution(
             has_technical_work = None
         stock_ids = getattr(scan_state, "stock_ids", ()) or ()
         records = getattr(scan_state, "records", {}) or {}
-        analyzed = 0
-        insufficient = 0
-        failed_count = 0
-        pending_count = 0
-        for sid in stock_ids:
-            rec = records.get(sid)
-            if rec is None:
-                pending_count += 1
-                continue
-            reason = str(getattr(rec, "rejection_reason", "") or "")
-            readiness = str(getattr(rec, "readiness", "") or "")
-            # Mutually exclusive buckets — analyzed = evaluated indicators only.
-            if reason == HISTORY_BUDGET_EXHAUSTED_REASON or readiness == "source_incomplete":
-                insufficient += 1
-            elif readiness == "rejected" or reason:
-                failed_count += 1
-            else:
-                analyzed += 1
+        # Mutually exclusive buckets; analyzed = verified analyzed evidence only.
+        buckets = Counter(coverage_bucket(records[sid]) for sid in stock_ids if sid in records)
+        pending_count = sum(1 for sid in stock_ids if sid not in records)
+        analyzed = buckets["analyzed"]
+        insufficient = buckets["insufficientHistory"]
+        failed_count = buckets["failed"]
         if not scan_status:
             scan_status = str(getattr(scan_state, "status", "") or "")
 

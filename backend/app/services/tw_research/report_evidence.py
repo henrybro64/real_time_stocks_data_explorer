@@ -36,6 +36,10 @@ from app.services.tw_research.constants import (
 from app.services.tw_research.evaluation import derive_stage_progress
 from app.services.tw_research.export import content_digest
 from app.services.tw_research.first_pass_chunks import build_first_pass_manifest
+from app.services.tw_research.scan_results import (
+    ledger_row_was_analyzed,
+    monthly_computed_unverified,
+)
 from app.services.tw_research.trading_day import resolve_research_trading_day
 
 _FIXTURE_PATH = Path(__file__).with_name("report_evidence_fixture_zh_tw.json")
@@ -251,10 +255,11 @@ def build_report_evidence(
                     summary_notes.append("first_pass_snapshot_predates_trading_day")
 
     technical_status = (technical_scan or {}).get("status")
-    if technical_status == "budget_exhausted":
-        quality_warnings.append("technical_hard_cap_budget_exhausted")
-    if technical_status in _PARTIAL_STATUSES:
-        quality_warnings.append("technical_waiting_or_partial")
+    quality_warnings.extend(
+        _technical_warnings(
+            technical_scan, rows, full_two_pass=resolved_mode == "full_two_pass"
+        )
+    )
     if resolved_mode == "full_two_pass" and not candidate_set:
         quality_warnings.append("candidate_set_missing")
     if resolved_mode == "full_two_pass" and not first_pass:
@@ -393,6 +398,10 @@ def build_report_evidence(
             "tradingCandidateCount": len(trading_candidates),
             "watchlistCount": len(watchlist),
             "insufficientEvidenceCount": len(insufficient),
+            "verifiedAnalyzedCount": sum(row["verifiedAnalysis"] for row in symbols),
+            "monthlyComputedUnverifiedCount": sum(
+                row["monthlyComputedUnverified"] for row in symbols
+            ),
             "qualityWarnings": quality_warnings,
             "chipGaps": chip_gaps,
             "publishability": publishability,
@@ -444,6 +453,25 @@ def load_zh_tw_example_fixture() -> dict[str, Any]:
     raw = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))
     assert raw.get("exampleOnly") is True
     return raw
+
+
+def _technical_warnings(
+    technical_scan: dict[str, Any] | None,
+    rows: list[dict[str, Any]],
+    *,
+    full_two_pass: bool,
+) -> list[str]:
+    status = (technical_scan or {}).get("status")
+    warnings = []
+    if status == "budget_exhausted":
+        warnings.append("technical_hard_cap_budget_exhausted")
+    if status in _PARTIAL_STATUSES:
+        warnings.append("technical_waiting_or_partial")
+    if full_two_pass and technical_scan is not None and not any(
+        ledger_row_was_analyzed(row) for row in rows
+    ):
+        warnings.append("technical_no_verified_analyzed_symbols")
+    return warnings
 
 
 def _records_from_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -523,12 +551,17 @@ def _symbol_evidence_row(
         }
 
     enrichment = row.get("enrichment")
+    analyzed = ledger_row_was_analyzed(row)
     return {
         "stockId": row.get("stockId"),
         "stockName": row.get("stockName"),
         "nameStatus": row.get("nameStatus"),
         "technicalStage": row.get("technicalStage") or row.get("technical_stage"),
         "bucket": bucket,
+        "verifiedAnalysis": analyzed,
+        "monthlyComputedUnverified": monthly_computed_unverified(
+            row.get("monthly"), analyzed=analyzed
+        ),
         "monthlyPassStatus": monthly_pass,
         "dailyPassStatus": daily_pass,
         "dailyExecutionStatus": daily_exec,

@@ -10,28 +10,64 @@ from app.services.tw_research.constants import HISTORY_BUDGET_EXHAUSTED_REASON
 _PUBLISHED_STATUSES = frozenset({"completed_processing", "verified_ready"})
 
 
-def _frame_analyzed(frame: Any) -> bool:
+def _frame_computed(frame: Any) -> bool:
     if not isinstance(frame, Mapping):
         return False
     return frame.get("quality") == "ok" or frame.get("passStatus") in {"pass", "fail"}
 
 
-def symbol_was_analyzed(monthly: Any, daily: Any, rejection_reason: Any) -> bool:
-    """Whether monthly or daily indicators were actually calculated."""
-    if rejection_reason == HISTORY_BUDGET_EXHAUSTED_REASON:
+def is_verified_analyzed_evidence(
+    *, readiness: Any, rejection_reason: Any, monthly: Any, daily: Any
+) -> bool:
+    """Whether a symbol result counts as verified analyzed evidence (#416).
+
+    A computed monthly or daily frame is not evidence when the symbol's source
+    coverage is incomplete or its history budget ran out.
+    """
+    if readiness == "source_incomplete" or rejection_reason == HISTORY_BUDGET_EXHAUSTED_REASON:
         return False
-    return _frame_analyzed(monthly) or _frame_analyzed(daily)
+    return _frame_computed(monthly) or _frame_computed(daily)
+
+
+def symbol_was_analyzed(record: Any) -> bool:
+    """Apply the shared definition to a scan record."""
+    return is_verified_analyzed_evidence(
+        readiness=getattr(record, "readiness", None),
+        rejection_reason=getattr(record, "rejection_reason", None),
+        monthly=getattr(record, "monthly", None),
+        daily=getattr(record, "daily", None),
+    )
+
+
+def ledger_row_was_analyzed(row: Mapping[str, Any]) -> bool:
+    """Apply the shared definition to an exported ledger row."""
+    return is_verified_analyzed_evidence(
+        readiness=row.get("readiness"),
+        rejection_reason=row.get("rejectionReason"),
+        monthly=row.get("monthly"),
+        daily=row.get("daily"),
+    )
+
+
+def monthly_computed_unverified(monthly: Any, *, analyzed: bool) -> bool:
+    """A monthly frame was computed, but the symbol is not verified evidence."""
+    return _frame_computed(monthly) and not analyzed
+
+
+def coverage_bucket(record: Any) -> str:
+    """Mutually exclusive Phase-2 coverage bucket for one scanned symbol."""
+    if symbol_was_analyzed(record):
+        return "analyzed"
+    readiness = getattr(record, "readiness", None)
+    reason = str(getattr(record, "rejection_reason", "") or "")
+    unresolved = reason == HISTORY_BUDGET_EXHAUSTED_REASON or readiness == "source_incomplete"
+    if not unresolved and (readiness == "rejected" or reason):
+        return "failed"
+    return "insufficientHistory"
 
 
 def records_have_analysis(records: Iterable[Any]) -> bool:
-    return any(
-        symbol_was_analyzed(
-            getattr(record, "monthly", None),
-            getattr(record, "daily", None),
-            getattr(record, "rejection_reason", None),
-        )
-        for record in records
-    )
+    return any(symbol_was_analyzed(record) for record in records)
 
 
 def is_published_scan(status: Any, quality_status: Any = None) -> bool:
