@@ -31,6 +31,12 @@ from app.services.tw_research.scan import (
     _scan_analyzed_count,
     describe_worker_activity,
 )
+from app.services.tw_research.scan_results import (
+    effective_scan_status,
+    is_published_scan,
+    reconcile_loaded_scan,
+    records_have_analysis,
+)
 from app.services.tw_research.universe import UniverseSelector
 
 
@@ -231,7 +237,7 @@ def load_scan_state(
             coverage=payload.get("coverage"),
         )
         state.records[record.stock_id] = record
-    return state
+    return reconcile_loaded_scan(state)
 
 
 def _state_from_scan_row(row: dict[str, Any]) -> ScanState:
@@ -356,6 +362,14 @@ def _load_progress_rows(
     return row, symbol_rows
 
 
+def _progress_status(status: str, quality_status: str, records: dict[str, Any]) -> tuple[str, str]:
+    if not is_published_scan(status, quality_status):
+        return status, quality_status
+    return effective_scan_status(
+        status, quality_status, records_have_analysis(records.values())
+    )
+
+
 def load_scan_progress(
     scan_id: str,
     *,
@@ -404,6 +418,7 @@ def load_scan_progress(
         )
         for item in symbol_rows
     }
+    status, quality_status = _progress_status(status, quality_status, records)
     calculation_version = str(row.get("calculation_version") or "")
     counts = evaluation_counts(stock_ids=stock_ids, records=records, cursor=cursor)
     stage = derive_stage_progress(

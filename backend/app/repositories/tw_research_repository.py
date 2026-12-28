@@ -50,6 +50,31 @@ from app.services.tw_research.constants import (
 BATCH_LEASE_SECONDS = 300
 
 
+def _first_analyzed_snapshot(rows: Any) -> dict[str, Any] | None:
+    from app.services.tw_research.scan_results import symbol_was_analyzed
+
+    try:
+        for row in rows:
+            if any(
+                symbol_was_analyzed(
+                    item.get("monthly"),
+                    item.get("daily"),
+                    item.get("rejectionReason"),
+                )
+                for item in (row.ledger_json or [])
+            ):
+                return _snapshot_to_dict(row)
+        return None
+    finally:
+        rows.close()
+
+
+def _lean_indicator_fields(frame: dict[str, Any]) -> dict[str, Any] | None:
+    if not frame:
+        return None
+    return {"passStatus": frame.get("passStatus"), "quality": frame.get("quality")}
+
+
 def _as_utc(value: datetime | None) -> datetime | None:
     """Normalize SQLite/Postgres timestamps for lease comparisons."""
     if value is None:
@@ -876,6 +901,34 @@ class TwResearchRepository(SessionBoundRepository):
             ).scalars()
             return [_symbol_to_dict(row) for row in rows]
 
+    def scan_ids_with_analyzed_symbols(self, scan_ids: list[str]) -> set[str]:
+        """Return the subset of scans with at least one calculated indicator result."""
+        from app.services.tw_research.constants import HISTORY_BUDGET_EXHAUSTED_REASON
+
+        if not scan_ids:
+            return set()
+        payload = TwResearchSymbolResult.payload_json
+
+        def analyzed(frame: str):
+            return or_(
+                payload[frame]["quality"].as_string() == "ok",
+                payload[frame]["passStatus"].as_string().in_(["pass", "fail"]),
+            )
+
+        session_factory = self._session_factory()
+        with session_factory() as session:
+            rows = session.execute(
+                select(TwResearchSymbolResult.scan_id)
+                .where(
+                    TwResearchSymbolResult.scan_id.in_(scan_ids),
+                    func.coalesce(payload["rejection_reason"].as_string(), "")
+                    != HISTORY_BUDGET_EXHAUSTED_REASON,
+                    or_(analyzed("monthly"), analyzed("daily")),
+                )
+                .distinct()
+            ).scalars()
+            return {str(scan_id) for scan_id in rows}
+
     def list_symbol_evaluation_fields(self, scan_id: str) -> list[dict[str, Any]]:
         """Lean readiness/rejection/pass fields for progress counters (#329).
 
@@ -907,16 +960,8 @@ class TwResearchRepository(SessionBoundRepository):
                         "stock_id": stock_id,
                         "readiness": readiness,
                         "rejection_reason": rejection_reason,
-                        "daily": (
-                            {"passStatus": daily_payload.get("passStatus")}
-                            if daily_payload
-                            else None
-                        ),
-                        "monthly": (
-                            {"passStatus": monthly_payload.get("passStatus")}
-                            if monthly_payload
-                            else None
-                        ),
+                        "daily": _lean_indicator_fields(daily_payload),
+                        "monthly": _lean_indicator_fields(monthly_payload),
                         "coverage": coverage if isinstance(coverage, dict) else None,
                     }
                 )
@@ -1537,10 +1582,7 @@ class TwResearchRepository(SessionBoundRepository):
             if user_id:
                 stmt = stmt.where(TwResearchExportSnapshot.user_id == user_id)
             stmt = stmt.order_by(TwResearchExportSnapshot.finalized_at.desc())
-            row = session.execute(stmt).scalars().first()
-            if row is None:
-                return None
-            return _snapshot_to_dict(row)
+            return _first_analyzed_snapshot(session.execute(stmt).scalars().yield_per(1))
 
     def delete_snapshots_older_than(self, cutoff: datetime) -> int:
         """Delete immutable snapshots older than cutoff (independent of scans)."""

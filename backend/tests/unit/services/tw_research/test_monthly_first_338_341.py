@@ -307,6 +307,14 @@ def test_research_run_reconcile_is_server_authoritative() -> None:
             del scan_id
             return self.scan
 
+        def list_symbol_results(self, scan_id):
+            return [
+                {
+                    "scan_id": scan_id,
+                    "payload_json": {"monthly": {"quality": "ok", "passStatus": "pass"}},
+                }
+            ]
+
     repo = _Repo()
     store = ResearchRunStore(repository=repo)
     store.clear_for_tests()

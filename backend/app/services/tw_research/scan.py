@@ -101,6 +101,8 @@ from app.services.tw_research.universe import (
     resolve_universe,
 )
 from app.services.tw_research.first_pass import _theme_keys_for
+from app.services.tw_research.scan_results import reconcile_scan_rows, symbol_was_analyzed
+from app.services.tw_research.trading_day import resolve_research_trading_day
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 logger = logging.getLogger(__name__)
@@ -655,7 +657,7 @@ class TwResearchScanService:
             raise ValueError("max_enrichments_per_run must be >= 0")
         selector, resolved = self._resolve_scan_universe(selector, resolved_universe)
         current = now or datetime.now(TAIPEI)
-        day = trading_day or current.date().isoformat()
+        day = resolve_research_trading_day(trading_day, now=current)
         stamp = current.isoformat()
         calc_version = calculation_version or CALCULATION_VERSION
         provenance = _scan_candidate_provenance(
@@ -798,7 +800,10 @@ class TwResearchScanService:
                 operation="list_scans",
             )
         try:
-            rows = tw_research_repository.list_scans_for_user(user_id, limit=bounded)
+            rows = reconcile_scan_rows(
+                tw_research_repository.list_scans_for_user(user_id, limit=bounded),
+                tw_research_repository,
+            )
         except Exception as exc:  # noqa: BLE001
             raise TwResearchDurableStoreError(
                 "Failed to list research scans",
@@ -2868,17 +2873,11 @@ def _deferred_budget_record(
 
 def _scan_analyzed_count(state: ScanState) -> int:
     """Symbols whose monthly or daily indicators were actually calculated."""
-    count = 0
-    for record in state.records.values():
-        if record.rejection_reason == HISTORY_BUDGET_EXHAUSTED_REASON:
-            continue
-        frames = (record.monthly or {}, record.daily or {})
-        if any(
-            frame.get("quality") == "ok" or frame.get("passStatus") in {"pass", "fail"}
-            for frame in frames
-        ):
-            count += 1
-    return count
+    return sum(
+        1
+        for record in state.records.values()
+        if symbol_was_analyzed(record.monthly, record.daily, record.rejection_reason)
+    )
 
 
 def _monthly_technical_stage(pass_status: str | None) -> str:

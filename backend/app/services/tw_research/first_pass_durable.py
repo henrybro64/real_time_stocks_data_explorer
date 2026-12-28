@@ -521,9 +521,9 @@ def create_technical_scan_from_candidate_set(
     if run_id_text:
         # Durable lineage for historical technical-results (never invent later).
         provenance["researchRunId"] = run_id_text
-    from zoneinfo import ZoneInfo
+    from app.services.tw_research.trading_day import resolve_research_trading_day
 
-    effective_trading_day = trading_day or datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()
+    effective_trading_day = resolve_research_trading_day(trading_day)
     # Idempotent: return an existing non-failed scan for the same candidate key.
     existing_state = _find_existing_candidate_scan(
         repo=repo,

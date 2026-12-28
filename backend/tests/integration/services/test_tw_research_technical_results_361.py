@@ -276,9 +276,9 @@ def test_historical_scan_results_do_not_leak_current_scan_values(
     )
     historical_orphan = service.create_scan(
         UniverseSelector(mode="stock_ids", stock_ids=("TW:2303",)),
-        trading_day="2024-06-10",
+        trading_day="2024-06-11",
         user_id=user_id,
-        now=datetime(2024, 6, 10, 16, 0, tzinfo=TZ),
+        now=datetime(2024, 6, 11, 16, 0, tzinfo=TZ),
         candidate_provenance={"candidateSetId": "cs_no_run"},
     )
     persist_symbol(

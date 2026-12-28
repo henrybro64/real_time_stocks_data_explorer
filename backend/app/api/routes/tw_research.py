@@ -119,7 +119,12 @@ from app.services.tw_research.research_run import (
     ResearchRunConflict,
     ResearchRunGateError,
     ResearchRunStoreUnavailable,
+    block_run_without_results,
     research_run_store,
+)
+from app.services.tw_research.trading_day import (
+    resolve_research_trading_day,
+    validate_explicit_trading_day,
 )
 
 TAIPEI = ZoneInfo("Asia/Taipei")
@@ -1308,6 +1313,7 @@ def post_candidate_technical_scan(
     When a research run exists, Phase-2 association is fenced: claim → create/reuse
     scan → atomic attach. Standalone (no run) keeps legacy create behaviour.
     """
+    _validate_optional_trading_day(body.tradingDay)
     try:
         run_before = None
         try:
@@ -1753,10 +1759,11 @@ def _start_phase1_research_run(
     notes: list[str],
 ) -> ResearchRunResponse:
     """Create or resume the managed Phase-1 run + First-Pass job (#366 re-arm)."""
+    resolved_day = _call_or_http(lambda: resolve_research_trading_day(trading_day))
     try:
         run = research_run_store.begin_phase1(
             user_id,
-            trading_day=trading_day,
+            trading_day=resolved_day,
             notes=notes,
         )
     except ResearchRunStoreUnavailable as exc:
@@ -1784,6 +1791,17 @@ def _log_research_run_read_failure(field: str, *, job_id: str | None, exc: Excep
         safe_job,
         type(exc).__name__,
     )
+
+
+def _run_view_for_scan(run: ResearchRun, scan_state: Any) -> ResearchRun:
+    """Return a corrected copy when the attached scan has no analyzed results."""
+    if scan_state is None or getattr(scan_state, "status", None) != "completed_no_results":
+        return run
+    from dataclasses import replace
+
+    view = replace(run)
+    block_run_without_results(view)
+    return view
 
 
 def _research_run_response(
@@ -1854,6 +1872,7 @@ def _research_run_response(
         except Exception:  # noqa: BLE001 — response must still return the run
             scan_payload = None
             scan_state = None
+    run = _run_view_for_scan(run, scan_state)
     return ResearchRunResponse(
         researchRun=run.as_dict(),
         execution=classify_first_pass_execution(
@@ -2445,6 +2464,7 @@ def post_report_evidence(
     ledger_rows: list[dict[str, Any]] = []
     provenance: dict[str, Any] = {}
     full_two_pass = bool(body.scanId)
+    _validate_optional_trading_day(body.tradingDay)
     if body.scanId:
         state = _call_or_http(lambda: tw_research_scan_service.get_scan(body.scanId or ""))
         if state is None:
@@ -2742,6 +2762,7 @@ def run_scheduled_research_tick(
         not_configured_detail="Taiwan research schedule endpoint is not configured",
     )
     payload = body or ScheduleRunRequest()
+    _validate_optional_trading_day(payload.tradingDay)
     owner = str(settings.tw_research_schedule_user_id or "").strip()
     if not owner:
         raise HTTPException(
@@ -2949,6 +2970,14 @@ def get_verified_snapshot_chunk(
     return ExportChunkResponse(chunk=chunk)
 
 
+def _manifest_for_scan(snapshot: dict, state: ScanState) -> dict:
+    manifest = dict(snapshot["manifest_json"] or {})
+    if state.status == "completed_no_results":
+        manifest["status"] = "completed_no_results"
+        manifest["qualityStatus"] = "completed_no_results"
+    return manifest
+
+
 @router.get("/scans/{scan_id}/export/manifest", response_model=ExportManifestResponse)
 def get_export_manifest(
     scan_id: str,
@@ -2965,7 +2994,9 @@ def get_export_manifest(
                 and snapshot.get("quality_status") == "verified_ready"
                 and snapshot.get("user_id") == user_id
             ):
-                return ExportManifestResponse(manifest=dict(snapshot["manifest_json"] or {}))
+                return ExportManifestResponse(
+                    manifest=_manifest_for_scan(snapshot, state)
+                )
     return ExportManifestResponse(
         manifest=build_export_manifest(state, generated_at=generated_at)
     )
@@ -3078,6 +3109,11 @@ def _latest_verified_snapshot(
         )
     except Exception:  # noqa: BLE001 — missing migration / misconfigured DB → no snapshot
         return None
+
+
+def _validate_optional_trading_day(trading_day: str | None) -> None:
+    if trading_day:
+        _call_or_http(lambda: validate_explicit_trading_day(trading_day))
 
 
 def _call_or_http(action: Callable[[], T]) -> T:
