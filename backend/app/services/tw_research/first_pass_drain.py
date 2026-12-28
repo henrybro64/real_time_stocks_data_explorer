@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -1073,7 +1073,7 @@ def _dry_run_view(run: ResearchRun, step: Mapping[str, Any]) -> ResearchRun:
         scan_status = state.status
     if scan_status != "completed_no_results":
         return run
-    view = replace(run)
+    view = ResearchRun(**vars(run))
     block_run_without_results(view)
     return view
 
