@@ -11,6 +11,18 @@ from app.services.taiwan_daily_finality import latest_final_trading_day
 TAIPEI = MARKET_TIMEZONES["TW"]
 
 
+class TradingCalendarUnavailable(RuntimeError):
+    """The TW holiday calendar could not be loaded, so trading days cannot be verified."""
+
+
+def _require_tw_calendars(years: set[int]) -> None:
+    if not tw_calendar_preload.ensure_tw_calendars_bounded(sorted(years)):
+        raise TradingCalendarUnavailable(
+            "trading_calendar_unavailable: the Taiwan market holiday calendar for "
+            f"{', '.join(str(year) for year in sorted(years))} could not be loaded; retry later."
+        )
+
+
 def _local_now(now: datetime | None) -> datetime:
     if now is None:
         return datetime.now(TAIPEI)
@@ -36,7 +48,7 @@ def _parse_day(trading_day: str) -> date:
 def validate_explicit_trading_day(trading_day: str) -> str:
     """Reject an explicit weekend or TW market holiday."""
     parsed = _parse_day(trading_day)
-    tw_calendar_preload.ensure_tw_calendars_bounded([parsed.year])
+    _require_tw_calendars({parsed.year})
     probe = datetime.combine(parsed, time(12, 0), tzinfo=TAIPEI)
     if not is_trading_day("TW", probe):
         raise ValueError(
@@ -55,6 +67,5 @@ def resolve_research_trading_day(
     if trading_day:
         return validate_explicit_trading_day(trading_day)
     current = _local_now(now)
-    years = {current.year, (current - timedelta(days=42)).year}
-    tw_calendar_preload.ensure_tw_calendars_bounded(sorted(years))
+    _require_tw_calendars({current.year, (current - timedelta(days=42)).year})
     return latest_final_trading_day(current).isoformat()

@@ -162,6 +162,7 @@ def build_report_evidence(
             ),
         )
 
+    report_day = _report_trading_day(trading_day, technical_scan, first_pass)
     quality_warnings: list[str] = []
     payload_records = _first_pass_records(first_pass)
     chip_coverage_summary = None
@@ -232,9 +233,9 @@ def build_report_evidence(
 
         # Report tradingDay later than the snapshot's expected institutional session
         # is a separate readiness gate — do not mark every field stale for it.
-        if trading_day and capture_at is not None and calendar_known is not False:
+        if capture_at is not None and calendar_known is not False:
             try:
-                request_day = date.fromisoformat(str(trading_day).strip()[:10])
+                request_day = date.fromisoformat(str(report_day).strip()[:10])
             except ValueError:
                 request_day = None
             expected_inst = expected_session("institutional", capture_at)
@@ -378,7 +379,7 @@ def build_report_evidence(
         "reportEvidenceVersion": REPORT_EVIDENCE_VERSION,
         "generatedAt": now,
         "mode": resolved_mode,
-        "tradingDay": _report_trading_day(trading_day, technical_scan, first_pass),
+        "tradingDay": report_day,
         "ownership": {
             "stockTickerRole": "data_producer_evidence_only",
             "chatgptRole": "two_decision_analyst",

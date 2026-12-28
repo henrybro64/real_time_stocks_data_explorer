@@ -11,12 +11,16 @@ from fastapi.testclient import TestClient
 
 from app.api.deps import get_effective_user_id
 from app.api.routes import tw_research as routes
-from app.services import market_clock, reference_data_store
+from app.services import market_clock, reference_data_store, tw_calendar_preload
 from app.services.tw_research import trading_day
 from app.services.tw_research.report_evidence import build_report_evidence
 from app.services.tw_research.research_run import research_run_store
 from app.services.tw_research.scan import TwResearchScanService
 from app.services.tw_research.universe import UniverseSelector
+from tests.unit.services.tw_research.test_chip_evidence_346_347 import (
+    _patch_weekday_calendar,
+    _record,
+)
 from tests.unit.services.tw_research.test_phase2_budget_calendar_status_413 import _catalog
 
 TZ = ZoneInfo("Asia/Taipei")
@@ -156,3 +160,88 @@ def test_report_evidence_prefers_stored_day_then_latest_final_session(clock) -> 
 def test_invalid_explicit_date_is_rejected(clock) -> None:
     with pytest.raises(ValueError, match="invalid_trading_day"):
         trading_day.resolve_research_trading_day("not-a-date")
+
+
+@pytest.mark.parametrize("requested", [None, "2024-07-02"])
+def test_report_freshness_gate_uses_resolved_report_day(monkeypatch, requested) -> None:
+    _patch_weekday_calendar(monkeypatch)
+    snap = {
+        "snapshot_id": "fps_old",
+        "content_digest": "abc",
+        "stock_ids": ["TW:2330"],
+        "quality_status": "verified_ready",
+        "created_at": "2024-06-27T17:00:00+08:00",
+        "payload": {
+            "records": [_record("TW:2330", source_as_of="2024-06-27")],
+            "tradingDay": "2024-06-27",
+        },
+    }
+    pack = build_report_evidence(
+        trading_day=requested,
+        first_pass_snapshot=snap,
+        candidate_set={"candidateSetId": "cs", "version": 1, "stockIds": ["TW:2330"]},
+        technical_scan={
+            "scanId": "scan",
+            "status": "verified_ready",
+            "tradingDay": "2024-07-02",
+            "stockIds": ["TW:2330"],
+        },
+        ledger_rows=[
+            {
+                "stockId": "TW:2330",
+                "monthly": {"passStatus": "pass"},
+                "daily": {"passStatus": "pass"},
+            }
+        ],
+        mode="full_two_pass",
+    ).as_dict()
+    assert pack["tradingDay"] == "2024-07-02"
+    assert "first_pass_snapshot_predates_trading_day" in pack["summary"]["qualityWarnings"]
+    assert pack["summary"]["publishability"] != "evidence_ready_for_analyst_decision"
+
+
+@pytest.fixture
+def calendar_unavailable(clock, monkeypatch):
+    monkeypatch.setattr(reference_data_store, "_read_record", lambda key: None)
+    market_clock._clear_tw_market_holiday_cache()
+    monkeypatch.setattr(
+        tw_calendar_preload, "ensure_tw_calendars_bounded", lambda years: False
+    )
+
+
+@pytest.mark.parametrize("requested", [None, "2026-12-25", "2026-12-23"])
+def test_unverified_calendar_never_resolves_a_day(
+    calendar_unavailable, service, requested
+) -> None:
+    with pytest.raises(
+        trading_day.TradingCalendarUnavailable, match="trading_calendar_unavailable"
+    ):
+        trading_day.resolve_research_trading_day(requested)
+    with pytest.raises(trading_day.TradingCalendarUnavailable):
+        service.create_scan(SELECTOR, trading_day=requested)
+    assert service.list_scans("owner") == []
+
+
+UNIVERSE = {"mode": "stock_ids", "stockIds": ["TW:2330"]}
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/tw-research/scans", {"universe": UNIVERSE}),
+        ("/tw-research/scans", {"universe": UNIVERSE, "tradingDay": "2026-12-25"}),
+        ("/tw-research/candidate-sets/technical-scan", {}),
+        ("/tw-research/research-runs/start", {"phase": "phase1_first_pass"}),
+        ("/tw-research/report-evidence", {"tradingDay": "2026-12-25"}),
+    ],
+)
+def test_research_apis_return_503_when_calendar_unavailable(
+    calendar_unavailable, client, service, path, body
+) -> None:
+    response = client.post(path, json=body)
+    assert response.status_code == 503, response.text
+    detail = response.json()["detail"]
+    assert detail["error"] == "trading_calendar_unavailable"
+    assert detail["retryable"] is True
+    assert service.list_scans("owner") == []
+    assert research_run_store.get("owner") is None
