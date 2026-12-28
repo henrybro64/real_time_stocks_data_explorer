@@ -44,7 +44,6 @@ import {
   TwResearchPage,
   deriveResearchUiStage,
   formatTwStockLabel,
-  taipeiTradingDay,
 } from "./TwResearchPage";
 
 vi.mock("../../services/api/twResearch", async () => {
@@ -663,7 +662,7 @@ describe("TwResearchPage persisted scans (#327)", () => {
 
   it("surfaces a recent-scan list failure without requiring history select", async () => {
     vi.mocked(fetchTwResearchScans)
-      .mockResolvedValueOnce({ scans: [summary({ tradingDay: taipeiTradingDay() })] })
+      .mockResolvedValueOnce({ scans: [summary({ tradingDay: "2026-12-24" })] })
       .mockRejectedValueOnce(
         new ApiError("Request failed: 503", {
           status: 503,
@@ -1160,6 +1159,7 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
     await waitFor(() => {
       expect(startTwResearchRun).toHaveBeenCalledTimes(1);
     });
+    expect(startTwResearchRun).toHaveBeenCalledWith({ phase: "phase1_first_pass" });
     await waitFor(() => {
       expect(
         screen.getByRole("button", {
@@ -1379,6 +1379,10 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
     );
     expect(await screen.findByTestId("tw-research-report-evidence")).toHaveTextContent(
       "liveExport",
+    );
+    expect(postTwResearchReportEvidence).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(postTwResearchReportEvidence).mock.calls[0][0]).not.toHaveProperty(
+      "tradingDay",
     );
 
     await user.click(exampleBtn);

@@ -36,6 +36,7 @@ from app.services.tw_research.constants import (
 from app.services.tw_research.evaluation import derive_stage_progress
 from app.services.tw_research.export import content_digest
 from app.services.tw_research.first_pass_chunks import build_first_pass_manifest
+from app.services.tw_research.trading_day import resolve_research_trading_day
 
 _FIXTURE_PATH = Path(__file__).with_name("report_evidence_fixture_zh_tw.json")
 
@@ -121,6 +122,20 @@ def normalize_first_pass_snapshot(raw: dict[str, Any] | None) -> dict[str, Any] 
     }
 
 
+def _report_trading_day(
+    trading_day: str | None,
+    technical_scan: dict[str, Any] | None,
+    first_pass: dict[str, Any] | None,
+) -> str:
+    """Prefer the requested day, then the stored evidence, then the latest final session."""
+    return (
+        trading_day
+        or (technical_scan or {}).get("tradingDay")
+        or (first_pass or {}).get("tradingDay")
+        or resolve_research_trading_day()
+    )
+
+
 def build_report_evidence(
     *,
     trading_day: str | None = None,
@@ -147,6 +162,7 @@ def build_report_evidence(
             ),
         )
 
+    report_day = _report_trading_day(trading_day, technical_scan, first_pass)
     quality_warnings: list[str] = []
     payload_records = _first_pass_records(first_pass)
     chip_coverage_summary = None
@@ -217,9 +233,9 @@ def build_report_evidence(
 
         # Report tradingDay later than the snapshot's expected institutional session
         # is a separate readiness gate — do not mark every field stale for it.
-        if trading_day and capture_at is not None and calendar_known is not False:
+        if capture_at is not None and calendar_known is not False:
             try:
-                request_day = date.fromisoformat(str(trading_day).strip()[:10])
+                request_day = date.fromisoformat(str(report_day).strip()[:10])
             except ValueError:
                 request_day = None
             expected_inst = expected_session("institutional", capture_at)
@@ -363,9 +379,7 @@ def build_report_evidence(
         "reportEvidenceVersion": REPORT_EVIDENCE_VERSION,
         "generatedAt": now,
         "mode": resolved_mode,
-        "tradingDay": trading_day
-        or (technical_scan or {}).get("tradingDay")
-        or (first_pass or {}).get("tradingDay"),
+        "tradingDay": report_day,
         "ownership": {
             "stockTickerRole": "data_producer_evidence_only",
             "chatgptRole": "two_decision_analyst",

@@ -32,6 +32,7 @@ from app.services.tw_research.constants import (
     WAITING_FOR_NEXT_WINDOW,
 )
 from app.services.tw_research.evaluation import map_recoverable_status
+from app.services.tw_research.scan_results import is_published_scan, symbol_was_analyzed
 
 logger = logging.getLogger(__name__)
 
@@ -1562,13 +1563,9 @@ class ResearchRunStore:
             if "technical_scan_cancelled" not in run.notes:
                 run.append_note("technical_scan_cancelled")
             return
+        status = self._effective_scan_status(run, scan, status)
         if status == "completed_no_results":
-            # Terminal, but nothing was analyzed — do not call this evidence-ready.
-            run.phase = "awaiting_analyst_report_decision"
-            run.status = "gated"
-            run.dimensions["monthlyTechnical"] = "completed_no_results"
-            run.dimensions["dailyTechnical"] = "completed_no_results"
-            run.gates["reportDecision"] = "awaiting_analyst"
+            block_run_without_results(run)
             return
         if status in {"completed_processing", "verified_ready"}:
             run.phase = "awaiting_analyst_report_decision"
@@ -1576,6 +1573,28 @@ class ResearchRunStore:
             run.dimensions["monthlyTechnical"] = "complete_or_partial"
             run.dimensions["dailyTechnical"] = "complete_or_not_run_by_design"
             run.gates["reportDecision"] = "awaiting_analyst"
+
+    def _effective_scan_status(
+        self, run: ResearchRun, scan: Mapping[str, Any], status: str
+    ) -> str:
+        if not is_published_scan(status, scan.get("quality_status")):
+            return status
+        from app.repositories.tw_research_repository import tw_research_repository
+
+        repo = self._repository if self._test_memory is not None else tw_research_repository
+        scan_id = str(run.technical_scan_id or "")
+        try:
+            analyzed = _repository_scan_has_analysis(repo, scan_id)
+        except Exception as exc:
+            raise ResearchRunStoreUnavailable(
+                f"Failed to load symbol results for scan {scan_id}"
+            ) from exc
+        if analyzed:
+            return status
+        return "completed_no_results" if status in {
+            "completed_processing",
+            "verified_ready",
+        } else status
 
     def _claim_job_slot_memory(
         self,
@@ -1734,6 +1753,35 @@ class ResearchRunStore:
         if row.get("user_id") not in {None, user_id}:
             return None
         return row
+
+
+def _repository_scan_has_analysis(repo: Any, scan_id: str) -> bool:
+    batched = getattr(repo, "scan_ids_with_analyzed_symbols", None)
+    if callable(batched):
+        return scan_id in batched([scan_id])
+    # Lightweight repositories expose the stored symbol rows directly.
+    lister = getattr(repo, "list_symbol_results", None)
+    if not callable(lister):
+        return False
+    for row in lister(scan_id):
+        payload = row.get("payload_json") or {}
+        if symbol_was_analyzed(
+            payload.get("monthly"), payload.get("daily"), payload.get("rejection_reason")
+        ):
+            return True
+    return False
+
+
+def block_run_without_results(run: ResearchRun) -> None:
+    """Keep a run with no analyzed stocks out of the analyst report decision."""
+    run.phase = "phase2_technical"
+    run.status = "gated"
+    run.dimensions = {
+        **run.dimensions,
+        "monthlyTechnical": "completed_no_results",
+        "dailyTechnical": "completed_no_results",
+    }
+    run.gates = {**run.gates, "reportDecision": "blocked_no_analyzed_results"}
 
 
 def _last_error_from_job_notes(job: dict[str, Any], default: Any) -> Any:

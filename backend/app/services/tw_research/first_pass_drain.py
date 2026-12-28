@@ -32,6 +32,7 @@ from app.services.tw_research.research_run import (
     ResearchRun,
     ResearchRunConflict,
     ResearchRunStoreUnavailable,
+    block_run_without_results,
     first_pass_drain_availability,
     research_run_store,
 )
@@ -1043,6 +1044,40 @@ def _run_phase2_technical_batch(  # NOSONAR(S3776) pre-existing Phase-2 resume/b
     )
 
 
+def _dry_run_skipped_phase2_outcome(step: Mapping[str, Any]) -> str:
+    """Describe a Phase-2 dry run that would not execute a technical batch."""
+    if step.get("scanStatus") == "completed_no_results":
+        return "dry_run_phase2_no_results"
+    if step.get("reason") == "already_complete":
+        return "dry_run_phase2_complete"
+    return "dry_run_phase2_nothing_to_do"
+
+
+def _dry_run_view(run: ResearchRun, step: Mapping[str, Any]) -> ResearchRun:
+    """Correct a stale report-ready run in the dry-run response without writing."""
+    awaiting_report = run.status == "evidence_ready" or run.phase in {
+        "awaiting_analyst_report_decision",
+        "complete_evidence_ready",
+    }
+    if not awaiting_report or not run.technical_scan_id:
+        return run
+    scan_status = step.get("scanStatus")
+    if scan_status is None:
+        try:
+            state = tw_research_scan_service.get_scan(str(run.technical_scan_id))
+        except Exception:  # preflight stays best-effort
+            logger.warning("dry-run scan lookup failed scan_id=%s", run.technical_scan_id)
+            return run
+        if state is None or getattr(state, "user_id", None) not in {None, run.user_id}:
+            return run
+        scan_status = state.status
+    if scan_status != "completed_no_results":
+        return run
+    view = ResearchRun(**vars(run))
+    block_run_without_results(view)
+    return view
+
+
 def _dry_run_outcome_for_run(
     run: ResearchRun,
     *,
@@ -1059,7 +1094,7 @@ def _dry_run_outcome_for_run(
     if str(run.status or "") in _BLOCKED_RUN_STATUSES:
         return "dry_run_run_status_blocked"
     if _candidate_approved(run) and run.technical_scan_id:
-        return "dry_run_phase2_ready"
+        return _dry_run_skipped_phase2_outcome(step)
     if run.phase == "phase1_first_pass" and not run.schedule_enabled:
         return "dry_run_not_authorized"
     if run.phase != "phase1_first_pass":
@@ -1589,6 +1624,7 @@ def drain_authorized_first_pass(  # NOSONAR(S3776) pre-existing gate/dispatch br
         preflight = _phase2_preflight_payload(
             run, job_id=target_job or run.first_pass_job_id, batch_size=batch_size
         )
+        run = _dry_run_view(run, phase2_step)
         return FirstPassDrainResult(
             outcome=_dry_run_outcome_for_run(
                 run, target_job=target_job, phase2_step=phase2_step

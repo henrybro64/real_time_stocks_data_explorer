@@ -203,17 +203,14 @@ function splitLines(text: string): string[] {
     .filter(Boolean);
 }
 
-/** Calendar day the backend uses when create omits tradingDay (Asia/Taipei). */
-export function taipeiTradingDay(now = new Date()): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Taipei",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(now);
-}
-
 const ACTIVE_SCAN_STATUSES = new Set(["queued", "running", "partial"]);
+
+function runHasNoAnalyzedResults(run: TwResearchRun): boolean {
+  return (
+    run.status === "gated" &&
+    run.gates?.reportDecision === "blocked_no_analyzed_results"
+  );
+}
 
 function workerActivity(scan: TwResearchScanSnapshot): "active" | "unknown" | "idle" {
   if (
@@ -2136,6 +2133,7 @@ export function TwResearchPage({
     const status = String(run.status ?? "");
     const phase = String(run.phase ?? "");
     if (["failed", "cancelled", "budget_exhausted"].includes(status)) return false;
+    if (runHasNoAnalyzedResults(run)) return false;
     if (
       phase === "awaiting_analyst_candidate_selection" ||
       phase === "awaiting_analyst_report_decision" ||
@@ -2192,7 +2190,6 @@ export function TwResearchPage({
     mutationFn: async () =>
       startTwResearchRun({
         phase: "phase1_first_pass",
-        tradingDay: taipeiTradingDay(),
       }),
     onSuccess: (run) => {
       applyManagedStartResult(run);
@@ -2381,7 +2378,6 @@ export function TwResearchPage({
         Boolean(scanId) &&
         (!exportFp || !scanPinnedFp || String(scanPinnedFp) === String(exportFp));
       return postTwResearchReportEvidence({
-        tradingDay: taipeiTradingDay(),
         firstPassSnapshotId: exportFp,
         scanId: includeScan ? (scanId ?? undefined) : undefined,
       });
