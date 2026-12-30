@@ -98,6 +98,10 @@ class ReferenceRefreshService:
                 break
             refresh_tw_market_holidays(year)
             repaired += 1
+        from app.services import tw_exchange_sessions
+
+        # Warm the exchange-session months coverage needs (#421).
+        tw_exchange_sessions.warm_history(now.date())
 
     def refresh_closed_daily_months(self) -> None:
         from app.services.daily_price_history_service import daily_price_history_service

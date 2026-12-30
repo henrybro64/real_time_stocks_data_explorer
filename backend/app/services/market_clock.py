@@ -9,6 +9,7 @@ from threading import Lock
 from time import monotonic
 from zoneinfo import ZoneInfo
 
+from app.services import tw_exchange_sessions
 from app.services.http_client import HttpFetchError, fetch_text
 
 
@@ -73,6 +74,21 @@ def market_local_time(market: str, now: datetime | None = None) -> datetime:
 
 
 def is_trading_day(
+    market: str,
+    now: datetime | None = None,
+    *,
+    allow_holiday_fetch: bool = True,
+) -> bool:
+    """Scheduled trading day that the exchange record has not shown closed (#421)."""
+    current = market_local_time(market, now)
+    if not _is_scheduled_trading_day(market, current, allow_holiday_fetch=allow_holiday_fetch):
+        return False
+    return market != "TW" or not tw_exchange_sessions.is_unscheduled_closure(
+        current.date(), read_store=allow_holiday_fetch
+    )
+
+
+def _is_scheduled_trading_day(
     market: str,
     now: datetime | None = None,
     *,

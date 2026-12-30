@@ -13,6 +13,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.models.stock import StockRecord
+from app.services import tw_exchange_sessions
 from app.services.daily_price_history_service import daily_price_history_service
 from app.services.market_clock import (
     is_trading_day,
@@ -45,6 +46,7 @@ from app.services.tw_research.indicators import (
 )
 
 _TAIPEI = ZoneInfo("Asia/Taipei")
+_PROFILE_SESSION_FETCHES = 4
 
 
 class StockTechnicalIndicatorsError(Exception):
@@ -86,6 +88,7 @@ def get_stock_technical_indicators(
     # Bounded calendar preload once per process per year set (never per-symbol loop).
     calendar_years = _calendar_years_for_profile(completed, clock)
     ensure_profile_tw_holiday_calendars(calendar_years)
+    _preload_profile_sessions(completed, clock)
 
     expect_through = last_completed_session_date(
         "TW", clock, allow_holiday_fetch=False
@@ -175,6 +178,16 @@ def get_stock_technical_indicators(
 def ensure_profile_tw_holiday_calendars(years: list[int] | tuple[int, ...]) -> bool:
     """Thin alias of ``ensure_tw_calendars_bounded`` for Profile (#331) callers/tests."""
     return ensure_tw_calendars_bounded(years)
+
+
+def _preload_profile_sessions(completed_candles, clock: datetime) -> None:
+    """Load exchange sessions; most months come from the background warm-up (#421)."""
+    if not completed_candles:
+        return
+    months = tw_exchange_sessions.months_between(
+        candle_date(completed_candles[0]), _taipei_now(clock).date()
+    )
+    tw_exchange_sessions.ensure_months(months[::-1], max_fetches=_PROFILE_SESSION_FETCHES)
 
 
 def reset_profile_calendar_preload_state_for_tests() -> None:
