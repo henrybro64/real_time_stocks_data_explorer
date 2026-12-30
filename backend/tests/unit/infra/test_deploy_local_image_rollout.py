@@ -45,6 +45,8 @@ def test_deploy_script_restarts_only_imported_local_app_workloads() -> None:
     restart_idx = body.index("restart_local_app_workloads_if_imported")
     wait_idx = body.index('echo "Waiting for Redis"')
     assert apply_idx < restart_idx < wait_idx
+    # Replica counts must be sampled before this apply creates any pods.
+    assert body.index("capture_app_replicas_before_apply") < body.index("ensure_namespace")
     assert "Waiting for frontend" in body
     assert "Frontend rollout failed." in body
     assert script.rindex("deploy_manifests") < script.index("Deployment complete")
@@ -82,10 +84,10 @@ def _run_restart(tmp_path: Path, *, backend: str, frontend: str) -> str:
         "NAMESPACE=stock-ticker\n"
         f'REFRESHED_LOCAL_BACKEND={backend}\n'
         f'REFRESHED_LOCAL_FRONTEND={frontend}\n'
-        "BACKEND_READY_BEFORE=1\n"
-        "WORKER_READY_BEFORE=1\n"
-        "FRONTEND_READY_BEFORE=1\n"
-        + _extract_func(script, "deployment_was_ready")
+        "BACKEND_REPLICAS_BEFORE=1\n"
+        "WORKER_REPLICAS_BEFORE=1\n"
+        "FRONTEND_REPLICAS_BEFORE=1\n"
+        + _extract_func(script, "deployment_had_pods")
         + _extract_func(script, "restart_local_app_workloads_if_imported")
         + "\nrestart_local_app_workloads_if_imported\n",
         encoding="utf-8",
@@ -169,6 +171,19 @@ stock-ticker-frontend stock-ticker-frontend-old stock-ticker-frontend:local sha2
 _FAKE_KUBECTL = r"""#!/usr/bin/env bash
 set -u
 printf '%s\n' "$*" >> "${FAKE_KUBECTL_LOG}"
+if [[ "$*" == *"get deploy "* ]]; then
+  deploy="$5"
+  if [[ "${FAKE_FRESH_INSTALL:-0}" == "1" ]]; then
+    echo "deployments.apps \"${deploy}\" not found" >&2
+    exit 1
+  fi
+  if [[ "$*" == *"{.status.replicas}"* ]]; then
+    printf '1'
+  elif [[ "$*" == *"{.status.readyReplicas}"* && "${deploy}" != "${FAKE_UNREADY_DEPLOY:-}" ]]; then
+    printf '1'
+  fi
+  exit 0
+fi
 if [[ "$*" == *"rollout restart deployment/"* ]]; then
   args="$*"
   deploy="${args##*deployment/}"
@@ -212,7 +227,8 @@ def _run_import_then_restart(
     frontend_image: str = "stock-ticker-frontend:local",
     namespace: str = "stock-ticker",
         skip_import: bool = False,
-        previously_ready: bool = True,
+        fresh_install: bool = False,
+        unready_deploy: str = "",
         pods: str = _OLD_PODS,
     ) -> tuple[str, str, str, str]:
     bindir = tmp_path / "bin"
@@ -235,7 +251,7 @@ def _run_import_then_restart(
         + _extract_func(script, "require_cmd")
         + _extract_func(script, "should_skip_app_image_import")
         + _extract_func(script, "mark_local_image_refreshed")
-        + _extract_func(script, "deployment_was_ready")
+        + _extract_func(script, "deployment_had_pods")
         + _extract_func(script, "restart_local_app_workloads_if_imported")
         + _extract_func(script, importer)
         + "BACKEND_IMAGE="
@@ -246,9 +262,9 @@ def _run_import_then_restart(
         + sh_quote(namespace)
         + "\nK3D_CLUSTER_NAME=stock-ticker\n"
         + "REFRESHED_LOCAL_BACKEND=0\nREFRESHED_LOCAL_FRONTEND=0\n"
-        + f"BACKEND_READY_BEFORE={'1' if previously_ready else '0'}\n"
-        + f"WORKER_READY_BEFORE={'1' if previously_ready else '0'}\n"
-        + f"FRONTEND_READY_BEFORE={'1' if previously_ready else '0'}\n"
+        + _extract_func(script, "deployment_replica_count")
+        + _extract_func(script, "capture_app_replicas_before_apply")
+        + "capture_app_replicas_before_apply\n"
         + skip_line
         + f"{importer}\n"
         + 'printf "FLAGS backend=%s frontend=%s\\n" '
@@ -262,6 +278,8 @@ def _run_import_then_restart(
         "KUBECTL_CMD": str(kubectl),
         "FAKE_KUBECTL_LOG": str(tmp_path / "kubectl.log"),
         "FAKE_POD_STATE": str(pods_file),
+        "FAKE_FRESH_INSTALL": "1" if fresh_install else "0",
+        "FAKE_UNREADY_DEPLOY": unready_deploy,
         "FAKE_DOCKER_LOG": str(tmp_path / "docker.log"),
         "FAKE_CMD_LOG": str(tmp_path / "cmd.log"),
     }
@@ -301,17 +319,31 @@ def test_local_import_replaces_running_pods_and_keeps_local_tag(tmp_path: Path, 
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
-def test_fresh_install_import_does_not_restart_unready_pods(tmp_path: Path) -> None:
+def test_fresh_install_import_does_not_restart_new_pods(tmp_path: Path) -> None:
     stdout, kubectl_log, pods, _cmd_log = _run_import_then_restart(
         tmp_path,
         mode="k3s",
-        previously_ready=False,
+        fresh_install=True,
     )
     assert "FLAGS backend=1 frontend=1" in stdout
-    assert "no previously ready app pods" in stdout
+    assert "no existing app pods" in stdout
     assert "rollout restart" not in kubectl_log
     assert "stock-ticker-backend-old" in pods
     assert "sha256:new" not in pods
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_unready_running_worker_is_restarted_after_local_import(tmp_path: Path) -> None:
+    worker = "stock-ticker-backend-worker"
+    stdout, kubectl_log, pods, _cmd_log = _run_import_then_restart(
+        tmp_path, mode="k3s", unready_deploy=worker
+    )
+    assert f"rollout restart deployment/{worker}" in kubectl_log
+    assert f"{worker}-new stock-ticker-backend:local sha256:new" in pods
+    assert (
+        f"Restarted deployment/{worker}: a new local image was imported "
+        "and it already had pods (#417)"
+    ) in stdout
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")

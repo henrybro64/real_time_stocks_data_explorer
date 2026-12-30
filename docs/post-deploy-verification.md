@@ -34,7 +34,7 @@ No migrations have been added since `0020`, so the schema head is still `2026101
 
 ## Cluster
 
-Images are tagged `:local` and carry no commit label. `deploy-k3s.sh` restarts backend, worker, and frontend after a local image import so the new code is what runs (#303). Confirm image IDs from the helper (or inspect the running code):
+Images are tagged `:local` and carry no commit label. `deploy-k3s.sh` restarts backend, worker, and frontend after a local image import so the new code is what runs (#303). Any of those Deployments that already had pods is restarted, including one whose pods are not Ready (#417). Confirm image IDs from the helper (or inspect the running code):
 
 ```bash
 ./scripts/verify-k3s-post-deploy.sh
