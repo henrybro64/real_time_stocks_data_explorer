@@ -13,6 +13,7 @@ from app.repositories.taiwan_market_daily_repository import (
     taiwan_institutional_daily_repository,
     taiwan_margin_short_daily_repository,
 )
+from app.services import tw_exchange_sessions
 from app.services.http_client import HttpFetchError
 from app.services.taiwan_daily_finality import (
     FinalityStatus,
@@ -538,6 +539,7 @@ class TaiwanMarketDataRefreshService:
             "institutional": self._institutional_repository,
             "margin_short": self._margin_short_repository,
         }
+        tw_exchange_sessions.ensure_recent(now)
         statuses = check_missed_finality(
             now,
             has_final_rows=lambda dataset, market, trade_date: repositories[
@@ -610,6 +612,7 @@ class TaiwanMarketDataRefreshService:
                             },
                         )
                         return JOB_TICK_INCOMPLETE
+                    tw_exchange_sessions.ensure_recent(now)
                     target_day = latest_final_trading_day(now)
                     summary = self.refresh_recent(
                         trigger="scheduler",

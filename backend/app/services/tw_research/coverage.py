@@ -1,8 +1,8 @@
 """OHLCV coverage and research readiness validation (#320).
 
 Having enough candle *rows* is not the same as sufficient trading-session
-coverage. Gaps are judged against the Taiwan trading calendar (holidays
-excluded), not every weekday.
+coverage. Gaps are judged against the exchange's recorded TW sessions for
+settled dates (#421) and the holiday schedule after that, not every weekday.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from app.models.quote import CandleRecord
+from app.services import tw_exchange_sessions
 from app.services.market_clock import (
     ensure_tw_holiday_calendars_loaded,
     is_trading_day,
@@ -142,7 +143,9 @@ def validate_ohlcv_series(
     if check_calendar_gaps and len(dates) >= 1 and (
         len(dates) >= 2 or expect_through is not None
     ):
-        if not _calendar_ready(dates[0], range_end, market=market):
+        if not _calendar_ready(
+            dates[0], range_end, market=market, allow_holiday_fetch=allow_holiday_fetch
+        ):
             return CoverageReport(
                 ok=False,
                 reason="trading_calendar_unavailable",
@@ -189,7 +192,7 @@ def validate_closed_month_coverage(
     else:
         end = date(year, month + 1, 1) - timedelta(days=1)
 
-    if not _calendar_ready(start, end, market=market):
+    if not _calendar_ready(start, end, market=market, allow_holiday_fetch=allow_holiday_fetch):
         return CoverageReport(
             ok=False,
             reason="trading_calendar_unavailable",
@@ -345,18 +348,44 @@ def preflight_tw_trading_calendars(
             "error": "invalid_trading_day",
         }
     fetch_budget = len(years) if max_fetches is None else max(0, int(max_fetches))
-    return preload_tw_holiday_calendars(
+    holidays = preload_tw_holiday_calendars(
         years,
         allow_network=allow_network,
         max_fetches=fetch_budget,
     )
+    count = tw_exchange_sessions.HISTORY_MONTHS if history_years is None else 12 * len(years)
+    months = tw_exchange_sessions.recent_months(date.fromisoformat(trading_day), count)
+    missing = tw_exchange_sessions.ensure_months(
+        months, allow_network=allow_network, max_fetches=max_fetches
+    )
+    return {
+        **holidays,
+        "ok": bool(holidays.get("ok")) and not missing,
+        "missing": [*(holidays.get("missing") or []), *(f"{m:%Y-%m}" for m in missing)],
+    }
 
 
-def _calendar_ready(start: date, end: date, *, market: str) -> bool:
+def ensure_tw_sessions_for_history(
+    candles: list[CandleRecord], through: date | None
+) -> list[dict[str, object]]:
+    """Load exchange sessions for one symbol's history; return its closure facts."""
+    if not candles:
+        return []
+    start = candle_date(candles[0])
+    end = through or candle_date(candles[-1])
+    tw_exchange_sessions.sessions_ready(start, end, allow_network=True)
+    return tw_exchange_sessions.unscheduled_closures(start, end)
+
+
+def _calendar_ready(
+    start: date, end: date, *, market: str, allow_holiday_fetch: bool = False
+) -> bool:
     if market != "TW":
         return True
     years = set(range(start.year, end.year + 1))
-    return ensure_tw_holiday_calendars_loaded(years)
+    return ensure_tw_holiday_calendars_loaded(years) and tw_exchange_sessions.sessions_ready(
+        start, end, allow_network=allow_holiday_fetch
+    )
 
 
 def _trading_days_in_range(
@@ -366,16 +395,17 @@ def _trading_days_in_range(
     market: str,
     allow_holiday_fetch: bool,
 ) -> list[date]:
-    days: list[date] = []
     tz = _MARKET_TZ.get(market, ZoneInfo("Asia/Taipei"))
-    probe = start
-    while probe <= end:
+
+    def scheduled(day: date) -> bool:
         # is_trading_day expects a timezone-aware datetime, not a bare date.
-        stamp = datetime.combine(probe, time(12, 0), tzinfo=tz)
-        if is_trading_day(market, stamp, allow_holiday_fetch=allow_holiday_fetch):
-            days.append(probe)
-        probe += timedelta(days=1)
-    return days
+        stamp = datetime.combine(day, time(12, 0), tzinfo=tz)
+        return is_trading_day(market, stamp, allow_holiday_fetch=allow_holiday_fetch)
+
+    if market == "TW":
+        return tw_exchange_sessions.expected_sessions(start, end, scheduled)
+    span = (end - start).days + 1
+    return [day for offset in range(span) if scheduled(day := start + timedelta(days=offset))]
 
 
 def _missing_trading_days(

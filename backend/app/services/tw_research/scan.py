@@ -80,6 +80,7 @@ from app.services.tw_research.constants import (
 from app.services.tw_research.evaluation import derive_stage_progress, evaluation_counts
 from app.services.tw_research.coverage import (
     derive_readiness,
+    ensure_tw_sessions_for_history,
     preflight_tw_trading_calendars,
     validate_ohlcv_series,
 )
@@ -1418,6 +1419,9 @@ class TwResearchScanService:
             )
 
         completed = completed_daily_candles(candles, "TW", now=now)
+        closures = ensure_tw_sessions_for_history(
+            completed, _expect_through_day(state.trading_day)
+        )
         daily_coverage = validate_ohlcv_series(
             completed,
             market="TW",
@@ -1425,7 +1429,10 @@ class TwResearchScanService:
             allow_holiday_fetch=False,
             expect_through=_expect_through_day(state.trading_day),
         )
-        daily_coverage_payload = _daily_coverage_payload(daily_coverage)
+        daily_coverage_payload = {
+            **_daily_coverage_payload(daily_coverage),
+            "unscheduledClosures": closures,
+        }
         budget_blocked = (
             months_used == 0 and remaining_budget <= 0 and not candles
         ) or (not candles and remaining_after <= 0 and months_used == 0)
