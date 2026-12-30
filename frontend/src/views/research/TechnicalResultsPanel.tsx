@@ -23,6 +23,10 @@ import type {
   TwResearchTechnicalResults,
 } from "../../services/api/twResearch";
 
+import {
+  dailyNotRunReasonKey,
+  resultMonthlyComputedUnverified,
+} from "./researchTruthfulCopy";
 import styles from "./TechnicalResultsPanel.module.scss";
 
 function stockLabel(stockId: string, name?: string | null): string {
@@ -60,7 +64,9 @@ function dailyNotRunReasonText(
   if (!row.dailyNotRunReason && row.overallStageResult !== "daily_not_run") {
     return null;
   }
-  return t("research.tw.technicalResults.dailyNotRun");
+  // Daily is skipped for several monthly reasons; only a failed monthly screen
+  // means "monthly did not pass" (#408).
+  return t(dailyNotRunReasonKey(row.dailyNotRunReason));
 }
 
 function isTechnicalResultsNotFound(error: unknown): boolean {
@@ -241,6 +247,11 @@ function ResultCard({
         evaluation={row.dailyPassEvaluation}
         unavailableLabel={unavailable}
       />
+      {resultMonthlyComputedUnverified(row) ? (
+        <p className={styles.reason} data-testid="tw-research-tech-monthly-unverified">
+          {t("research.tw.monthlyComputedUnverified")}
+        </p>
+      ) : null}
       {insufficient ? (
         <p className={styles.reason} data-testid="tw-research-tech-insufficient-reason">
           {insufficient}
@@ -366,6 +377,7 @@ function ResultsTable({
               const dailyNotRun = dailyNotRunReasonText(row, t);
               const monthlyEval = formatPassEvaluation(row.monthlyPassEvaluation);
               const dailyEval = formatPassEvaluation(row.dailyPassEvaluation);
+              const monthlyUnverified = resultMonthlyComputedUnverified(row);
               return (
                 <TableRow
                   key={row.stockId}
@@ -395,6 +407,14 @@ function ResultsTable({
                             data-testid="tw-research-tech-pass-eval"
                           >
                             {monthlyEval}
+                          </div>
+                        ) : null}
+                        {monthlyUnverified ? (
+                          <div
+                            className={styles.reason}
+                            data-testid="tw-research-tech-monthly-unverified"
+                          >
+                            {t("research.tw.monthlyComputedUnverified")}
                           </div>
                         ) : null}
                       </div>

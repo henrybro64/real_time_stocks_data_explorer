@@ -338,8 +338,8 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.phase2Execution.executorNotTicking",
-    "Technical analysis is authorized, but no automatic run has started yet. Wait a few minutes, then refresh — this is not active analyzing.",
-    "已授權技術分析，但自動執行尚未開始。請稍候數分鐘後重新整理（這不是正在分析）。",
+    "Technical analysis is authorized. It runs only when the background drain runs; refresh after that — this is not active analyzing.",
+    "已授權技術分析。分析只會在背景排程（drain）執行時進行；排程執行後請重新整理（這不是正在分析）。",
   ],
   [
     "research.tw.phase2Execution.activelyAnalyzing",
@@ -1741,6 +1741,20 @@ const TW_RESEARCH_ROWS = [
   ["research.tw.pipeline.artifacts.sha", "Content SHA-256: {sha}", "內容 SHA-256：{sha}"],
   ["research.tw.pipeline.artifacts.jsonLabel", "Evidence JSON (read-only)", "證據 JSON（唯讀）"],
   ["research.tw.pipeline.artifacts.downloadFailed", "Download failed. {detail}", "下載失敗。{detail}"],
+  ["research.tw.candidateSaveError.snapshotMismatch", "The saved list belongs to older first-round data. Reload the page and approve again.", "候選清單對應的是舊的第一輪資料，請重新整理頁面後再核准。"],
+  ["research.tw.candidateSaveError.versionMismatch", "The list was changed somewhere else. Reload the page to see the latest version, then save again.", "候選清單已在其他地方更新，請重新整理頁面查看最新版本後再儲存。"],
+  ["research.tw.candidateSaveError.digestMismatch", "The first-round data has changed since this page loaded. Reload the page and approve again.", "第一輪資料已更新，與頁面上的資料不一致，請重新整理頁面後再核准。"],
+  ["research.tw.candidateSaveError.generic", "Could not save the list. Reload the page and try again.", "無法儲存候選清單，請重新整理頁面後再試一次。"],
+  ["research.tw.code.gated", "Waiting for your action", "等待您的操作"],
+  ["research.tw.code.pass", "Passed", "通過"],
+  ["research.tw.code.fail", "Not passed", "未通過"],
+  ["research.tw.code.notRunByDesign", "Not run (by design)", "未執行（依設計略過）"],
+  ["research.tw.technicalResults.dailyNotRunCoverageUnverified", "Monthly data not verified; daily not run", "月線資料未驗證，日線未執行"],
+  ["research.tw.technicalResults.dailyNotRunMonthlyIncomplete", "Monthly result incomplete; daily not run", "月線結果不完整，日線未執行"],
+  ["research.tw.technicalResults.dailyNotRunUnknown", "Daily not run", "日線未執行"],
+  ["research.tw.monthlyComputedUnverified", "Calculated but not verified", "已計算但未驗證"],
+  ["research.tw.blockedNoResults.status", "Technical analysis finished, but no stock produced a usable result.", "技術分析已結束，但沒有任何股票產生可用的分析結果。"],
+  ["research.tw.blockedNoResults.nextAction", "Next: press \"Start research\" to begin a new research run.", "下一步：按下「開始研究」，開始一筆新的研究。"],
 ] as const satisfies ReadonlyArray<readonly [string, string, string]>;
 
 export type TwResearchTranslationKey = (typeof TW_RESEARCH_ROWS)[number][0];

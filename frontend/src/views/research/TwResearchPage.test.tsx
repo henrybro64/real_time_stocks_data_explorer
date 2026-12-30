@@ -16,6 +16,7 @@ import {
   fetchTwResearchExportManifest,
   fetchTwResearchCandidateSet,
   fetchTwResearchFirstPassChipEvidence,
+  fetchTwResearchFirstPassManifest,
   fetchTwResearchFirstPassSnapshot,
   fetchTwResearchFirstPassSymbols,
   fetchTwResearchLatestCandidateSet,
@@ -2094,6 +2095,11 @@ describe("TwResearchPage one primary CTA per stage (#361)", () => {
 });
 describe("TwResearchPage stage-4 flow (#361)", () => {
   beforeEach(() => {
+    // A run's digest comes from its own snapshot manifest (#428).
+    vi.mocked(fetchTwResearchFirstPassManifest).mockImplementation(async (snapshotId) => ({
+      snapshotId,
+      contentDigest: "e".repeat(64),
+    }));
     vi.mocked(listTwResearchFirstPassJobs).mockResolvedValue([
       {
         jobId: "fpj_stage4",
@@ -2250,5 +2256,233 @@ describe("TwResearchPage stage-4 flow (#361)", () => {
     expect(status).toHaveTextContent(/lease is still active|may be finishing/i);
     expect(status).not.toHaveTextContent(/not available yet/i);
     expect(status).not.toHaveTextContent(/nothing is running/i);
+  });
+});
+
+describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", () => {
+  beforeEach(() => {
+    window.localStorage.setItem("stock-ticker-language", "zh-TW");
+    vi.mocked(listTwResearchFirstPassJobs).mockResolvedValue([]);
+    vi.mocked(fetchTwResearchScans).mockResolvedValue({ scans: [] });
+    vi.mocked(fetchTwResearchMembership).mockRejectedValue(
+      new ApiError("missing", {
+        status: 404,
+        detail: "membership_not_found",
+        kind: "not_found",
+      }),
+    );
+    vi.mocked(fetchTwResearchFirstPassManifest).mockImplementation(async (snapshotId) => ({
+      snapshotId,
+      contentDigest: snapshotId === "fp_new" ? "b".repeat(64) : "a".repeat(64),
+    }));
+  });
+
+  it("approve sends the new run's snapshot when the latest candidate set is older (#428)", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue({
+      researchRunId: "rr_new",
+      userId: "u1",
+      phase: "awaiting_analyst_candidate_selection",
+      status: "gated",
+      firstPassJobId: "fpj_new",
+      firstPassSnapshotId: "fp_new",
+      gates: { candidateSelection: "pending" },
+    } as never);
+    vi.mocked(fetchTwResearchLatestCandidateSet).mockResolvedValue({
+      version: 4,
+      stockIds: ["TW:2303"],
+      firstPassSnapshotId: "fp_old",
+      firstPassDigest: "a".repeat(64),
+    });
+    vi.mocked(submitTwResearchCandidateSet).mockResolvedValue({
+      version: 5,
+      stockIds: ["TW:2330"],
+      firstPassSnapshotId: "fp_new",
+      firstPassDigest: "b".repeat(64),
+    });
+
+    renderPage();
+    const draft = await screen.findByTestId("tw-research-candidate-ids");
+    fireEvent.change(draft, { target: { value: "TW:2330" } });
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-approve-candidates")).toBeEnabled();
+    });
+    await user.click(screen.getByTestId("tw-research-approve-candidates"));
+    await waitFor(() => {
+      expect(submitTwResearchCandidateSet).toHaveBeenCalledWith(
+        expect.objectContaining({
+          firstPassSnapshotId: "fp_new",
+          firstPassDigest: "b".repeat(64),
+        }),
+      );
+    });
+    expect(fetchTwResearchFirstPassManifest).toHaveBeenCalledWith("fp_new");
+  });
+
+  it.each([
+    {
+      name: "snapshot mismatch",
+      error: new ApiError("conflict", {
+        status: 409,
+        detail: JSON.stringify({ error: "candidate_set_first_pass_snapshot_mismatch" }),
+        body: { detail: { error: "candidate_set_first_pass_snapshot_mismatch" } },
+        kind: "validation",
+      }),
+      message: "候選清單對應的是舊的第一輪資料，請重新整理頁面後再核准。",
+    },
+    {
+      name: "version mismatch",
+      error: new ApiError("conflict", {
+        status: 409,
+        detail: JSON.stringify({ reason: "version_mismatch", currentVersion: 5, expectedVersion: 4 }),
+        body: { detail: { reason: "version_mismatch", currentVersion: 5, expectedVersion: 4 } },
+        kind: "validation",
+      }),
+      message: "候選清單已在其他地方更新，請重新整理頁面查看最新版本後再儲存。",
+    },
+    {
+      name: "digest mismatch",
+      error: new ApiError("invalid", {
+        status: 400,
+        detail: "first_pass_digest_mismatch",
+        body: { detail: "first_pass_digest_mismatch" },
+        kind: "validation",
+      }),
+      message: "第一輪資料已更新，與頁面上的資料不一致，請重新整理頁面後再核准。",
+    },
+  ])("shows a plain-language error when approve fails with $name (#428)", async ({ error, message }) => {
+    const user = userEvent.setup();
+    vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue({
+      researchRunId: "rr_new",
+      userId: "u1",
+      phase: "awaiting_analyst_candidate_selection",
+      status: "gated",
+      firstPassJobId: "fpj_new",
+      firstPassSnapshotId: "fp_new",
+      gates: { candidateSelection: "pending" },
+    } as never);
+    vi.mocked(fetchTwResearchLatestCandidateSet).mockRejectedValue(
+      new ApiError("missing", {
+        status: 404,
+        detail: "candidate_set_not_found",
+        kind: "not_found",
+      }),
+    );
+    vi.mocked(submitTwResearchCandidateSet).mockRejectedValue(error);
+
+    renderPage();
+    const draft = await screen.findByTestId("tw-research-candidate-ids");
+    fireEvent.change(draft, { target: { value: "TW:2330" } });
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-approve-candidates")).toBeEnabled();
+    });
+    await user.click(screen.getByTestId("tw-research-approve-candidates"));
+    expect(await screen.findByTestId("tw-research-candidate-save-error")).toHaveTextContent(message);
+  });
+
+  it("localizes gated, pass, fail, and not-run codes and marks unverified monthly (#408)", async () => {
+    vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue({
+      researchRunId: "rr_blocked",
+      userId: "u1",
+      phase: "phase2_technical",
+      status: "gated",
+      firstPassJobId: "fpj_1",
+      firstPassSnapshotId: "fps_1",
+      technicalScanId: SCAN_ID,
+      gates: {
+        candidateSelection: "approved",
+        reportDecision: "blocked_no_analyzed_results",
+      },
+    } as never);
+    const scan = queuedScan({
+      status: "completed_processing",
+      stageOrder: "monthly_first",
+      monthlyFailWatchlistIds: ["TW:1815", "TW:2303"],
+      dailyNotRunByDesignIds: ["TW:1815"],
+      candidateProvenance: { firstPassSnapshotId: "fps_1" },
+      ledger: [
+        {
+          stock_id: "TW:1815",
+          stockName: "富喬",
+          technicalStage: "daily_not_run_by_design",
+          readiness: "source_incomplete",
+          coverage: { monthly: { ok: false } },
+          monthly: { quality: "ok", passStatus: "pass" },
+          daily: { executionStatus: "not_run_by_design" },
+        },
+        {
+          stock_id: "TW:2303",
+          stockName: "聯電",
+          monthly: { passStatus: "fail" },
+        },
+      ],
+    });
+    vi.mocked(fetchTwResearchScan).mockResolvedValue(scan);
+    vi.mocked(fetchTwResearchScanProgress).mockResolvedValue(
+      progress({ status: "completed_processing" }),
+    );
+    vi.mocked(fetchTwResearchScans).mockResolvedValue({
+      scans: [{ ...summary(), scanId: SCAN_ID }],
+    });
+    vi.mocked(fetchTwResearchLatestCandidateSet).mockResolvedValue({
+      version: 1,
+      stockIds: ["TW:1815"],
+      firstPassSnapshotId: "fps_1",
+      firstPassDigest: "d".repeat(64),
+    });
+    vi.mocked(fetchTwResearchFirstPassSnapshot).mockResolvedValue({
+      snapshotId: "fps_1",
+      stockIds: ["TW:1815"],
+    });
+
+    renderPage({ initialScanId: SCAN_ID });
+    expect(await screen.findByTestId("tw-research-phase-meta")).toHaveTextContent(
+      "狀態：等待您的操作。進度已儲存。",
+    );
+    expect(screen.getByTestId("tw-research-phase-meta")).not.toHaveTextContent("gated");
+    expect(screen.getByTestId("tw-research-plain-status")).toHaveTextContent(
+      "技術分析已結束，但沒有任何股票產生可用的分析結果。",
+    );
+    expect(screen.getByTestId("tw-research-next-action")).toHaveTextContent(
+      "下一步：按下「開始研究」，開始一筆新的研究。",
+    );
+
+    const row = await screen.findByTestId("tw-research-watchlist-row-TW:1815");
+    expect(row).toHaveTextContent("通過");
+    expect(row).toHaveTextContent("未執行（依設計略過）");
+    expect(row).not.toHaveTextContent("not_run_by_design");
+    expect(row).not.toHaveTextContent("daily_not_run_by_design");
+    expect(screen.getByTestId("tw-research-watchlist-unverified-TW:1815")).toHaveTextContent(
+      "已計算但未驗證",
+    );
+    expect(screen.getByTestId("tw-research-watchlist-row-TW:2303")).toHaveTextContent("未通過");
+    expect(screen.getByTestId("tw-research-watchlist-row-TW:2303")).not.toHaveTextContent("fail");
+  });
+
+  it("says analysis runs only when the drain runs (#408)", async () => {
+    vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue({
+      researchRunId: "rr_drain",
+      userId: "u1",
+      phase: "phase2_technical",
+      status: "running",
+      firstPassJobId: "fpj_1",
+      technicalScanId: SCAN_ID,
+      gates: { candidateSelection: "approved" },
+      phase2Execution: { state: "executor_not_ticking" },
+    } as never);
+    vi.mocked(fetchTwResearchLatestCandidateSet).mockRejectedValue(
+      new ApiError("missing", {
+        status: 404,
+        detail: "candidate_set_not_found",
+        kind: "not_found",
+      }),
+    );
+
+    renderPage();
+    const status = await screen.findByTestId("tw-research-phase2-execution-status");
+    expect(status).toHaveTextContent(
+      "已授權技術分析。分析只會在背景排程（drain）執行時進行；排程執行後請重新整理（這不是正在分析）。",
+    );
+    expect(status).not.toHaveTextContent("請稍候數分鐘");
   });
 });
