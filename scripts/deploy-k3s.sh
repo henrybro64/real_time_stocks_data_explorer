@@ -39,7 +39,8 @@ Optional env:
   SKIP_IMAGE_BUILD=1   Skip docker build (default when both images are registry references).
   SKIP_IMAGE_IMPORT=1  Skip importing app images into k3d/k3s (default for registry images).
                    After a successful local app-image import, backend/worker/frontend
-                   Deployments are restarted so :local tags replace running pods (#303).
+                   Deployments with existing pods (Ready or not) are restarted so
+                   :local tags replace running pods (#303, #417).
                    Registry and skip-import deploys do not restart those Deployments.
   BACKEND_BASE_IMAGE   Docker base for backend (default: python:3.11-slim-bookworm)
   FRONTEND_BASE_IMAGE  Docker base for frontend (default: node:22-bookworm-slim)
@@ -99,11 +100,12 @@ should_skip_app_image_import() {
 # Set when a non-registry app image is imported into k3d/k3s this run (#303).
 REFRESHED_LOCAL_BACKEND=0
 REFRESHED_LOCAL_FRONTEND=0
-# Ready replica counts sampled before apply. A first install is 0, so we do not
+# Replica counts sampled before apply. A first install is 0, so we do not
 # restart pods that this same apply is about to create (#303, k3s smoke).
-BACKEND_READY_BEFORE=0
-WORKER_READY_BEFORE=0
-FRONTEND_READY_BEFORE=0
+# Existing pods count whether or not they are Ready (#417).
+BACKEND_REPLICAS_BEFORE=0
+WORKER_REPLICAS_BEFORE=0
+FRONTEND_REPLICAS_BEFORE=0
 
 mark_local_image_refreshed() {
   local image="$1"
@@ -118,29 +120,39 @@ mark_local_image_refreshed() {
   fi
 }
 
-deployment_was_ready() {
+deployment_replica_count() {
+  ${KUBECTL_CMD} -n "${NAMESPACE}" get deploy "$1" -o jsonpath='{.status.replicas}' 2>/dev/null || true
+}
+
+capture_app_replicas_before_apply() {
+  BACKEND_REPLICAS_BEFORE="$(deployment_replica_count stock-ticker-backend)"
+  WORKER_REPLICAS_BEFORE="$(deployment_replica_count stock-ticker-backend-worker)"
+  FRONTEND_REPLICAS_BEFORE="$(deployment_replica_count stock-ticker-frontend)"
+}
+
+deployment_had_pods() {
   [[ "${1:-0}" =~ ^[1-9][0-9]*$ ]]
 }
 
 restart_local_app_workloads_if_imported() {
   local -a deploys=()
-  # Restart only workloads that were already Ready. Fresh pods from this apply
-  # resolve :local at start; restarting them leaves a terminating pod that
-  # makes kubectl wait time out (k3s smoke).
-  if [[ "${REFRESHED_LOCAL_BACKEND}" == "1" ]] && deployment_was_ready "${BACKEND_READY_BEFORE:-0}"; then
+  # Restart workloads that already had pods, Ready or not (#417). Fresh pods
+  # from this apply resolve :local at start; restarting them leaves a
+  # terminating pod that makes kubectl wait time out (k3s smoke).
+  if [[ "${REFRESHED_LOCAL_BACKEND}" == "1" ]] && deployment_had_pods "${BACKEND_REPLICAS_BEFORE:-0}"; then
     deploys+=(stock-ticker-backend)
   fi
-  if [[ "${REFRESHED_LOCAL_BACKEND}" == "1" ]] && deployment_was_ready "${WORKER_READY_BEFORE:-0}"; then
+  if [[ "${REFRESHED_LOCAL_BACKEND}" == "1" ]] && deployment_had_pods "${WORKER_REPLICAS_BEFORE:-0}"; then
     deploys+=(stock-ticker-backend-worker)
   fi
-  if [[ "${REFRESHED_LOCAL_FRONTEND}" == "1" ]] && deployment_was_ready "${FRONTEND_READY_BEFORE:-0}"; then
+  if [[ "${REFRESHED_LOCAL_FRONTEND}" == "1" ]] && deployment_had_pods "${FRONTEND_REPLICAS_BEFORE:-0}"; then
     deploys+=(stock-ticker-frontend)
   fi
   if [[ ${#deploys[@]} -eq 0 ]]; then
     if [[ "${REFRESHED_LOCAL_BACKEND}" != "1" && "${REFRESHED_LOCAL_FRONTEND}" != "1" ]]; then
       echo "Skipping app Deployment restart (no local app image was imported)"
     else
-      echo "Skipping app Deployment restart (no previously ready app pods; fresh pods use the imported image)"
+      echo "Skipping app Deployment restart (no existing app pods; fresh pods use the imported image)"
     fi
     return 0
   fi
@@ -152,6 +164,7 @@ restart_local_app_workloads_if_imported() {
       ${KUBECTL_CMD} -n "${NAMESPACE}" get pods -l "app=${deploy}" || true
       exit 1
     fi
+    echo "Restarted deployment/${deploy}: a new local image was imported and it already had pods (#417)"
   done
 }
 
@@ -1330,9 +1343,7 @@ clear_first_pass_drain_interrupt_trap() {
 
 deploy_manifests() {
   echo "Applying Kubernetes manifests"
-  BACKEND_READY_BEFORE="$(${KUBECTL_CMD} -n "${NAMESPACE}" get deploy stock-ticker-backend -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)"
-  WORKER_READY_BEFORE="$(${KUBECTL_CMD} -n "${NAMESPACE}" get deploy stock-ticker-backend-worker -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)"
-  FRONTEND_READY_BEFORE="$(${KUBECTL_CMD} -n "${NAMESPACE}" get deploy stock-ticker-frontend -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)"
+  capture_app_replicas_before_apply
   ensure_image_pull_secret
   ensure_namespace
   preflight_live_auth_secrets
