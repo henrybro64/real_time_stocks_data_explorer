@@ -338,8 +338,8 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.phase2Execution.executorNotTicking",
-    "Technical analysis is authorized. It runs only when the background drain runs; refresh after that — this is not active analyzing.",
-    "已授權技術分析。分析只會在背景排程（drain）執行時進行；排程執行後請重新整理（這不是正在分析）。",
+    "Technical analysis waits until the background schedule runs. The schedule is manual for now; refresh after it runs.",
+    "技術分析需等待背景排程執行後才會進行；目前排程為手動執行，執行後請重新整理。",
   ],
   [
     "research.tw.phase2Execution.activelyAnalyzing",

@@ -1144,14 +1144,6 @@ export function TwResearchPage({
     runSnapshotResolved,
   ]);
 
-  // Whenever a research run exists, Step 3 approves against the run's own
-  // first-pass snapshot. The latest candidate set may belong to an older run (#428).
-  useEffect(() => {
-    if (!runFirstPassSnapshotId || firstPassSnapshotId === runFirstPassSnapshotId) return;
-    setFirstPassSnapshotId(runFirstPassSnapshotId);
-    setFirstPassDigest(null);
-  }, [firstPassSnapshotId, runFirstPassSnapshotId]);
-
   const applyMembershipState = (membership: Record<string, unknown>) => {
     setMembershipText(JSON.stringify(membership, null, 2));
     setMembershipVersion(Number(membership.version ?? 0));
@@ -1256,15 +1248,14 @@ export function TwResearchPage({
     // of the same job does not wipe a valid snapshot/digest mid-session.
     setFirstPassProgressText(JSON.stringify(firstPassProgressQuery.data, null, 2));
     const snapshotId = firstPassProgressQuery.data.activeSnapshotId;
-    // A run's snapshot is authoritative for Step 3; a browsed job cannot replace it (#428).
-    if (!runFirstPassSnapshotId && typeof snapshotId === "string" && snapshotId) {
+    if (typeof snapshotId === "string" && snapshotId) {
       setFirstPassSnapshotId(snapshotId);
     }
     // Structural sharing keeps `data` stable while progress is unchanged, so this
     // only fires on real progress changes (including background drains).
     refreshFirstPassPipelineQueries();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- react to progress data only
-  }, [firstPassProgressQuery.data, runFirstPassSnapshotId]);
+  }, [firstPassProgressQuery.data]);
 
   const listQuery = useQuery({
     queryKey: ["tw-research-scans"],

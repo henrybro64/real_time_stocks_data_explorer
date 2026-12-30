@@ -16,7 +16,9 @@ import {
   fetchTwResearchExportManifest,
   fetchTwResearchCandidateSet,
   fetchTwResearchFirstPassChipEvidence,
+  fetchTwResearchFirstPassChunk,
   fetchTwResearchFirstPassManifest,
+  fetchTwResearchFirstPassProgress,
   fetchTwResearchFirstPassSnapshot,
   fetchTwResearchFirstPassSymbols,
   fetchTwResearchLatestCandidateSet,
@@ -92,6 +94,12 @@ vi.mock("../../services/api/twResearch", async () => {
     createTwResearchTechnicalScanFromCandidateSet: vi.fn(),
     fetchTwResearchFirstPassSymbols: vi.fn(),
     fetchTwResearchFirstPassManifest: vi.fn(),
+    fetchTwResearchFirstPassChunk: vi.fn(async () => ({ chunkIndex: 0, rows: [] })),
+    fetchTwResearchFirstPassProgress: vi.fn(async (jobId: string) => ({
+      jobId,
+      status: "completed",
+      activeSnapshotId: null,
+    })),
     fetchTwResearchFirstPassChipEvidence: vi.fn(async () => ({
       snapshotId: "fps_1",
       total: 0,
@@ -2319,6 +2327,97 @@ describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", ()
     expect(fetchTwResearchFirstPassManifest).toHaveBeenCalledWith("fp_new");
   });
 
+  it("keeps browsing a historical job snapshot while approve still uses the run snapshot (#428)", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue({
+      researchRunId: "rr_a",
+      userId: "u1",
+      phase: "awaiting_analyst_candidate_selection",
+      status: "gated",
+      firstPassJobId: "fpj_a",
+      firstPassSnapshotId: "snap_a",
+      gates: { candidateSelection: "pending" },
+    } as never);
+    vi.mocked(listTwResearchFirstPassJobs).mockResolvedValue([
+      {
+        jobId: "fpj_a",
+        status: "completed",
+        qualityStatus: "complete_attempted",
+        activeSnapshotId: "snap_a",
+      },
+      {
+        jobId: "fpj_b",
+        status: "completed",
+        qualityStatus: "verified_ready",
+        activeSnapshotId: "snap_b",
+      },
+    ]);
+    vi.mocked(fetchTwResearchFirstPassProgress).mockImplementation(async (jobId) => ({
+      jobId,
+      status: "completed",
+      activeSnapshotId: jobId === "fpj_b" ? "snap_b" : "snap_a",
+    }));
+    vi.mocked(fetchTwResearchFirstPassManifest).mockImplementation(async (snapshotId) => ({
+      snapshotId,
+      contentDigest: snapshotId === "snap_a" ? "a".repeat(64) : "b".repeat(64),
+    }));
+    vi.mocked(fetchTwResearchLatestCandidateSet).mockRejectedValue(
+      new ApiError("missing", {
+        status: 404,
+        detail: "candidate_set_not_found",
+        kind: "not_found",
+      }),
+    );
+    vi.mocked(submitTwResearchCandidateSet).mockResolvedValue({
+      version: 1,
+      stockIds: ["TW:2330"],
+      firstPassSnapshotId: "snap_a",
+      firstPassDigest: "a".repeat(64),
+    });
+
+    renderPage();
+    const history = await screen.findByTestId("tw-research-first-pass-job-history");
+    await waitFor(() => {
+      expect(history).toHaveValue("fpj_a");
+    });
+    await user.selectOptions(history, "fpj_b");
+    await waitFor(() => {
+      expect(history).toHaveValue("fpj_b");
+    });
+
+    const disclosures = screen.getAllByTestId("tw-research-advanced-details");
+    for (const disclosure of disclosures) {
+      const details = disclosure as HTMLDetailsElement;
+      if (!details.open) {
+        fireEvent.click(details.querySelector("summary")!);
+      }
+    }
+    await user.click(
+      screen.getByRole("button", {
+        name: /載入研究資料摘要|Load research data summary/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(fetchTwResearchFirstPassManifest).toHaveBeenCalledWith("snap_b");
+    });
+    expect(fetchTwResearchFirstPassChunk).toHaveBeenCalledWith("snap_b", 0);
+
+    const draft = await screen.findByTestId("tw-research-candidate-ids");
+    fireEvent.change(draft, { target: { value: "TW:2330" } });
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-approve-candidates")).toBeEnabled();
+    });
+    await user.click(screen.getByTestId("tw-research-approve-candidates"));
+    await waitFor(() => {
+      expect(submitTwResearchCandidateSet).toHaveBeenCalledWith(
+        expect.objectContaining({
+          firstPassSnapshotId: "snap_a",
+          firstPassDigest: "a".repeat(64),
+        }),
+      );
+    });
+  });
+
   it.each([
     {
       name: "snapshot mismatch",
@@ -2459,7 +2558,7 @@ describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", ()
     expect(screen.getByTestId("tw-research-watchlist-row-TW:2303")).not.toHaveTextContent("fail");
   });
 
-  it("says analysis runs only when the drain runs (#408)", async () => {
+  it("says analysis waits for the background schedule (#408)", async () => {
     vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue({
       researchRunId: "rr_drain",
       userId: "u1",
@@ -2481,8 +2580,9 @@ describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", ()
     renderPage();
     const status = await screen.findByTestId("tw-research-phase2-execution-status");
     expect(status).toHaveTextContent(
-      "已授權技術分析。分析只會在背景排程（drain）執行時進行；排程執行後請重新整理（這不是正在分析）。",
+      "技術分析需等待背景排程執行後才會進行；目前排程為手動執行，執行後請重新整理。",
     );
+    expect(status).not.toHaveTextContent("drain");
     expect(status).not.toHaveTextContent("請稍候數分鐘");
   });
 });
