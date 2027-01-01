@@ -296,6 +296,14 @@ export async function cancelTwResearchFirstPassJob(jobId: string) {
   return response.job;
 }
 
+export async function stopTwResearchRun() {
+  return requestJsonWithBody<Record<string, unknown>>(
+    "/tw-research/research-runs/stop",
+    "POST",
+    {},
+  );
+}
+
 export async function archiveTwResearchFirstPassJob(jobId: string) {
   const response = await requestJsonWithBody<{ job: Record<string, unknown> }>(
     `/tw-research/first-pass/jobs/${encodeURIComponent(jobId)}/archive`,

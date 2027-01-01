@@ -837,8 +837,45 @@ class ResearchRunStore:
         run.append_note(
             "First-pass drain re-armed on Start after executor became available."
         )
+        from app.services.tw_research.drain_pacing import clear_auto_pause_flags
+
+        clear_auto_pause_flags(run)
         run.updated_at = datetime.now(UTC).isoformat()
         return self._persist_locked(run)
+
+    def stop_active_research(self, user_id: str) -> ResearchRun:
+        """Stop the current run. Phase 2 cancels the attached technical scan."""
+        run = self.reconcile(user_id)
+        if run is None:
+            raise KeyError("research_run_not_found")
+        if run.phase == "phase2_technical" and run.technical_scan_id:
+            from app.services.tw_research.scan import tw_research_scan_service
+
+            tw_research_scan_service.cancel_scan(
+                str(run.technical_scan_id), user_id=user_id
+            )
+            with self._lock:
+                locked = self._require_locked(user_id)
+                self._pause_drain_locked(locked)
+                locked.phase = "phase2_technical"
+                locked.status = "cancelled"
+                locked.append_note("research_stopped_by_user")
+                locked.updated_at = datetime.now(UTC).isoformat()
+                persisted = self._persist_locked(locked)
+            stopped = self.reconcile(user_id)
+            return stopped or persisted
+        if not run.first_pass_job_id:
+            raise ResearchRunConflict(
+                "research_stop_requires_active_run",
+                reason="research_stop_requires_active_run",
+            )
+        from app.services.tw_research.first_pass_job import first_pass_job_service
+
+        first_pass_job_service.cancel_job(str(run.first_pass_job_id), user_id=user_id)
+        stopped = self.reconcile(user_id)
+        if stopped is None:
+            raise KeyError("research_run_not_found")
+        return stopped
 
     def record_first_pass_drain_tick(
         self,

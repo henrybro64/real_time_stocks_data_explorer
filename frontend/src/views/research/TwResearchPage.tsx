@@ -79,6 +79,7 @@ import {
   advanceTwResearchRunGate,
   archiveTwResearchFirstPassJob,
   cancelTwResearchFirstPassJob,
+  stopTwResearchRun,
   createTwResearchTechnicalScanFromCandidateSet,
   deleteTwResearchFirstPassJob,
   deleteTwResearchRunCurrent,
@@ -916,7 +917,11 @@ export function TwResearchPage({
     setJobManageMessage(null);
     try {
       if (confirmModal === "cancel") {
-        await cancelTwResearchFirstPassJob(firstPassJobId);
+        if (String(researchRunQuery.data?.phase ?? "") === "phase2_technical") {
+          await stopTwResearchRun();
+        } else {
+          await cancelTwResearchFirstPassJob(firstPassJobId);
+        }
       } else if (confirmModal === "archive") {
         await archiveTwResearchFirstPassJob(firstPassJobId);
       }

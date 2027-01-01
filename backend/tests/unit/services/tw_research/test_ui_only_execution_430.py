@@ -37,6 +37,7 @@ def setup_function() -> None:
 
 
 def teardown_function() -> None:
+    research_run_store._repository = None
     research_run_store.disable_test_memory()
 
 
@@ -293,6 +294,11 @@ def test_repeated_systemic_failures_auto_pause(monkeypatch) -> None:
     assert "auto_paused_repeated_failures" in last.notes
     idle = drain_authorized_first_pass(user_id="owner", enabled=True, max_batches=1)
     assert idle.outcome in {"skipped_not_authorized", "skipped_phase2_paused"}
+    rearmed = research_run_store.maybe_rearm_first_pass_drain_on_start("owner")
+    meta = dict((rearmed.dimensions or {}).get("firstPassDrain") or {})
+    assert rearmed.schedule_enabled is True
+    assert meta.get("autoPaused") is False
+    assert int(meta.get("consecutiveSystemicFailures") or 0) == 0
 
 
 def test_job_wall_clock_stops_extra_phase1_batches(monkeypatch) -> None:
@@ -388,3 +394,54 @@ def test_phase2_budget_cap_blocks_further_batches(monkeypatch) -> None:
     assert result.outcome == "phase2_budget_cap_reached"
     assert resumes["n"] == 0
     assert batches["n"] == 0
+
+
+def test_phase2_stop_cancels_attached_scan(monkeypatch) -> None:
+    _enable(monkeypatch)
+    _approved_phase2_run()
+    scan = {
+        "scan_id": "scan_owned",
+        "user_id": "owner",
+        "status": "running",
+    }
+
+    class _Repo:
+        def get_scan(self, scan_id: str):
+            return dict(scan) if scan_id == "scan_owned" else None
+
+    research_run_store._repository = _Repo()
+
+    def cancel_scan(scan_id: str, *, user_id: str):
+        assert scan_id == "scan_owned"
+        assert user_id == "owner"
+        scan["status"] = "cancelled"
+        return scan
+
+    monkeypatch.setattr(
+        "app.services.tw_research.scan.tw_research_scan_service.cancel_scan",
+        cancel_scan,
+    )
+    monkeypatch.setattr(
+        "app.services.tw_research.first_pass_drain.tw_research_scan_service.get_scan",
+        lambda scan_id: _fake_scan(
+            scan_id=scan_id,
+            user_id="owner",
+            status=str(scan["status"]),
+            cursor=1,
+            remaining=3,
+        ),
+    )
+    stopped = research_run_store.stop_active_research("owner")
+    assert scan["status"] == "cancelled"
+    assert stopped.status == "cancelled"
+    reconciled = research_run_store.reconcile("owner")
+    assert reconciled is not None
+    assert reconciled.status == "cancelled"
+    phase2 = dict((reconciled.dimensions or {}).get("phase2Drain") or {})
+    assert phase2.get("enabled") is False
+    drained = drain_authorized_first_pass(user_id="owner", enabled=True, max_batches=1)
+    assert drained.outcome in {
+        "skipped_run_status",
+        "skipped_phase2_paused",
+        "skipped_past_phase1_gate",
+    }

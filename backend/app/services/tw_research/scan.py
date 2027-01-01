@@ -753,6 +753,32 @@ class TwResearchScanService:
 
         return load_scan_state(scan_id)
 
+    def cancel_scan(self, scan_id: str, *, user_id: str) -> ScanState:
+        """Fence leases and mark the owned scan cancelled. Idempotent."""
+        if self._persist:
+            from app.repositories.tw_research_repository import tw_research_repository
+
+            row = tw_research_repository.cancel_scan(scan_id, user_id=user_id)
+            if row is None:
+                raise KeyError("technical_scan_not_found")
+            state = self.get_scan(scan_id)
+            if state is None:
+                raise KeyError("technical_scan_not_found")
+            return state
+        with self._lock:
+            state = self._scans.get(scan_id)
+            if state is None or (state.user_id not in {None, user_id}):
+                raise KeyError("technical_scan_not_found")
+            if state.status != "cancelled":
+                state.status = "cancelled"
+                state.scan_lease_generation = int(state.scan_lease_generation or 0) + 1
+                state.enrich_lease_generation = int(state.enrich_lease_generation or 0) + 1
+                state.reserve_expires_at = None
+                state.enrich_reserve_expires_at = None
+                state.notes.append("cancelled_by_user")
+                state.updated_at = datetime.now(TAIPEI).isoformat()
+            return state
+
     def stamp_research_run_lineage_if_absent(
         self,
         state: ScanState,

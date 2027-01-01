@@ -615,7 +615,7 @@ class TwResearchRepository(SessionBoundRepository):
                 lease_generation is not None
                 and int(lease_generation) != current_generation
             )
-            if stale:
+            if stale or str(row.status) == "cancelled":
                 result = _scan_to_dict(row)
                 result["stale_lease"] = True
                 session.commit()
@@ -647,6 +647,9 @@ class TwResearchRepository(SessionBoundRepository):
                 .with_for_update()
             ).scalar_one_or_none()
             if row is None:
+                return
+            if str(row.status) == "cancelled":
+                session.commit()
                 return
             stock_ids = list(row.stock_ids_json or [])
             completed = _first_missing_symbol_index(session, scan_id, stock_ids)
@@ -2965,6 +2968,35 @@ class TwResearchRepository(SessionBoundRepository):
             # transaction that locks research_runs only — never job-then-run.
             self._sync_cancelled_first_pass_job_into_run(user_id=user_id, job_id=job_id)
         return result
+
+    def cancel_scan(self, scan_id: str, *, user_id: str) -> dict[str, Any] | None:
+        """Fence scan leases and mark the owned scan cancelled. Idempotent."""
+        session_factory = self._session_factory()
+        with session_factory() as session:
+            row = session.execute(
+                select(TwResearchScan)
+                .where(TwResearchScan.scan_id == scan_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if row is None or str(row.user_id or "") != str(user_id):
+                return None
+            if str(row.status) != "cancelled":
+                now = datetime.now(timezone.utc)
+                row.status = "cancelled"
+                row.scan_lease_generation = int(row.scan_lease_generation or 0) + 1
+                row.enrich_lease_generation = int(
+                    getattr(row, "enrich_lease_generation", 0) or 0
+                ) + 1
+                row.reserve_expires_at = None
+                if hasattr(row, "enrich_reserve_expires_at"):
+                    row.enrich_reserve_expires_at = None
+                notes = list(row.notes_json or [])
+                notes.append("cancelled_by_user")
+                row.notes_json = notes[-50:]
+                row.updated_at = now
+            session.commit()
+            session.refresh(row)
+            return _scan_to_dict(row)
 
     def _sync_cancelled_first_pass_job_into_run(
         self, *, user_id: str, job_id: str

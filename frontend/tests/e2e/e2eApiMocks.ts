@@ -1498,6 +1498,40 @@ export async function installE2eApiMocks(page: Page): Promise<void> {
       });
       return;
     }
+    if (
+      path === "/api/tw-research/research-runs/stop" &&
+      request.method() === "POST"
+    ) {
+      if (!state.authStatus.loggedIn) {
+        await fulfillJson(route, { detail: "Not authenticated" }, 401);
+        return;
+      }
+      const current = state.twResearchFirstPass?.researchRun;
+      if (!current) {
+        await fulfillJson(route, { detail: "research_run_not_found" }, 404);
+        return;
+      }
+      const stopped = {
+        ...current,
+        status: "cancelled",
+        scheduleEnabled: false,
+      };
+      if (state.twResearchFirstPass) {
+        state.twResearchFirstPass.researchRun = stopped;
+        if (state.twResearchFirstPass.technicalScan) {
+          state.twResearchFirstPass.technicalScan = {
+            ...state.twResearchFirstPass.technicalScan,
+            status: "cancelled",
+          };
+        }
+        state.twResearchFirstPass.phase2Execution = {
+          ...(state.twResearchFirstPass.phase2Execution ?? {}),
+          state: "cancelled",
+        };
+      }
+      await fulfillJson(route, { researchRun: stopped });
+      return;
+    }
     if (path === "/api/tw-research/first-pass/jobs" && request.method() === "GET") {
       if (state.twResearchFirstPass) {
         await fulfillJson(route, { jobs: state.twResearchFirstPass.jobs });

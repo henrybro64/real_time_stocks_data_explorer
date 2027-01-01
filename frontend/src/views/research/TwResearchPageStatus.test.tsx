@@ -19,10 +19,12 @@ import {
   fetchTwResearchScanProgress,
   fetchTwResearchScans,
   adoptTwResearchFirstPassJob,
+  cancelTwResearchFirstPassJob,
   listTwResearchFirstPassJobs,
   researchProgressRevision,
   runTwResearchFirstPassBatch,
   startTwResearchRun,
+  stopTwResearchRun,
   type TwResearchRun,
   type TwResearchScanProgress,
   type TwResearchScanSnapshot,
@@ -74,6 +76,7 @@ vi.mock("../../services/api/twResearch", async () => {
     })),
     archiveTwResearchFirstPassJob: vi.fn(async () => ({})),
     cancelTwResearchFirstPassJob: vi.fn(async () => ({})),
+    stopTwResearchRun: vi.fn(async () => ({})),
   };
 });
 
@@ -1230,6 +1233,28 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
       /Stop research|停止研究/i,
     );
     expect(screen.queryByTestId("tw-research-start-retry-hint")).toBeNull();
+  });
+
+  it("stops Phase 2 technical work instead of cancelling the finished collection job", async () => {
+    const user = userEvent.setup();
+    seed({
+      job: { status: "completed", activeSnapshotId: "fps_1", cursor: 73 },
+      run: {
+        status: "running",
+        phase: "phase2_technical",
+        firstPassJobId: JOB_ID,
+        technicalScanId: "scan_phase2_stop",
+        scheduleEnabled: false,
+        gates: { candidateSelection: "approved" },
+      },
+    });
+    renderPage("en");
+    await user.click(await screen.findByTestId("tw-research-stop-research"));
+    await user.click(await screen.findByTestId("tw-research-confirm-modal-confirm"));
+    await waitFor(() => {
+      expect(stopTwResearchRun).toHaveBeenCalledTimes(1);
+    });
+    expect(cancelTwResearchFirstPassJob).not.toHaveBeenCalled();
   });
 
   it("keeps Start enabled to re-arm when job exists but schedule is off (#366)", async () => {
