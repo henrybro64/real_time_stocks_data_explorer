@@ -57,10 +57,10 @@ def test_followup_batch_stops_before_job_wall_clock() -> None:
         batches_started=0, elapsed_seconds=0, batch_budget_seconds=60
     )
     assert should_start_followup_batch(
-        batches_started=1, elapsed_seconds=50, batch_budget_seconds=60
+        batches_started=1, elapsed_seconds=20, batch_budget_seconds=60
     )
     assert not should_start_followup_batch(
-        batches_started=1, elapsed_seconds=70, batch_budget_seconds=60
+        batches_started=1, elapsed_seconds=30, batch_budget_seconds=60
     )
 
 

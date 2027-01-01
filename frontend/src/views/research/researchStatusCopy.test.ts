@@ -180,7 +180,7 @@ describe("firstPassPlainStatusKey buckets", () => {
     expect(
       firstPassPlainStatusKey(unfinished, { drain: armedFresh, ...verified }),
     ).toBe("paused_auto");
-    expect(DRAIN_TICK_FRESH_MS).toBe(3 * 60 * 1000);
+    expect(DRAIN_TICK_FRESH_MS).toBe(5 * 60 * 1000);
     const edge = { armed: true, available: true, lastTickAt: new Date(NOW - DRAIN_TICK_FRESH_MS).toISOString() };
     expect(firstPassPlainStatusKey(unfinished, { drain: edge, ...verified })).toBe(
       "paused_auto",

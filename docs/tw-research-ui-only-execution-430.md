@@ -18,23 +18,26 @@ takes about 80–95 minutes.
 | Option | Why it was not chosen alone |
 |---|---|
 | Every minute, one batch per Job | Meets ~20 minutes only when every batch finishes before the next minute. A batch that uses the full 60s makes `concurrencyPolicy: Forbid` skip the next tick, and the run can miss the target. |
-| Several batches on the old 5-minute schedule | Five worst-case 60s batches cannot fit in the existing curl `--max-time 150`. |
+| Several batches on the old 5-minute schedule | Five worst-case 60s batches cannot fit in a curl window that stays inside the Job deadline. |
 | In-worker executor | Avoids idle CronJob polls, but adds a new process lifecycle and a new single-flight problem across API replicas. The leased CronJob drain already exists. |
 
 The implemented combination keeps the existing safety rails:
 
 - `concurrencyPolicy: Forbid`
 - batch lease, renewed per symbol
-- `timeBudgetSeconds: 60` < job wall clock 120s < curl `--max-time 150` < `activeDeadlineSeconds: 180` < lease 300s
+- `timeBudgetSeconds: 60` < job wall clock 80s < curl `--max-time 90` < `activeDeadlineSeconds: 120` < lease 300s
+- Invariant: curl max-time + 30s margin <= activeDeadlineSeconds
+- A drain tick is treated as fresh for 5 minutes (`DRAIN_TICK_FRESH_MS`)
 - host-slot throttling and the Phase-2 daily budget cap of 24 windows
 - Git `suspend: true`
 
 Each Job may start up to `maxBatches: 3`. It does not start another batch when
-elapsed time plus the batch budget would exceed 120s. Worst-case 60s batches
-therefore advance about two batches per Job. With a one-minute schedule and
-Forbid, Phase 1 for 73 stocks stays near or under 20 minutes, and a typical
-approved Phase-2 set stays near or under 5 minutes, without raising upstream
-batch size.
+elapsed time plus the batch budget would exceed 80s. A follow-up batch starts
+only when the previous batch finished quickly enough to leave a full 60s budget
+inside that wall clock. Worst-case 60s batches therefore advance one batch per
+Job. With a one-minute schedule and Forbid, Phase 1 for 73 stocks stays near or
+under 20 minutes, and a typical approved Phase-2 set stays near or under 5
+minutes, without raising upstream batch size.
 
 ## Idle cost
 
@@ -93,8 +96,9 @@ separate explicit owner action. Do not unsuspend
 3. Approve candidates and start technical analysis. The page should show
    `技術分析中…（n/m）`. Phase 2 should finish in about 5 minutes for a typical
    approved set.
-4. If the CronJob is suspended or ticks stop, the page should say that automatic
-   collection or technical analysis is not running.
+4. If the CronJob is suspended or ticks stop for more than 5 minutes
+   (`DRAIN_TICK_FRESH_MS`), the page should say that automatic collection or
+   technical analysis is not running.
 5. Confirm a second overlapping drain does not run (`Forbid` plus the lease).
 6. After owner approval of a live run, results can be checked with
    `verify_phase2_vs_official.py` as in #413. That production check is outside

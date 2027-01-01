@@ -23,8 +23,8 @@
 |---|---|
 | Soft per-symbol deadline | 45s |
 | Batch wall-clock | 60s |
-| CronJob curl `--max-time` | 150s |
-| Job `activeDeadlineSeconds` | 180s |
+| CronJob curl `--max-time` | 90s |
+| Job `activeDeadlineSeconds` | 120s |
 | Batch lease | 300s |
 
 `concurrencyPolicy: Forbid` → at most one drain Job; expected throughput ≤ batch size per 5-minute tick until measured otherwise.

@@ -2230,7 +2230,7 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
 });
 
 describe("truthful First-Pass execution messaging (#371)", () => {
-  // Page clock is real; keep the tick inside the 3-minute freshness window.
+  // Page clock is real; keep the tick inside the 5-minute freshness window.
   // The exact 2026-12-03 10:28 production instant is covered with an injected clock
   // in the status-helper and investor-summary tests.
   const TICK = new Date(Date.now() - 60 * 1000).toISOString();

@@ -34,7 +34,7 @@ export type FirstPassDrainLike = {
 };
 
 /** A drain tick older than this no longer counts as "recently ran". */
-export const DRAIN_TICK_FRESH_MS = 3 * 60 * 1000;
+export const DRAIN_TICK_FRESH_MS = 5 * 60 * 1000;
 
 export type InvestorSummaryCounts = {
   universe: number;

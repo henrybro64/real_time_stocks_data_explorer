@@ -50,11 +50,11 @@ Start Research already creates a durable job but required browser batch clicks. 
 | `timeBudgetSeconds` | **60** | Stop before starting the next symbol once elapsed ≥ budget; release unstarted ids (attempts unchanged) |
 | `batchSize` | **5** | Symbols claimed per tick |
 | `maxBatches` | **1** | Batches per drain tick |
-| curl `--max-time` | **150** | CronJob HTTP client ceiling |
-| `activeDeadlineSeconds` | **180** | Kubernetes Job deadline |
+| curl `--max-time` | **90** | CronJob HTTP client ceiling |
+| `activeDeadlineSeconds` | **120** | Kubernetes Job deadline |
 | Batch lease | **300 s** | `BATCH_LEASE_SECONDS`; **renewed after each finished symbol** |
 
-Hierarchy: **budget 60 s < curl 150 s < lease 300 s** (with per-symbol lease renewal).
+Hierarchy: **budget 60 s < curl 90 s < Job 120 s < lease 300 s**. Invariant: curl max-time + 30s margin <= activeDeadlineSeconds. Lease is renewed after each finished symbol.
 
 Drain and manual `POST /first-pass/jobs/{id}/batches` both default to the 60 s budget. Returned batch fields include `durationMs`, `budgetStopped`, `releasedUnstarted`, `batchCounts` `{ok, partial, failed}`, and `leaseLost` when renewal fails mid-batch (nothing persisted).
 
@@ -118,7 +118,7 @@ Otherwise attach leaves it false and notes `first_pass_drain_unavailable_for_use
 - Caller-supplied `jobId` is accepted **only** when it equals the run's non-null authoritative `first_pass_job_id`. Resume without an attached job is refused (409).
 - No Notion writes, no Phase-2 auto-start, no candidate auto-selection.
 - Never auto-resumes the three historical pending jobs without Start Research attach + `schedule_enabled`.
-- CronJob tick: `maxBatches=3`, `batchSize=5`, `timeBudgetSeconds=60`, curl `--max-time 150`, `activeDeadlineSeconds=180`. See #430.
+- CronJob tick: `maxBatches=3`, `batchSize=5`, `timeBudgetSeconds=60`, curl `--max-time 90`, `activeDeadlineSeconds=120`. Invariant: curl max-time + 30s margin <= activeDeadlineSeconds. See #430.
 - Cron schedule is **`* * * * *`** with **`suspend: true`** (do not unsuspend without explicit approval).
 
 ## Operator section

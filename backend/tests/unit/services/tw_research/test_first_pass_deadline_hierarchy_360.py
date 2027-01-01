@@ -97,7 +97,7 @@ def test_later_steps_skip_when_early_steps_consume_deadline() -> None:
 
 
 def test_worst_case_batch_duration_on_fake_clock() -> None:
-    """batch 60s + one symbol ≤45s → ≤105s under curl 150s / Job 180s."""
+    """batch 60s + one symbol ≤45s → ≤105s; curl 90s / Job 120s remain backstops."""
     assert DEFAULT_SYMBOL_DEADLINE_SECONDS == 45.0
     clock = {"now": 0.0}
 

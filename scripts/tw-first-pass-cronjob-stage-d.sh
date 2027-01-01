@@ -354,7 +354,7 @@ note_inflight_after_pause() {
   fi
   local first
   first="$(printf '%s\n' "${jobs}" | head -n 1)"
-  echo "in-flight drain Job ${first} still running (≤180s); wait, then re-run verify"
+  echo "in-flight drain Job ${first} still running (≤120s); wait, then re-run verify"
 }
 
 set_first_pass_suspend() {

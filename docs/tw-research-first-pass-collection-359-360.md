@@ -48,16 +48,16 @@ This branch does **not** unsuspend
 |---|---|---|
 | Soft per-symbol deadline (all providers) | 45s | ContextVar; each HTTP **phase** timeout capped to remaining; skip if ≤1s left |
 | Batch wall-clock budget | 60s | Budget-aware start: refuse symbol N>1 when `elapsed + 45s > 60s` (first symbol always starts) |
-| Drain curl `--max-time` | 150s | CronJob HTTP client |
-| k8s Job `activeDeadlineSeconds` | 180s | Bounds the curl Job |
+| Drain curl `--max-time` | 90s | CronJob HTTP client |
+| k8s Job `activeDeadlineSeconds` | 120s | Bounds the curl Job |
 | Batch lease | 300s | Renewed per finished symbol + heartbeat |
 
 Budget-aware start keeps remaining symbols from starting when they cannot finish a
 full soft deadline inside the batch budget. Each `run_batch` gets a fresh
 `timeBudgetSeconds`, so the stated 60s ceiling assumes `maxBatches=1` (the CronJob
 payload). Soft deadline still cannot interrupt blocked I/O, so **one in-flight
-symbol may overrun** past 45s/60s; hard backstops are curl **150s** < Job
-**180s** < lease **300s**. When `symbol_deadline_seconds=None`, the legacy
+symbol may overrun** past 45s/60s; hard backstops are curl **90s** < Job
+**120s** < lease **300s**. Invariant: curl max-time + 30s margin <= activeDeadlineSeconds. When `symbol_deadline_seconds=None`, the legacy
 `elapsed >= time_budget` check applies.
 
 **httpx timeouts are per phase** (connect/read/write/pool). Each phase is capped to
@@ -86,8 +86,8 @@ response can still overrun slightly because httpx read timeouts are **per read**
 not a hard wall-clock interrupt. When PE is skipped with a retryable reason
 (including `collector_deadline_exceeded`), PB / yield / TTM EPS that were neither
 produced nor reused carry that same reason (not a misleading official-blank
-wording). The **hard backstops** are curl `--max-time` **150s**, Job
-`activeDeadlineSeconds` **180s**, and lease fencing (**300s**).
+wording). The **hard backstops** are curl `--max-time` **90s**, Job
+`activeDeadlineSeconds` **120s**, and lease fencing (**300s**).
 
 A Python soft deadline cannot interrupt blocked I/O; hard request timeouts + remaining-time caps prevent starting work that cannot finish.
 

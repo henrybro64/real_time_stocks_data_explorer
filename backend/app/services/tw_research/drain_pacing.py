@@ -17,8 +17,9 @@ from app.services.tw_research.research_run import (
 
 logger = logging.getLogger(__name__)
 
-# Stay under curl --max-time 150 and activeDeadlineSeconds 180.
-JOB_WALL_CLOCK_SECONDS = 120.0
+# Stay under curl --max-time 90 and activeDeadlineSeconds 120.
+# elapsed + batch budget must finish before curl; curl + 30s <= Job deadline.
+JOB_WALL_CLOCK_SECONDS = 80.0
 SYSTEMIC_FAILURE_PAUSE_AFTER = 3
 AUTO_PAUSE_OUTCOME = "auto_paused_repeated_failures"
 
