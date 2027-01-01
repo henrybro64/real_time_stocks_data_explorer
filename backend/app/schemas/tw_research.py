@@ -128,7 +128,7 @@ class FirstPassDrainRequest(BaseModel):
     maxBatches: int = Field(default=1, ge=1, le=8)
     batchSize: int = Field(default=5, ge=1, le=25)
     # Per-batch budget 60s. A tick may run several batches while the job stays
-    # under the 80s wall clock, curl 90s, deadline 120s, and lease 300s.
+    # under budget 60s < wall 90s (+45s overrun) < curl 150s < deadline 180s < lease 300s.
     timeBudgetSeconds: float = Field(default=60, ge=30, le=120)
     jobId: str | None = None
 

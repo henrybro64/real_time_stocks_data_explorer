@@ -25,14 +25,13 @@ The implemented combination keeps the existing safety rails:
 
 - `concurrencyPolicy: Forbid`
 - batch lease, renewed per symbol
-- `timeBudgetSeconds: 60` < job wall clock 80s < curl `--max-time 90` < `activeDeadlineSeconds: 120` < lease 300s
-- Invariant: curl max-time + 30s margin <= activeDeadlineSeconds
+- budget 60s < wall 90s (+45s overrun) < curl 150s < deadline 180s < lease 300s
 - A drain tick is treated as fresh for 5 minutes (`DRAIN_TICK_FRESH_MS`)
 - host-slot throttling and the Phase-2 daily budget cap of 24 windows
 - Git `suspend: true`
 
 Each Job may start up to `maxBatches: 3`. It does not start another batch when
-elapsed time plus the batch budget would exceed 80s. A follow-up batch starts
+elapsed time plus the batch budget would exceed 90s. A follow-up batch starts
 only when the previous batch finished quickly enough to leave a full 60s budget
 inside that wall clock. Worst-case 60s batches therefore advance one batch per
 Job. With a one-minute schedule and Forbid, Phase 1 for 73 stocks stays near or

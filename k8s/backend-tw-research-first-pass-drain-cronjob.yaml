@@ -20,11 +20,10 @@ spec:
   suspend: true
   # Every minute (Asia/Taipei). Still suspend:true until owner-approved enable.
   # Each Job may run up to maxBatches=3, but stops starting another batch when
-  # elapsed + batch budget would exceed the 80s job wall clock.
-  # Invariant: curl max-time + 30s margin <= activeDeadlineSeconds
-  # Timing: batch budget 60s < job wall 80s < curl 90s < activeDeadline 120s
-  # < lease 300s. Soft deadline cannot interrupt blocked I/O, so one in-flight
-  # symbol may still overrun; curl and activeDeadline remain the hard backstops.
+  # elapsed + batch budget would exceed the 90s job wall clock.
+  # Timing: budget 60s < wall 90s (+45s overrun) < curl 150s < deadline 180s < lease 300s.
+  # Soft deadline cannot interrupt blocked I/O, so one in-flight symbol may still
+  # overrun; curl and activeDeadline remain the hard backstops.
   # Lease renews after each finished symbol; rows persist incrementally.
   # Idle ticks (no active authorized run) do no upstream work.
   schedule: "* * * * *"
@@ -37,8 +36,8 @@ spec:
   startingDeadlineSeconds: 300
   jobTemplate:
     spec:
-      # curl max-time + 30s margin <= activeDeadlineSeconds (90 + 30 <= 120).
-      activeDeadlineSeconds: 120
+      # budget 60s < wall 90s (+45s overrun) < curl 150s < deadline 180s < lease 300s
+      activeDeadlineSeconds: 180
       backoffLimit: 1
       template:
         spec:
@@ -70,9 +69,8 @@ spec:
                     echo "TW_RESEARCH_FIRST_PASS_DRAIN_TOKEN unset; drain tick skipped"
                     exit 0
                   fi
-                  # curl max-time + 30s margin <= activeDeadlineSeconds
-                  # budget 60s < job wall 80s < curl 90s < deadline 120s < lease 300s
-                  curl --fail --show-error --silent --max-time 90 \
+                  # budget 60s < wall 90s (+45s overrun) < curl 150s < deadline 180s < lease 300s
+                  curl --fail --show-error --silent --max-time 150 \
                     -X POST \
                     -H "Content-Type: application/json" \
                     -H "X-Tw-Research-First-Pass-Drain-Token: ${TW_RESEARCH_FIRST_PASS_DRAIN_TOKEN}" \

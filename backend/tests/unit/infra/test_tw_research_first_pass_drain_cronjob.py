@@ -42,15 +42,33 @@ def test_first_pass_drain_cronjob_yaml_parses() -> None:
     assert cron["spec"]["suspend"] is True
     assert cron["spec"]["timeZone"] == "Asia/Taipei"
     assert cron["spec"]["concurrencyPolicy"] == "Forbid"
-    assert cron["spec"]["jobTemplate"]["spec"]["activeDeadlineSeconds"] == 120
     assert cron["spec"]["schedule"] == "* * * * *"
     text = _CRON.read_text(encoding="utf-8")
     assert '"maxBatches":3' in text or '"maxBatches": 3' in text
     assert '"batchSize":5' in text or '"batchSize": 5' in text
     assert '"timeBudgetSeconds":60' in text or '"timeBudgetSeconds": 60' in text
-    assert "--max-time 90" in text
-    assert "curl max-time + 30s margin <= activeDeadlineSeconds" in text
     assert "budget 60" in text.lower() or "60 s" in text or "60s" in text
+
+
+def test_drain_timeouts_cover_worst_case_batch() -> None:
+    import re
+
+    import yaml
+
+    from app.repositories.tw_research_repository import BATCH_LEASE_SECONDS
+    from app.services.tw_research.drain_pacing import JOB_WALL_CLOCK_SECONDS
+    from app.services.tw_research.first_pass import DEFAULT_SYMBOL_DEADLINE_SECONDS
+
+    text = _CRON.read_text(encoding="utf-8")
+    cron = next(yaml.safe_load_all(text))
+    deadline = int(cron["spec"]["jobTemplate"]["spec"]["activeDeadlineSeconds"])
+    match = re.search(r"--max-time\s+(\d+)", text)
+    assert match is not None
+    curl_max_time = int(match.group(1))
+    assert (
+        JOB_WALL_CLOCK_SECONDS + DEFAULT_SYMBOL_DEADLINE_SECONDS + 15 <= curl_max_time
+    )
+    assert curl_max_time + 30 <= deadline < BATCH_LEASE_SECONDS
 
 
 def test_auth_secret_example_lists_drain_keys() -> None:

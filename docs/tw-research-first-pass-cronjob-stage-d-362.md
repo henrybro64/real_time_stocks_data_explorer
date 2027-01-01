@@ -89,7 +89,7 @@ CONFIRM=YES ./scripts/tw-first-pass-cronjob-stage-d.sh pause k3s
 ```
 
 If an in-flight drain Job remains, the script notes  
-`in-flight drain Job <name> still running (≤120s); wait, then re-run verify`.
+`in-flight drain Job <name> still running (≤180s); wait, then re-run verify`.
 
 Also pause app scheduling when stopping claims:
 
