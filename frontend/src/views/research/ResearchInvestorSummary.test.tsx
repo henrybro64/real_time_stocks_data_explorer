@@ -8,7 +8,7 @@ import {
 } from "./ResearchInvestorSummary";
 
 const NOW = Date.parse("2026-11-13T04:00:00Z");
-const freshTick = new Date(NOW - 4 * 60 * 1000).toISOString(); // 11:56 Taipei
+const freshTick = new Date(NOW - 60 * 1000).toISOString(); // 11:59 Taipei
 const unfinished = {
   status: "running",
   universeSize: 73,
@@ -106,7 +106,7 @@ describe("ResearchInvestorSummary", () => {
       "data-bucket",
       "collecting_now",
     );
-    expect(text("tw-research-plain-status")).toBe("正在收集資料（本批進行中）");
+    expect(text("tw-research-plain-status")).toBe("資料收集中…（20/73）");
     expect(text("tw-research-investor-counts")).toMatch(/已處理 20/);
     expect(text("tw-research-next-action")).toMatch(/重新整理頁面不會中斷進度/);
   });
@@ -117,7 +117,7 @@ describe("ResearchInvestorSummary", () => {
       "en",
     );
     expect(text("tw-research-plain-status")).toBe(
-      "Collecting data (this batch in progress)",
+      "Collecting data… (20/73)",
     );
     expect(text("tw-research-next-action")).toMatch(/Reloading this page is safe/);
   });
@@ -154,7 +154,7 @@ describe("ResearchInvestorSummary", () => {
       schedulingReadiness: "verified",
     });
     const status = text("tw-research-plain-status");
-    expect(status).toMatch(/等待下一次自動收集（上次執行 .*11:56.*）/);
+    expect(status).toMatch(/等待下一次自動收集（上次執行 .*11:59.*）/);
     expect(status).not.toMatch(/T0\d:|Z/);
     expect(text("tw-research-next-action")).toMatch(/不需要操作/);
   });
@@ -169,7 +169,7 @@ describe("ResearchInvestorSummary", () => {
       "en",
     );
     expect(text("tw-research-plain-status")).toMatch(
-      /^Waiting for the next automatic collection \(last run .*11:56.*\)$/,
+      /^Waiting for the next automatic collection \(last run .*11:59.*\)$/,
     );
   });
 
@@ -181,7 +181,7 @@ describe("ResearchInvestorSummary", () => {
       scheduleEnabled: true,
     });
     expect(text("tw-research-plain-status")).toBe(
-      "進度已保存，目前沒有批次正在執行，也沒有近期執行紀錄；尚未確認自動收集是否會繼續。",
+      "自動收集目前沒有在執行。已儲存的進度會保留。",
     );
     expect(text("tw-research-next-action")).not.toMatch(/不需要操作|下一次自動收集時繼續/);
     first.unmount();
@@ -194,7 +194,7 @@ describe("ResearchInvestorSummary", () => {
       "en",
     );
     expect(text("tw-research-plain-status")).toBe(
-      "Progress is saved, no batch is running, and there is no recent run record; automatic collection has not been confirmed to continue.",
+      "Automatic collection is not running. Saved progress is kept.",
     );
   });
 
@@ -456,7 +456,7 @@ describe("ResearchInvestorSummary", () => {
     expect(text("tw-research-plain-status")).toBe(
       "目前無法更新執行狀態，以下顯示上次已保存的進度。",
     );
-    expect(text("tw-research-plain-status")).not.toMatch(/正在收集資料|目前沒有批次正在執行/);
+    expect(text("tw-research-plain-status")).not.toMatch(/資料收集中|目前沒有批次正在執行/);
     expect(text("tw-research-next-action")).toMatch(/目前無法更新執行狀態/);
     expect(text("tw-research-investor-counts")).toMatch(/已處理 20/);
     expect(text("tw-research-progress-updated")).toMatch(/11:50/);

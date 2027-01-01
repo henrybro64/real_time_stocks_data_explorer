@@ -145,12 +145,17 @@ export function ResearchInvestorSummary({
     batchKind === "processed" &&
     batchResult.processed > 0 &&
     batchResult.failed === batchResult.processed;
+  const autoPaused = Boolean(effectiveDrain?.autoPaused);
   const plainStatusText = blockedNoResults
     ? t("research.tw.blockedNoResults.status")
-    : t(firstPassPlainStatusMessageKey(bucket, counts?.pending) as TranslationKey, {
-        time: lastTickAt,
-        pending: counts?.pending ?? 0,
-      });
+    : autoPaused
+      ? t("research.tw.plainStatus.auto_paused")
+      : t(firstPassPlainStatusMessageKey(bucket, counts?.pending) as TranslationKey, {
+          time: lastTickAt,
+          pending: counts?.pending ?? 0,
+          processed: counts?.processed ?? 0,
+          universe: counts?.universe ?? 0,
+        });
   const nextActionText = blockedNoResults
     ? t("research.tw.blockedNoResults.nextAction")
     : t(firstPassNextActionMessageKey(nextAction) as TranslationKey);

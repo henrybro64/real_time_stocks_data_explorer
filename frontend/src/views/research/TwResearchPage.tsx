@@ -1661,6 +1661,8 @@ export function TwResearchPage({
       const base = t(sharedKey as TranslationKey, {
         pending: pending ?? 0,
         time: "",
+        processed: progress?.processed ?? 0,
+        universe: progress?.total ?? 0,
       });
       // A live batch is not "saved and idle"; skip the progress appendix.
       if (activelyCollecting) return base;
@@ -1774,6 +1776,8 @@ export function TwResearchPage({
       phase2Enabled?: boolean | null;
       leaseActive?: boolean | null;
       blocker?: string | null;
+      processedCount?: number | null;
+      universeSize?: number | null;
     } | null,
   ): string | null => {
     switch (state) {
@@ -1795,7 +1799,10 @@ export function TwResearchPage({
             "research.tw.phase2Execution.activelyAnalyzingSchedulingUnavailable",
           );
         }
-        return t("research.tw.phase2Execution.activelyAnalyzing");
+        return t("research.tw.phase2Execution.activelyAnalyzing", {
+          processed: exec?.processedCount ?? 0,
+          universe: exec?.universeSize ?? 0,
+        });
       }
       case "between_batches":
         return t("research.tw.phase2Execution.betweenBatches");
@@ -3202,21 +3209,14 @@ export function TwResearchPage({
                   data-testid="tw-research-start-full-research"
                   disabled={
                     startFullResearchMutation.isPending ||
-                    creationPollPhase === "polling"
+                    creationPollPhase === "polling" ||
+                    runIsActiveNonTerminal
                   }
                   onClick={() => {
-                    if (runIsActiveNonTerminal) {
-                      document
-                        .querySelector('[data-testid="tw-research-investor-summary"]')
-                        ?.scrollIntoView({ behavior: "smooth", block: "start" });
-                      return;
-                    }
                     startFullResearchMutation.mutate();
                   }}
                 >
-                  {runIsActiveNonTerminal
-                    ? t("research.tw.startResearchViewProgress")
-                    : t("research.tw.startFullResearch")}
+                  {t("research.tw.startFullResearch")}
                 </Button>
                 <Button
                   kind="tertiary"
@@ -3227,6 +3227,16 @@ export function TwResearchPage({
                   {t("research.tw.exportReportEvidence")}
                 </Button>
               </Stack>
+              {firstPassJobId && runIsActiveNonTerminal && !browsingHistoricalFirstPassJob ? (
+                <Button
+                  size="sm"
+                  kind="ghost"
+                  data-testid="tw-research-stop-research"
+                  onClick={() => void runJobManage("cancel")}
+                >
+                  {t("research.tw.cancelJob")}
+                </Button>
+              ) : null}
               {startRetryHint ? (
                 <p
                   className="cds--helper-text-01"

@@ -3,12 +3,11 @@ kind: CronJob
 metadata:
   name: stock-ticker-tw-research-first-pass-drain
 spec:
-  # Suspended until Henry explicitly enables durable first-pass drain (#349/#362).
-  # Git default stays suspend:true (Stage D default-disabled). After operator
-  # enable, deploy-k3s.sh preserves live suspend=false unless
-  # FORCE_FIRST_PASS_DRAIN_CRON_SUSPEND=1. See
-  # docs/tw-research-first-pass-cronjob-stage-d-362.md and
-  # scripts/tw-first-pass-cronjob-stage-d.sh.
+  # Suspended until Henry explicitly enables durable first-pass drain (#349/#362/#430).
+  # Git default stays suspend:true. After operator enable, deploy-k3s.sh preserves
+  # live suspend=false unless FORCE_FIRST_PASS_DRAIN_CRON_SUSPEND=1. See
+  # docs/tw-research-ui-only-execution-430.md and
+  # docs/tw-research-first-pass-cronjob-stage-d-362.md.
   # Prerequisites (all required for honest "executor available"):
   #   1) Secret stock-ticker-backend-auth key TW_RESEARCH_FIRST_PASS_DRAIN_TOKEN
   #   2) Backend env TW_RESEARCH_FIRST_PASS_DRAIN_ENABLED=true
@@ -19,15 +18,15 @@ spec:
   # Does NOT unsuspend the technical-scan schedule CronJob (#330).
   # concurrencyPolicy: Forbid — at most one drain Job at a time.
   suspend: true
-  # Every 5 minutes every day (Asia/Taipei). Still suspend:true until enabled.
-  # Timing hierarchy (#360 amendment): budget-aware start refuses symbol N>1 when
-  # elapsed + soft deadline 45s > batch budget 60s (first symbol always starts).
-  # Each run_batch gets a fresh timeBudgetSeconds; the stated ceiling assumes
-  # maxBatches=1 (CronJob payload below). Soft deadline cannot interrupt blocked
-  # I/O, so one in-flight symbol may still overrun; hard backstops:
-  # curl --max-time 150s < activeDeadlineSeconds 180s < lease 300s.
+  # Every minute (Asia/Taipei). Still suspend:true until owner-approved enable.
+  # Each Job may run up to maxBatches=3, but stops starting another batch when
+  # elapsed + batch budget would exceed the 120s job wall clock.
+  # Timing: batch budget 60s < job wall 120s < curl 150s < activeDeadline 180s
+  # < lease 300s. Soft deadline cannot interrupt blocked I/O, so one in-flight
+  # symbol may still overrun; curl and activeDeadline remain the hard backstops.
   # Lease renews after each finished symbol; rows persist incrementally.
-  schedule: "*/5 * * * *"
+  # Idle ticks (no active authorized run) do no upstream work.
+  schedule: "* * * * *"
   timeZone: Asia/Taipei
   concurrencyPolicy: Forbid
   # Keep recent successful Jobs (incl. manual kubectl create job --from=cronjob/...)
@@ -37,7 +36,7 @@ spec:
   startingDeadlineSeconds: 300
   jobTemplate:
     spec:
-      # Headroom for one budgeted batch + curl overhead (still under ~150s proxy).
+      # Headroom for budgeted batches + curl overhead (still under ~150s proxy).
       activeDeadlineSeconds: 180
       backoffLimit: 1
       template:
@@ -70,10 +69,10 @@ spec:
                     echo "TW_RESEARCH_FIRST_PASS_DRAIN_TOKEN unset; drain tick skipped"
                     exit 0
                   fi
-                  # budget 60s < curl 150s < lease 300s (renew per symbol)
+                  # budget 60s < job wall 120s < curl 150s < lease 300s
                   curl --fail --show-error --silent --max-time 150 \
                     -X POST \
                     -H "Content-Type: application/json" \
                     -H "X-Tw-Research-First-Pass-Drain-Token: ${TW_RESEARCH_FIRST_PASS_DRAIN_TOKEN}" \
-                    -d '{"dryRun":false,"maxBatches":1,"batchSize":5,"timeBudgetSeconds":60}' \
+                    -d '{"dryRun":false,"maxBatches":3,"batchSize":5,"timeBudgetSeconds":60}' \
                     http://stock-ticker-backend:8000/api/tw-research/first-pass/drain

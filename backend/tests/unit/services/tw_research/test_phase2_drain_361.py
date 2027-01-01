@@ -136,7 +136,7 @@ def test_phase2_tick_runs_one_batch_when_approved(monkeypatch) -> None:
         user_id="owner",
         enabled=True,
         dry_run=False,
-        max_batches=3,
+        max_batches=1,
         batch_size=2,
     )
     assert result.outcome == "phase2_batch_ran"

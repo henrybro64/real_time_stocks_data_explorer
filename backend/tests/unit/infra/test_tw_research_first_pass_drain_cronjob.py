@@ -43,9 +43,9 @@ def test_first_pass_drain_cronjob_yaml_parses() -> None:
     assert cron["spec"]["timeZone"] == "Asia/Taipei"
     assert cron["spec"]["concurrencyPolicy"] == "Forbid"
     assert cron["spec"]["jobTemplate"]["spec"]["activeDeadlineSeconds"] == 180
-    assert cron["spec"]["schedule"] == "*/5 * * * *"
+    assert cron["spec"]["schedule"] == "* * * * *"
     text = _CRON.read_text(encoding="utf-8")
-    assert '"maxBatches":1' in text or '"maxBatches": 1' in text
+    assert '"maxBatches":3' in text or '"maxBatches": 3' in text
     assert '"batchSize":5' in text or '"batchSize": 5' in text
     assert '"timeBudgetSeconds":60' in text or '"timeBudgetSeconds": 60' in text
     assert "--max-time 150" in text

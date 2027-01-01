@@ -4,8 +4,8 @@ Phase-1: drains only the authoritative ``research_run.first_pass_job_id`` when
 ``schedule_enabled`` is true. Reuses leased first-pass ``run_batch``.
 
 Phase-2: when candidate selection is approved and a run-owned
-``technical_scan_id`` is already attached, drains ONE bounded technical batch
-via ``tw_research_scan_service.run_batch``. Does not require ``schedule_enabled``
+``technical_scan_id`` is already attached, drains up to ``max_batches`` bounded
+technical batches via ``tw_research_scan_service.run_batch``. Does not require ``schedule_enabled``
 (Phase-1 disarm clears it at the candidate gate). Never auto-creates technical
 scans, never writes Notion, never auto-starts Phase-2 without an attached scan,
 and never drains orphan/foreign jobs or scans.
@@ -21,6 +21,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.core.config import settings
+from app.services.tw_research.drain_pacing import (
+    apply_drain_auto_pause,
+    job_elapsed_seconds,
+    monotonic_now,
+    phase2_batch_should_continue,
+    should_start_followup_batch,
+)
 from app.services.tw_research.constants import (
     DEFAULT_RUN_TIMEOUT_SECONDS,
     PHASE2_MAX_BUDGET_WINDOWS_PER_DAY,
@@ -1137,7 +1144,14 @@ def _live_drain_guard(
     return None
 
 
-def _batch_loop_stop_reason(live: ResearchRun | None, *, target_job: str) -> str | None:
+def _batch_loop_stop_reason(
+    live: ResearchRun | None,
+    *,
+    target_job: str,
+    batches_run: int = 0,
+    job_started_mono: float | None = None,
+    time_budget_seconds: float = 60,
+) -> str | None:
     if live is None or not live.schedule_enabled:
         return "paused"
     if live.phase != "phase1_first_pass":
@@ -1146,7 +1160,16 @@ def _batch_loop_stop_reason(live: ResearchRun | None, *, target_job: str) -> str
         return f"run_{live.status}"
     if str(live.first_pass_job_id or "") != target_job:
         return "authoritative_job_changed"
-    return None
+    if job_started_mono is None:
+        return None
+    elapsed = job_elapsed_seconds(job_started_mono)
+    if should_start_followup_batch(
+        batches_started=batches_run,
+        elapsed_seconds=elapsed,
+        batch_budget_seconds=time_budget_seconds,
+    ):
+        return None
+    return "job_time_budget_reached"
 
 
 _EARLY_BATCH_FLAGS: tuple[tuple[str, str, dict[str, bool]], ...] = (
@@ -1347,6 +1370,7 @@ def _drain_batch_loop(  # NOSONAR(S3776) batch loop control flow; #362 wires pro
     last_job: dict[str, Any] | None = None
     provider_batch_summary: dict[str, Any] | None = None
     batch_summaries: list[dict[str, Any]] = []
+    job_started_mono = monotonic_now()
 
     for _ in range(max(1, int(max_batches))):
         try:
@@ -1366,7 +1390,13 @@ def _drain_batch_loop(  # NOSONAR(S3776) batch loop control flow; #362 wires pro
                 batches=list(batch_summaries),
                 dry_run=False,
             )
-        early_stop = _batch_loop_stop_reason(live, target_job=target_job)
+        early_stop = _batch_loop_stop_reason(
+            live,
+            target_job=target_job,
+            batches_run=batches_run,
+            job_started_mono=job_started_mono,
+            time_budget_seconds=time_budget_seconds,
+        )
         if early_stop is not None:
             stop_reason = early_stop
             break
@@ -1530,7 +1560,63 @@ def _finalize_drain_tick(  # NOSONAR(S3776) pre-existing reconcile/tick branches
     )
 
 
-def drain_authorized_first_pass(  # NOSONAR(S3776) pre-existing gate/dispatch branches
+def _aggregate_phase2_results(
+    results: list[FirstPassDrainResult],
+) -> FirstPassDrainResult:
+    last = results[-1]
+    last.batches_run = sum(int(item.batches_run or 0) for item in results)
+    last.symbols_processed = sum(int(item.symbols_processed or 0) for item in results)
+    notes: list[str] = []
+    for item in results:
+        notes.extend(item.notes)
+    last.notes = notes
+    return last
+
+
+def _run_phase2_batches(
+    *,
+    owner: str,
+    run: ResearchRun,
+    notes: list[str],
+    max_batches: int,
+    batch_size: int,
+    time_budget_seconds: float,
+) -> FirstPassDrainResult:
+    """Run Phase-2 technical batches until the job wall clock or maxBatches."""
+    started = monotonic_now()
+    results: list[FirstPassDrainResult] = []
+    live = run
+    limit = max(1, int(max_batches))
+    for index in range(limit):
+        if index > 0 and not should_start_followup_batch(
+            batches_started=index,
+            elapsed_seconds=job_elapsed_seconds(started),
+            batch_budget_seconds=time_budget_seconds,
+        ):
+            break
+        if index > 0:
+            try:
+                live = research_run_store.get(owner) or live
+            except ResearchRunStoreUnavailable:
+                break
+        current = _run_phase2_technical_batch(
+            owner=owner,
+            run=live,
+            notes=list(notes) if index == 0 else [],
+            batch_size=batch_size,
+            time_budget_seconds=time_budget_seconds,
+        )
+        results.append(current)
+        if not phase2_batch_should_continue(
+            current.outcome,
+            already_complete=bool(current.already_complete),
+            lease_held=bool(current.lease_held),
+        ):
+            break
+    return _aggregate_phase2_results(results)
+
+
+def drain_authorized_first_pass(
     *,
     user_id: str,
     enabled: bool,
@@ -1541,7 +1627,32 @@ def drain_authorized_first_pass(  # NOSONAR(S3776) pre-existing gate/dispatch br
     job_id: str | None = None,
     trigger: str = "unspecified",
 ) -> FirstPassDrainResult:
-    """Run up to ``max_batches`` leased first-pass batches, or one Phase-2 technical batch.
+    """Drain one tick, then apply the repeated-failure auto-pause (#430)."""
+    result = _drain_authorized_first_pass(
+        user_id=user_id,
+        enabled=enabled,
+        dry_run=dry_run,
+        max_batches=max_batches,
+        batch_size=batch_size,
+        time_budget_seconds=time_budget_seconds,
+        job_id=job_id,
+        trigger=trigger,
+    )
+    return apply_drain_auto_pause(result)
+
+
+def _drain_authorized_first_pass(  # NOSONAR(S3776) pre-existing gate/dispatch branches
+    *,
+    user_id: str,
+    enabled: bool,
+    dry_run: bool = False,
+    max_batches: int = 1,
+    batch_size: int = 5,
+    time_budget_seconds: float = 60,
+    job_id: str | None = None,
+    trigger: str = "unspecified",
+) -> FirstPassDrainResult:
+    """Run up to ``max_batches`` leased first-pass or Phase-2 technical batches.
 
     Every Phase-1 tick that reaches the batch loop appends one tick-history row
     (``trigger`` records who invoked it); the write is best-effort.
@@ -1679,10 +1790,11 @@ def drain_authorized_first_pass(  # NOSONAR(S3776) pre-existing gate/dispatch br
         or str(phase2_step.get("reason") or "").startswith("run_status_")
     )
     if phase2_gate and phase2_actionable:
-        return _run_phase2_technical_batch(
+        return _run_phase2_batches(
             owner=owner,
             run=run,
             notes=notes,
+            max_batches=max_batches,
             batch_size=batch_size,
             time_budget_seconds=time_budget_seconds,
         )

@@ -40,7 +40,7 @@ Start Research already creates a durable job but required browser batch clicks. 
 2. `POST /api/tw-research/first-pass/drain` (token auth) runs bounded `run_batch` loops.
 3. `POST /api/tw-research/research-runs/first-pass-drain` pauses/resumes drain.
 4. On snapshot complete, reconcile gates at `awaiting_analyst_candidate_selection` and clears `schedule_enabled`.
-5. New CronJob `stock-ticker-tw-research-first-pass-drain` ships **`suspend: true`** with schedule `*/5 * * * *`.
+5. New CronJob `stock-ticker-tw-research-first-pass-drain` ships **`suspend: true`**. Schedule and batch payload are defined in #430 (`* * * * *`, `maxBatches: 3`).
 6. Technical-scan CronJob (#330) remains suspended and separate.
 
 ### Per-batch budget + timing hierarchy
@@ -118,8 +118,8 @@ Otherwise attach leaves it false and notes `first_pass_drain_unavailable_for_use
 - Caller-supplied `jobId` is accepted **only** when it equals the run's non-null authoritative `first_pass_job_id`. Resume without an attached job is refused (409).
 - No Notion writes, no Phase-2 auto-start, no candidate auto-selection.
 - Never auto-resumes the three historical pending jobs without Start Research attach + `schedule_enabled`.
-- CronJob tick: `maxBatches=1`, `batchSize=5`, `timeBudgetSeconds=60`, curl `--max-time 150`, `activeDeadlineSeconds=180`.
-- Cron schedule remains **`*/5 * * * *`** with **`suspend: true`** (do not unsuspend without explicit approval).
+- CronJob tick: `maxBatches=3`, `batchSize=5`, `timeBudgetSeconds=60`, curl `--max-time 150`, `activeDeadlineSeconds=180`. See #430.
+- Cron schedule is **`* * * * *`** with **`suspend: true`** (do not unsuspend without explicit approval).
 
 ## Operator section
 
@@ -249,5 +249,5 @@ cd backend && .venv/bin/python3.11 -m pytest \
 1. Deploy code with #348 fix first.
 2. Put drain token + user id in `stock-ticker-backend-auth`.
 3. Set `TW_RESEARCH_FIRST_PASS_DRAIN_ENABLED=true` on the API.
-4. Unsuspend **only** `stock-ticker-tw-research-first-pass-drain` (leave technical schedule CronJob suspended). Cron remains `*/5 * * * *` with `suspend: true` until that approval.
+4. Unsuspend **only** `stock-ticker-tw-research-first-pass-drain` (leave technical schedule CronJob suspended). Cron remains `* * * * *` with `suspend: true` until that approval. See `docs/tw-research-ui-only-execution-430.md`.
 5. Start Research once → drain ticks advance the owned job until the analyst gate.

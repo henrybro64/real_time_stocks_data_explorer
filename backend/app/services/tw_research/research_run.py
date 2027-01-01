@@ -334,6 +334,8 @@ class ResearchRun:
             "reason": None if available else reason,
             "lastTickAt": drain_meta.get("lastTickAt"),
             "lastOutcome": drain_meta.get("lastOutcome"),
+            "autoPaused": bool(drain_meta.get("autoPaused")),
+            "autoPauseReason": drain_meta.get("autoPauseReason"),
         }
         progress = self.dimensions.get("firstPassProgress")
         if isinstance(progress, dict):
@@ -711,11 +713,17 @@ class ResearchRunStore:
                 raise ResearchRunConflict(block, reason=block)
             run.schedule_enabled = True
             run.append_note("First-pass drain enabled.")
+            from app.services.tw_research.drain_pacing import clear_auto_pause_flags
+
+            clear_auto_pause_flags(run)
         elif self._phase2_drain_rearmable(run):
             phase2 = dict(run.dimensions.get("phase2Drain") or {})
             phase2["enabled"] = True
             run.dimensions["phase2Drain"] = phase2
             run.append_note("Phase-2 drain enabled.")
+            from app.services.tw_research.drain_pacing import clear_auto_pause_flags
+
+            clear_auto_pause_flags(run)
         else:
             # Fail closed when neither Phase-1 nor Phase-2 can re-arm.
             block = self._rearm_block_reason_locked(run)
@@ -851,6 +859,22 @@ class ResearchRunStore:
             if isinstance(provider_batch_summary, dict):
                 # One bounded batch summary on the run (not duplicated per symbol).
                 meta["providerBatchSummary"] = dict(provider_batch_summary)
+            run.dimensions["firstPassDrain"] = meta
+            run.updated_at = datetime.now(UTC).isoformat()
+            return self._persist_locked(run)
+
+    def update_first_pass_drain_meta(
+        self,
+        user_id: str,
+        updates: dict[str, Any],
+    ) -> ResearchRun | None:
+        """Merge bounded drain telemetry keys onto the research run (#430)."""
+        with self._lock:
+            run = self._load_locked(user_id)
+            if run is None:
+                return None
+            meta = dict(run.dimensions.get("firstPassDrain") or {})
+            meta.update(dict(updates))
             run.dimensions["firstPassDrain"] = meta
             run.updated_at = datetime.now(UTC).isoformat()
             return self._persist_locked(run)

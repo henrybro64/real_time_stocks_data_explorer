@@ -695,6 +695,8 @@ type TwResearchFirstPassDrain = {
   reason?: string | null;
   lastTickAt?: string | null;
   lastOutcome?: string | null;
+  autoPaused?: boolean | null;
+  autoPauseReason?: string | null;
 };
 
 export type TwResearchExecutionStatus = {

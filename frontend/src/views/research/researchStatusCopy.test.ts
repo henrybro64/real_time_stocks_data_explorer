@@ -20,7 +20,7 @@ import {
 } from "./researchStatusCopy";
 
 const NOW = Date.parse("2026-11-13T04:00:00Z");
-const freshTick = new Date(NOW - 5 * 60 * 1000).toISOString();
+const freshTick = new Date(NOW - 60 * 1000).toISOString();
 const oldTick = new Date(NOW - 30 * 60 * 1000).toISOString();
 const armedFresh = { armed: true, available: true, lastTickAt: freshTick };
 const armedStale = { armed: true, available: true, lastTickAt: oldTick };
@@ -180,7 +180,7 @@ describe("firstPassPlainStatusKey buckets", () => {
     expect(
       firstPassPlainStatusKey(unfinished, { drain: armedFresh, ...verified }),
     ).toBe("paused_auto");
-    expect(DRAIN_TICK_FRESH_MS).toBe(15 * 60 * 1000);
+    expect(DRAIN_TICK_FRESH_MS).toBe(3 * 60 * 1000);
     const edge = { armed: true, available: true, lastTickAt: new Date(NOW - DRAIN_TICK_FRESH_MS).toISOString() };
     expect(firstPassPlainStatusKey(unfinished, { drain: edge, ...verified })).toBe(
       "paused_auto",
