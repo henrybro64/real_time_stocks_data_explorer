@@ -37,7 +37,17 @@ import {
   type TwResearchCollectStepModel,
 } from "./TwResearchCollectStep";
 import { PAGE_SIZE, describeResearchFailure, formatTwStockLabel } from "./twResearchFormat";
+import {
+  candidateSaveErrorKey,
+  digestForApprove,
+  ledgerMonthlyComputedUnverified,
+  localizedStatusCode,
+  researchRunSnapshotId,
+  seedSnapshotFromCandidateSet,
+  snapshotIdForApprove,
+} from "./researchTruthfulCopy";
 import { normalizeTwStockIds } from "./twStockIds";
+import type { TwResearchTranslationKey } from "./twResearchI18n";
 import {
   catalogLookupIds,
   resolveStockName,
@@ -428,6 +438,7 @@ export function TwResearchPage({
   initialScanId = null,
 }: Readonly<{ initialScanId?: string | null }>) {
   const { t, language } = useLanguage();
+  const statusCodeLabel = (code: unknown): string => localizedStatusCode(code, t);
   const router = useRouter();
   const queryClient = useQueryClient();
   const [scanId, setScanId] = useState<string | null>(initialScanId);
@@ -566,6 +577,10 @@ export function TwResearchPage({
     retry: false,
   });
 
+  const [candidateSaveError, setCandidateSaveError] = useState<TwResearchTranslationKey | null>(
+    null,
+  );
+
   const researchRunQuery = useQuery({
     queryKey: ["tw-research-run-current"],
     queryFn: async (): Promise<TwResearchRun | null> => {
@@ -585,6 +600,10 @@ export function TwResearchPage({
     },
     retry: false,
   });
+  // The run query is settled (found or absent), so the snapshot source is known.
+  const runSnapshotResolved = researchRunQuery.isSuccess || researchRunQuery.isError;
+  const runFirstPassSnapshotId = researchRunSnapshotId(researchRunQuery.data);
+  const approveSnapshotId = snapshotIdForApprove(runFirstPassSnapshotId, firstPassSnapshotId);
 
   const [reportEvidenceText, setReportEvidenceText] = useState("");
   // Example-only panel — never overwrites live export or first-pass evidence (#361).
@@ -1091,10 +1110,16 @@ export function TwResearchPage({
       // Only seed the draft once so refresh/conflict never clobber unsaved edits.
       setCandidateIdsText((current) => (current.trim() ? current : text));
     }
-    // Only seed snapshot/digest from the saved candidate set when no first-pass
-    // job is active. Starting a new job clears these; do not re-apply the prior
-    // snapshot while the new job is incomplete.
-    if (!firstPassJobId) {
+    // Only seed snapshot/digest from the saved candidate set for legacy flows
+    // with no research run and no first-pass job. A run's snapshot comes from
+    // the run itself (#428); starting a new job clears these.
+    if (
+      seedSnapshotFromCandidateSet({
+        firstPassJobId,
+        runQuerySettled: runSnapshotResolved,
+        hasResearchRun: Boolean(researchRunQuery.data),
+      })
+    ) {
       if (
         typeof candidateSet.firstPassSnapshotId === "string" &&
         candidateSet.firstPassSnapshotId &&
@@ -1110,7 +1135,14 @@ export function TwResearchPage({
         setFirstPassDigest(candidateSet.firstPassDigest);
       }
     }
-  }, [candidateSetQuery.data, firstPassDigest, firstPassJobId, firstPassSnapshotId]);
+  }, [
+    candidateSetQuery.data,
+    firstPassDigest,
+    firstPassJobId,
+    firstPassSnapshotId,
+    researchRunQuery.data,
+    runSnapshotResolved,
+  ]);
 
   const applyMembershipState = (membership: Record<string, unknown>) => {
     setMembershipText(JSON.stringify(membership, null, 2));
@@ -2473,18 +2505,21 @@ export function TwResearchPage({
   // Approval needs the snapshot digest. It is read from the snapshot manifest
   // automatically, so approving never depends on the advanced Step 2 button (#408).
   const firstPassManifestDigestQuery = useQuery({
-    queryKey: ["tw-research-first-pass-manifest-digest", firstPassSnapshotId],
-    enabled: Boolean(firstPassSnapshotId) && !firstPassDigest,
+    queryKey: ["tw-research-first-pass-manifest-digest", approveSnapshotId],
+    enabled: Boolean(approveSnapshotId) && (Boolean(runFirstPassSnapshotId) || !firstPassDigest),
     queryFn: async () => {
-      const manifest = await fetchTwResearchFirstPassManifest(firstPassSnapshotId as string);
+      const manifest = await fetchTwResearchFirstPassManifest(approveSnapshotId as string);
       return typeof manifest.contentDigest === "string" ? manifest.contentDigest : null;
     },
     staleTime: 5 * 60_000,
     retry: false,
   });
-  const effectiveFirstPassDigest =
-    firstPassDigest ?? firstPassManifestDigestQuery.data ?? null;
-  const approveCandidatesReason: TranslationKey | null = !firstPassSnapshotId
+  const effectiveFirstPassDigest = digestForApprove({
+    runSnapshotId: runFirstPassSnapshotId,
+    pageDigest: firstPassDigest,
+    manifestDigest: firstPassManifestDigestQuery.data,
+  });
+  const approveCandidatesReason: TranslationKey | null = !approveSnapshotId
     ? "research.tw.approveReason.firstPassIncomplete"
     : !candidateIdsText.trim()
       ? "research.tw.approveReason.needStock"
@@ -2496,12 +2531,13 @@ export function TwResearchPage({
 
   const saveCandidateSetMutation = useMutation({
     mutationFn: async () => {
-      if (!firstPassSnapshotId || !effectiveFirstPassDigest) {
+      if (!approveSnapshotId || !effectiveFirstPassDigest) {
         throw new Error("missing_first_pass_snapshot_or_digest");
       }
       // When a First-Pass Job is selected, refuse mismatched snapshot provenance
       // so candidate submissions cannot silently use another job's evidence.
-      if (firstPassJobId) {
+      // A run's own snapshot is authoritative, even while another job is browsed (#428).
+      if (firstPassJobId && !runFirstPassSnapshotId) {
         const progressSnap = firstPassProgressQuery.data?.activeSnapshotId;
         if (
           progressSnap &&
@@ -2519,7 +2555,7 @@ export function TwResearchPage({
       }
       setCandidateSetConflict(null);
       return submitTwResearchCandidateSet({
-        firstPassSnapshotId,
+        firstPassSnapshotId: approveSnapshotId,
         firstPassDigest: effectiveFirstPassDigest,
         stockIds: normalizeTwStockIds(splitLines(candidateIdsText)),
         origin: "manual",
@@ -2536,11 +2572,14 @@ export function TwResearchPage({
       setCandidateIdsText(text);
       setCandidateConflictServerIds([]);
       setCandidateSetConflict(null);
+      setCandidateSaveError(null);
       void queryClient.invalidateQueries({ queryKey: ["tw-research-candidate-set-latest"] });
       void queryClient.invalidateQueries({ queryKey: ["tw-research-run-current"] });
     },
     onError: async (error) => {
       const apiError = toApiError(error);
+      // Show a plain-language reason instead of failing silently (#428).
+      setCandidateSaveError(candidateSaveErrorKey(apiError.body ?? apiError.detail));
       if (apiError.status !== 409) return;
       try {
         const latest = await fetchTwResearchLatestCandidateSet();
@@ -3118,7 +3157,7 @@ export function TwResearchPage({
               {researchRunQuery.data ? (
                 <p className="cds--helper-text-01" data-testid="tw-research-phase-meta">
                   {t("research.tw.phaseMeta", {
-                    status: String(researchRunQuery.data.status ?? "—"),
+                    status: statusCodeLabel(researchRunQuery.data.status ?? "—"),
                   })}
                 </p>
               ) : null}
@@ -3151,6 +3190,10 @@ export function TwResearchPage({
                 batchResult={batchResult}
                 stale={investorStale}
                 staleAsOf={investorStaleAsOf}
+                blockedNoResults={
+                  !browsingHistoricalFirstPassJob &&
+                  Boolean(researchRunQuery.data && runHasNoAnalyzedResults(researchRunQuery.data))
+                }
               />
               <Stack gap={2} orientation="horizontal">
                 <Button
@@ -3632,6 +3675,15 @@ export function TwResearchPage({
                   {t("research.tw.startTechnicalFromCandidates")}
                 </Button>
               </Stack>
+              {candidateSaveError ? (
+                <p
+                  className="cds--helper-text-01"
+                  role="alert"
+                  data-testid="tw-research-candidate-save-error"
+                >
+                  {t(candidateSaveError)}
+                </p>
+              ) : null}
               {approveCandidatesReason ? (
                 <Stack gap={3} orientation="horizontal">
                   <p className="cds--helper-text-01" data-testid="tw-research-approve-reason">
@@ -3773,6 +3825,7 @@ export function TwResearchPage({
                           row?.technical_stage ?? row?.technicalStage;
                         const dailyValue =
                           daily?.executionStatus ?? daily?.passStatus;
+                        const monthlyUnverified = ledgerMonthlyComputedUnverified(row);
                         return (
                           <Fragment key={id}>
                           <TableRow data-testid={`tw-research-watchlist-row-${id}`}>
@@ -3797,9 +3850,16 @@ export function TwResearchPage({
                                 nameStatus: row?.nameStatus ?? row?.name_status,
                               })}
                             </TableCell>
-                            <TableCell>{String(monthly?.passStatus ?? "—")}</TableCell>
-                            <TableCell>{String(dailyValue ?? "—")}</TableCell>
-                            <TableCell>{String(stageValue ?? "—")}</TableCell>
+                            <TableCell>
+                              {statusCodeLabel(monthly?.passStatus ?? "—")}
+                              {monthlyUnverified ? (
+                                <div data-testid={`tw-research-watchlist-unverified-${id}`}>
+                                  {t("research.tw.monthlyComputedUnverified")}
+                                </div>
+                              ) : null}
+                            </TableCell>
+                            <TableCell>{statusCodeLabel(dailyValue ?? "—")}</TableCell>
+                            <TableCell>{statusCodeLabel(stageValue ?? "—")}</TableCell>
                             <TableCell data-testid={`tw-research-watchlist-reason-${id}`}>
                               {watchlistReasonLabel(watchlistReasonById.get(id), t)}
                             </TableCell>
@@ -4116,14 +4176,14 @@ export function TwResearchPage({
                       displayText(row.name_status) || displayText(row.nameStatus);
                     const firstPass =
                       scan.stageOrder === "monthly_first"
-                        ? displayText(monthly.passStatus)
-                        : displayText(daily.passStatus);
+                        ? statusCodeLabel(displayText(monthly.passStatus))
+                        : statusCodeLabel(displayText(daily.passStatus));
                     const secondPass =
                       scan.stageOrder === "monthly_first"
-                        ? displayText(
-                            daily.executionStatus ?? daily.passStatus,
+                        ? statusCodeLabel(
+                            displayText(daily.executionStatus ?? daily.passStatus),
                           )
-                        : displayText(monthly.passStatus);
+                        : statusCodeLabel(displayText(monthly.passStatus));
                     const expanded = Boolean(expandedLedgerIds[stockId]);
                     const basis =
                       displayText(row.relativePriceBasis) ||

@@ -58,6 +58,8 @@ type Props = {
   /** Progress/run refresh failed but cached data is shown. */
   stale?: boolean;
   staleAsOf?: string | null;
+  /** Current run is gated with no analyzed results: say so and point to Start research. */
+  blockedNoResults?: boolean;
   /** Injectable clock for deterministic tests. */
   now?: NowLike;
 };
@@ -92,6 +94,7 @@ export function ResearchInvestorSummary({
   batchResult = null,
   stale = false,
   staleAsOf = null,
+  blockedNoResults = false,
   now,
 }: Props) {
   const { t, language } = useLanguage();
@@ -142,10 +145,15 @@ export function ResearchInvestorSummary({
     batchKind === "processed" &&
     batchResult.processed > 0 &&
     batchResult.failed === batchResult.processed;
-  const plainStatusText = t(
-    firstPassPlainStatusMessageKey(bucket, counts?.pending) as TranslationKey,
-    { time: lastTickAt, pending: counts?.pending ?? 0 },
-  );
+  const plainStatusText = blockedNoResults
+    ? t("research.tw.blockedNoResults.status")
+    : t(firstPassPlainStatusMessageKey(bucket, counts?.pending) as TranslationKey, {
+        time: lastTickAt,
+        pending: counts?.pending ?? 0,
+      });
+  const nextActionText = blockedNoResults
+    ? t("research.tw.blockedNoResults.nextAction")
+    : t(firstPassNextActionMessageKey(nextAction) as TranslationKey);
 
   return (
     <Tile data-testid="tw-research-investor-summary">
@@ -269,7 +277,7 @@ export function ResearchInvestorSummary({
         className="cds--body-compact-01"
         data-testid="tw-research-next-action"
       >
-        {t(firstPassNextActionMessageKey(nextAction) as TranslationKey)}
+        {nextActionText}
       </p>
       {batchResult ? (
         <div data-testid="tw-research-batch-result">

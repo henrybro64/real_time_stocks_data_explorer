@@ -660,4 +660,27 @@ describe("ResearchInvestorSummary", () => {
     expect(text("tw-research-investor-counts")).toMatch(/pending 60/);
     expect(text("tw-research-progress-updated")).toMatch(/10:28/);
   });
+
+  it("tells a blocked run with no results to start a new research run (#408)", async () => {
+    await renderSummary({
+      progress: {
+        status: "completed",
+        universeSize: 73,
+        processedCount: 73,
+        pendingCount: 0,
+        okCount: 73,
+        partialCount: 0,
+        failedCount: 0,
+        cursor: 73,
+      },
+      blockedNoResults: true,
+    });
+    expect(text("tw-research-plain-status")).toBe(
+      "技術分析已結束，但沒有任何股票產生可用的分析結果。",
+    );
+    expect(text("tw-research-next-action")).toBe(
+      "下一步：按下「開始研究」，開始一筆新的研究。",
+    );
+    expect(text("tw-research-next-action")).not.toMatch(/收集與檢查資料/);
+  });
 });

@@ -219,6 +219,38 @@ describe("TechnicalResultsPanel (#361)", () => {
     expect(reasons[0]).toHaveTextContent("未執行：月線未通過");
   });
 
+  it("says daily was skipped because monthly coverage was unverified (#408)", async () => {
+    await renderPanel({
+      ...sampleResults,
+      candidates: [
+        {
+          stockId: "TW:1815",
+          name: "富喬",
+          overallStageResult: "daily_not_run",
+          monthly: {
+            asOf: "2026-11",
+            dif: 24.16,
+            signal: 10,
+            osc: 0,
+            k: 62.31,
+            d: 65.61,
+            barCount: 40,
+            quality: "ok",
+            passStatus: "pass",
+          },
+          daily: null,
+          dailyNotRunReason: "monthly_coverage_unverified",
+        },
+      ],
+    });
+    const reasons = screen.getAllByTestId("tw-research-tech-daily-not-run-reason");
+    expect(reasons[0]).toHaveTextContent("月線資料未驗證，日線未執行");
+    expect(reasons[0]).not.toHaveTextContent("月線未通過");
+    expect(screen.getAllByTestId("tw-research-tech-monthly-unverified")[0]).toHaveTextContent(
+      "已計算但未驗證",
+    );
+  });
+
   it("shows daily-skipped count separately from calculated/verified", async () => {
     await renderPanel({
       ...sampleResults,
