@@ -18,7 +18,7 @@ from app.services.tw_research.research_run import (
 from app.services.tw_research.scan_results import coverage_bucket
 from app.services.tw_research.scheduler import schedule_has_technical_work
 
-_DRAIN_STALE_AFTER = timedelta(minutes=15)
+_DRAIN_STALE_AFTER = timedelta(minutes=5)
 _PHASE2_TERMINAL_OK = frozenset({"completed_processing", "verified_ready"})
 _PHASE2_ACTIVE = frozenset({"queued", "running", "partial"})
 

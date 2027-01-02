@@ -112,8 +112,8 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.execution.activelyCollecting",
-    "Collection is running in the background. You can close this page; progress is saved.",
-    "正在背景收集資料。可關閉此頁，進度會自動儲存。",
+    "Collecting data… ({processed}/{universe})",
+    "資料收集中…（{processed}/{universe}）",
   ],
   [
     "research.tw.execution.waitingForRetry",
@@ -139,11 +139,6 @@ const TW_RESEARCH_ROWS = [
     "research.tw.loadEvidenceExampleNote",
     "Loads a Traditional Chinese sample into the example panel below. Live export and first-pass evidence stay unchanged.",
     "將繁中範例載入下方範例面板。即時匯出與第一輪證據不會被更動。",
-  ],
-  [
-    "research.tw.startResearchViewProgress",
-    "View progress",
-    "查看進度",
   ],
   [
     "research.tw.startRetryIncompleteJob",
@@ -338,13 +333,13 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.phase2Execution.executorNotTicking",
-    "Technical analysis waits until the background schedule runs. The schedule is manual for now; refresh after it runs.",
-    "技術分析需等待背景排程執行後才會進行；目前排程為手動執行，執行後請重新整理。",
+    "Technical analysis is not running. Saved progress is kept.",
+    "技術分析目前沒有在執行。已儲存的進度會保留。",
   ],
   [
     "research.tw.phase2Execution.activelyAnalyzing",
-    "Analyzing… A technical batch lease is active. Refresh for progress — a lease is not proof the worker is healthy. You can close this page; progress is saved.",
-    "分析中…技術分析批次鎖定仍有效。請重新整理查看進度（鎖定不代表執行器完全健康）。可關閉此頁，進度會自動儲存。",
+    "Technical analysis… ({processed}/{universe})",
+    "技術分析中…（{processed}/{universe}）",
   ],
   [
     "research.tw.phase2Execution.activelyAnalyzingSchedulingUnavailable",
@@ -910,11 +905,11 @@ const TW_RESEARCH_ROWS = [
     "已儲存的第一輪研究股票範圍與技術延後項目。列入觀察清單不是交易建議。",
   ],
   ["research.tw.showArchivedJobs", "Show archived jobs", "顯示封存工作"],
-  ["research.tw.cancelJob", "Stop collection", "取消執行"],
+  ["research.tw.cancelJob", "Stop research", "停止研究"],
   [
     "research.tw.cancelJobConfirm",
-    "Stop further collection for this job? Saved results stay. In-flight work may take a short time to finish stopping.",
-    "停止此工作的後續收集？已儲存的結果會保留。進行中的處理可能需一點時間才會完全停止。",
+    "Stop this research run? Saved progress stays. In-flight work may take a short time to finish stopping.",
+    "停止這次研究？已儲存的進度會保留。進行中的處理可能需一點時間才會完全停止。",
   ],
   ["research.tw.archiveJob", "Archive", "封存"],
   [
@@ -998,8 +993,8 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.cancelJobModalTitle",
-    "Cancel this job?",
-    "取消此工作？",
+    "Stop this research?",
+    "停止這次研究？",
   ],
   [
     "research.tw.archiveJobModalTitle",
@@ -1180,8 +1175,8 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.plainStatus.collecting_now",
-    "Collecting data (this batch in progress)",
-    "正在收集資料（本批進行中）",
+    "Collecting data… ({processed}/{universe})",
+    "資料收集中…（{processed}/{universe}）",
   ],
   [
     "research.tw.plainStatus.execution_unknown",
@@ -1197,6 +1192,11 @@ const TW_RESEARCH_ROWS = [
     "research.tw.plainStatus.paused_auto_stale",
     "Automatic collection is on, but there is no recent run record",
     "自動收集已啟用，但最近沒有執行紀錄",
+  ],
+  [
+    "research.tw.plainStatus.auto_paused",
+    "Automatic collection paused after repeated failures. Saved progress is kept.",
+    "自動收集因連續失敗已暫停。已儲存的進度會保留。",
   ],
   [
     "research.tw.plainStatus.paused_manual",
@@ -1215,8 +1215,8 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.plainStatus.scheduling_unverified_stale",
-    "Progress is saved, no batch is running, and there is no recent run record; automatic collection has not been confirmed to continue.",
-    "進度已保存，目前沒有批次正在執行，也沒有近期執行紀錄；尚未確認自動收集是否會繼續。",
+    "Automatic collection is not running. Saved progress is kept.",
+    "自動收集目前沒有在執行。已儲存的進度會保留。",
   ],
   [
     "research.tw.plainStatus.stalled_unverified",
@@ -1300,8 +1300,8 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.nextAction.scheduling_unverified_stale",
-    "Next: there is no recent run record, and automatic collection has not been confirmed to continue.",
-    "下一步：沒有近期執行紀錄，也尚未確認自動收集是否會繼續。",
+    "Next: automatic collection is not running. Saved progress is kept.",
+    "下一步：自動收集目前沒有在執行。已儲存的進度會保留。",
   ],
   [
     "research.tw.nextAction.stalled_unverified",
@@ -1581,8 +1581,8 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.pipeline.execution.executorNotTicking",
-    "Waiting – no recent collection activity (unverified)",
-    "等待中：近期沒有收集活動（未確認）",
+    "Automatic collection is not running",
+    "自動收集目前沒有在執行",
   ],
   ["research.tw.pipeline.execution.stalled", "Stalled (unverified)", "停滯（未確認）"],
   ["research.tw.pipeline.execution.activelyCollecting", "Collecting", "收集中"],

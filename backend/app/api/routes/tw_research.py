@@ -2362,6 +2362,25 @@ def set_research_run_first_pass_drain(
     return _research_run_response(run)
 
 
+@router.post("/research-runs/stop", response_model=ResearchRunResponse)
+def stop_research_run(
+    user_id: str = Depends(get_effective_user_id),
+) -> ResearchRunResponse:
+    """Stop the active research run. Phase 2 also cancels the technical scan."""
+    try:
+        run = research_run_store.stop_active_research(user_id)
+    except ResearchRunStoreUnavailable as exc:
+        raise _research_run_unavailable(exc) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ResearchRunConflict as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"error": "research_run_stop_conflict", "reason": exc.reason},
+        ) from exc
+    return _research_run_response(run)
+
+
 @router.post("/research-runs/start", response_model=ResearchRunResponse)
 def start_research_run(
     body: ResearchRunStartRequest,

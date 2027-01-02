@@ -262,6 +262,61 @@ test("English copy for paused_manual", async ({ page }) => {
   );
 });
 
+test("Phase 2 Stop research cancels the technical scan, not the finished collection job", async ({
+  page,
+}) => {
+  const calls = { stop: 0, cancelJob: 0 };
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "POST" && path === "/api/tw-research/research-runs/stop") {
+      calls.stop += 1;
+    }
+    if (
+      request.method() === "POST" &&
+      path.includes("/api/tw-research/first-pass/jobs/") &&
+      path.endsWith("/cancel")
+    ) {
+      calls.cancelJob += 1;
+    }
+  });
+  setE2eTwResearchFirstPass(
+    page,
+    fixture({
+      researchRun: baseRun({
+        phase: "phase2_technical",
+        status: "running",
+        firstPassJobId: JOB_ID,
+        technicalScanId: "scan_e2e_phase2_stop",
+        scheduleEnabled: false,
+        gates: { candidateSelection: "approved" },
+      }),
+      jobs: [baseJob({ status: "completed", activeSnapshotId: "fps_e2e", cursor: 73 })],
+      progress: baseProgress({
+        status: "completed",
+        processedCount: 73,
+        pendingCount: 0,
+        okCount: 73,
+        cursor: 73,
+      }),
+      technicalScan: {
+        scanId: "scan_e2e_phase2_stop",
+        status: "running",
+        cursor: 1,
+        universeSize: 3,
+      },
+      phase2Execution: {
+        state: "actively_analyzing",
+        technicalScanId: "scan_e2e_phase2_stop",
+      },
+    }),
+  );
+  await openResearch(page, { language: "en" });
+  await page.getByTestId("tw-research-stop-research").click();
+  await page.getByTestId("tw-research-confirm-modal-confirm").click();
+  await expect.poll(() => calls.stop).toBe(1);
+  expect(calls.cancelJob).toBe(0);
+});
+
 test("mobile viewport keeps investor summary readable", async ({ page }) => {
   setE2eTwResearchFirstPass(
     page,

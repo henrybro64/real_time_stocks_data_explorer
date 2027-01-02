@@ -69,7 +69,7 @@ _PRICE_BASIS_SOURCE = "tw_research.price_basis"
 # Budget-aware start: do not begin symbol N>1 when
 # elapsed + symbol_deadline > time_budget (always allow the first symbol).
 # Soft deadline cannot interrupt blocked I/O, so one in-flight symbol may still
-# overrun; hard backstops remain curl 150s < Job 180s < lease 300s.
+# overrun; budget 60s < wall 90s (+45s overrun) < curl 150s < deadline 180s < lease 300s.
 DEFAULT_SYMBOL_DEADLINE_SECONDS = 45.0
 
 # Per-step companion fields produced by the same enrich helper (#394).

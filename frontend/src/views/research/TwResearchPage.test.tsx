@@ -2230,7 +2230,7 @@ describe("TwResearchPage stage-4 flow (#361)", () => {
       expect(createTwResearchTechnicalScanFromCandidateSet).toHaveBeenCalled();
     });
     expect(await screen.findByTestId("tw-research-phase2-execution-status")).toHaveTextContent(
-      /分析中|Analyzing/,
+      /技術分析中|Technical analysis/,
     );
     expect(await screen.findByTestId("tw-research-technical-results")).toBeInTheDocument();
     expect(screen.queryByTestId("tw-research-create")).not.toBeInTheDocument();
@@ -2580,7 +2580,7 @@ describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", ()
     renderPage();
     const status = await screen.findByTestId("tw-research-phase2-execution-status");
     expect(status).toHaveTextContent(
-      "技術分析需等待背景排程執行後才會進行；目前排程為手動執行，執行後請重新整理。",
+      "技術分析目前沒有在執行。已儲存的進度會保留。",
     );
     expect(status).not.toHaveTextContent("drain");
     expect(status).not.toHaveTextContent("請稍候數分鐘");

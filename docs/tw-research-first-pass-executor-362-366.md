@@ -149,7 +149,7 @@ without a separate operator authorization message.** Read-only preflight is allo
    "
    ```
 9. After smoke evidence review + explicit approval, unsuspend **only**
-   `stock-ticker-tw-research-first-pass-drain` (`*/5 * * * *`, `Forbid`).
+   `stock-ticker-tw-research-first-pass-drain` (`* * * * *`, `Forbid`; see #430).
 10. Confirm first successful tick, batch throughput, remaining count, and
     unattended progress to the **analyst candidate selection** gate.
     Do **not** auto-start Phase 2. Do not enable unrelated research CronJobs.

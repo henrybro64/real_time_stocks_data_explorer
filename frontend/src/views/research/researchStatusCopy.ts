@@ -29,10 +29,12 @@ export type FirstPassDrainLike = {
   reason?: string | null;
   lastTickAt?: string | null;
   lastOutcome?: string | null;
+  autoPaused?: boolean | null;
+  autoPauseReason?: string | null;
 };
 
 /** A drain tick older than this no longer counts as "recently ran". */
-export const DRAIN_TICK_FRESH_MS = 15 * 60 * 1000;
+export const DRAIN_TICK_FRESH_MS = 5 * 60 * 1000;
 
 export type InvestorSummaryCounts = {
   universe: number;
@@ -741,6 +743,8 @@ export function jobHistoryOptionLabel(
   const statusText = translate(firstPassPlainStatusMessageKey(bucket, counts?.pending), {
     time: tick,
     pending: counts?.pending ?? 0,
+    processed: counts?.processed ?? 0,
+    universe: counts?.universe ?? 0,
   });
   const qualityKey = jobQualityPlainKey(job.qualityStatus);
   const qualityText = translate(`research.tw.jobQuality.${qualityKey}`);

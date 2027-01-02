@@ -326,6 +326,19 @@ def test_real_path_500_still_fetch_failed(session_factory, monkeypatch) -> None:
 def test_insights_and_first_pass_use_stored_official_data(session_factory, monkeypatch) -> None:
     assert TW_INSIGHTS_REVENUE_IS_SYNTHETIC is False
     assert TW_INSIGHTS_DIVIDENDS_ARE_SYNTHETIC is False
+    frozen = datetime(2026, 11, 20, tzinfo=ZoneInfo("Asia/Taipei"))
+
+    class _FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen if tz is None else frozen.astimezone(tz)
+
+    monkeypatch.setattr(
+        "app.services.tw_monthly_revenue.service.datetime", _FrozenDateTime
+    )
+    assert observation_period_is_stale(
+        "202610", now=datetime(2027, 1, 1, tzinfo=ZoneInfo("Asia/Taipei"))
+    )
 
     twse_body = _body("twse_latest_month.json")
     fetch = _fetch_factory(
