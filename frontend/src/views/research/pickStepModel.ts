@@ -34,6 +34,16 @@ export type PickCandidateSetLike = {
 
 const RESULTS_PHASES = new Set(["awaiting_analyst_report_decision", "complete_evidence_ready"]);
 
+function compareText(left: string, right: string): number {
+  return left.localeCompare(right);
+}
+
+export function plainResearchText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return "";
+}
+
 export function pickStockCode(stockId: string): string {
   const normalized = normalizeTwStockId(stockId);
   return normalized.includes(":") ? normalized.split(":").slice(1).join(":") : normalized;
@@ -55,16 +65,16 @@ function toPickSymbolRow(raw: unknown): PickSymbolRow | null {
   const stockId = normalizeTwStockId(record.stockId);
   if (!stockId) return null;
   const code = pickStockCode(stockId);
-  const displayLabel = String(record.displayLabel ?? "").trim() || code;
+  const displayLabel = plainResearchText(record.displayLabel).trim() || code;
   const keys = Array.isArray(record.sectorThemeKeys)
-    ? record.sectorThemeKeys.map((key) => String(key)).filter(Boolean)
+    ? record.sectorThemeKeys.map(plainResearchText).filter(Boolean)
     : [];
   return {
     stockId,
     displayLabel,
     code,
     sectorThemeKeys: keys,
-    status: String(record.status ?? ""),
+    status: plainResearchText(record.status),
   };
 }
 
@@ -94,7 +104,7 @@ export function industryKeysFromRows(rows: PickSymbolRow[]): string[] {
   for (const row of rows) {
     for (const key of row.sectorThemeKeys) keys.add(key);
   }
-  return [...keys].sort();
+  return [...keys].sort(compareText);
 }
 
 export function togglePickSelection(selected: string[], stockId: string, checked: boolean): string[] {
@@ -116,8 +126,8 @@ export function pickChipRows(selected: string[], rows: PickSymbolRow[]): PickSym
 }
 
 export function sameStockIdSet(left: unknown, right: unknown): boolean {
-  const a = normalizeTwStockIds(Array.isArray(left) ? left : []).slice().sort();
-  const b = normalizeTwStockIds(Array.isArray(right) ? right : []).slice().sort();
+  const a = normalizeTwStockIds(Array.isArray(left) ? left : []).slice().sort(compareText);
+  const b = normalizeTwStockIds(Array.isArray(right) ? right : []).slice().sort(compareText);
   return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
@@ -128,15 +138,15 @@ export function shouldSkipCandidateSave(input: {
   candidateApproved: boolean;
 }): boolean {
   if (!input.candidateApproved || !input.snapshotId || !input.latest) return false;
-  if (String(input.latest.firstPassSnapshotId ?? "") !== String(input.snapshotId)) return false;
+  if (plainResearchText(input.latest.firstPassSnapshotId) !== input.snapshotId) return false;
   return sameStockIdSet(input.selectedIds, input.latest.stockIds);
 }
 
 export function pickReadOnly(run: TwResearchRun | null | undefined): boolean {
   if (!run) return false;
-  const phase = String(run.phase ?? "");
-  const status = String(run.status ?? "");
-  const approved = String(run.gates?.candidateSelection ?? "") === "approved";
+  const phase = run.phase;
+  const status = run.status;
+  const approved = plainResearchText(run.gates?.candidateSelection) === "approved";
   if (phase === "phase2_technical" || RESULTS_PHASES.has(phase)) return true;
   if (status === "evidence_ready") return true;
   return approved && Boolean(run.technicalScanId);
@@ -178,7 +188,7 @@ export function seedPickSelection(input: {
   if (!input.latest || !Array.isArray(input.latest.stockIds)) return input.current;
   const latestSnapshotId = input.latest.firstPassSnapshotId;
   if (!input.snapshotId || !latestSnapshotId) return input.current;
-  if (String(latestSnapshotId) !== String(input.snapshotId)) return input.current;
+  if (plainResearchText(latestSnapshotId) !== input.snapshotId) return input.current;
   return normalizeTwStockIds(input.latest.stockIds);
 }
 

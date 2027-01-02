@@ -153,6 +153,32 @@ function runHasNoAnalyzedResults(run: TwResearchRun): boolean {
   );
 }
 
+async function runConfirmedManageAction(input: {
+  confirmModal: TwResearchConfirmModal;
+  displayedJobId: string | null;
+  phase: string;
+  ownedJobId: string | null | undefined;
+}): Promise<void> {
+  if (input.confirmModal === "stop_run") {
+    if (input.phase === "phase2_technical") {
+      await stopTwResearchRun();
+      return;
+    }
+    if (input.phase !== "phase1_first_pass") return;
+    if (!input.ownedJobId) throw new Error("missing_run_owned_job");
+    await cancelTwResearchFirstPassJob(input.ownedJobId);
+    return;
+  }
+  if (!input.displayedJobId) return;
+  if (input.confirmModal === "cancel_job") {
+    await cancelTwResearchFirstPassJob(input.displayedJobId);
+    return;
+  }
+  if (input.confirmModal === "archive") {
+    await archiveTwResearchFirstPassJob(input.displayedJobId);
+  }
+}
+
 function workerActivity(scan: TwResearchScanSnapshot): "active" | "unknown" | "idle" {
   if (
     scan.workerActivity === "active" ||
@@ -607,6 +633,7 @@ export function TwResearchPage({
     void queryClient.invalidateQueries({ queryKey: ["tw-research-progress"] });
     void queryClient.invalidateQueries({ queryKey: ["tw-research-manifest"] });
     void queryClient.invalidateQueries({ queryKey: ["tw-research-chip-evidence"] });
+    void queryClient.invalidateQueries({ queryKey: ["tw-research-pick-symbols"] });
     if (firstPassJobId) {
       void queryClient.invalidateQueries({
         queryKey: ["tw-research-first-pass-progress", firstPassJobId],
@@ -851,20 +878,12 @@ export function TwResearchPage({
     setJobManageBusy(true);
     setJobManageMessage(null);
     try {
-      if (confirmModal === "stop_run") {
-        const phase = String(researchRunQuery.data?.phase ?? "");
-        if (phase === "phase2_technical") {
-          await stopTwResearchRun();
-        } else if (phase === "phase1_first_pass") {
-          const ownedJobId = researchRunQuery.data?.firstPassJobId;
-          if (!ownedJobId) throw new Error("missing_run_owned_job");
-          await cancelTwResearchFirstPassJob(String(ownedJobId));
-        }
-      } else if (confirmModal === "cancel_job" && displayedJobId) {
-        await cancelTwResearchFirstPassJob(displayedJobId);
-      } else if (confirmModal === "archive" && displayedJobId) {
-        await archiveTwResearchFirstPassJob(displayedJobId);
-      }
+      await runConfirmedManageAction({
+        confirmModal,
+        displayedJobId,
+        phase: researchRunQuery.data?.phase ?? "",
+        ownedJobId: researchRunQuery.data?.firstPassJobId,
+      });
       setConfirmModal(null);
       invalidateJobQueries();
     } catch (error) {
@@ -2338,6 +2357,7 @@ export function TwResearchPage({
       void queryClient.invalidateQueries({
         queryKey: ["tw-research-first-pass-progress", firstPassJobId],
       });
+      void queryClient.invalidateQueries({ queryKey: ["tw-research-pick-symbols"] });
       void queryClient.invalidateQueries({ queryKey: ["tw-research-first-pass-jobs"] });
       refreshFirstPassPipelineQueries();
     },

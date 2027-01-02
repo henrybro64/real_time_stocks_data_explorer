@@ -230,13 +230,18 @@ export function collectingDetail(input: ResearchStatusCardInput): {
   const detail = detailFor(input.executionStatusMessage, fallback);
   return {
     detailKey: detail.detailKey,
-    detailParams: input.executionStatusMessage
-      ? { message: input.executionStatusMessage }
-      : progress
-        ? { done: String(progress.done), total: String(progress.total) }
-        : {},
+    detailParams: collectingDetailParams(input.executionStatusMessage, progress),
     progress,
   };
+}
+
+function collectingDetailParams(
+  executionStatusMessage: string | null | undefined,
+  progress: { done: number; total: number } | null,
+): Record<string, string> {
+  if (executionStatusMessage) return { message: executionStatusMessage };
+  if (progress) return { done: String(progress.done), total: String(progress.total) };
+  return {};
 }
 
 function autoPausedModel(

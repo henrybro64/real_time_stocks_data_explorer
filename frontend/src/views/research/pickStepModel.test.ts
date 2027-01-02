@@ -229,6 +229,7 @@ describe("pickStepModel", () => {
       }),
     ).toEqual(["TW:2303"]);
     expect(sameStockIdSet(["2330", "TW:2303"], ["TW:2303", "TW:2330"])).toBe(true);
+    expect(industryKeysFromRows(rows)).toEqual(["tw-ic-design", "tw-semiconductor"]);
   });
 
   it("does not seed when either snapshot id is missing or the ids differ", () => {

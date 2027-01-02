@@ -28,6 +28,7 @@ import type { TwResearchUiStage } from "./researchStatusCardModel";
 import { TwResearchChipEvidenceTile } from "./TwResearchChipEvidenceTile";
 import { TwResearchJobModals } from "./TwResearchJobModals";
 import { TwResearchPipelinePanel } from "./TwResearchPipelinePanel";
+import { plainResearchText } from "./pickStepModel";
 import { PAGE_SIZE, describeResearchFailure } from "./twResearchFormat";
 
 type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string;
@@ -457,10 +458,9 @@ export function TwResearchCollectStep({ model }: { model: TwResearchCollectStepM
         {firstPassJobId &&
         !runOwnsSelectedFirstPassJob &&
         !["completed", "partial", "failed", "budget_exhausted", "cancelled"].includes(
-          String(
+          plainResearchText(
             selectedFirstPassJob?.status ??
-              (firstPassProgressQuery.data as { status?: unknown } | undefined)?.status ??
-              "",
+              (firstPassProgressQuery.data as { status?: unknown } | undefined)?.status,
           ),
         ) ? (
           <Button

@@ -48,12 +48,14 @@ import {
   shouldSkipCandidateSave,
   togglePickSelection,
   type PickCandidateSetLike,
+  type PickSymbolRow,
 } from "./pickStepModel";
 import { candidateSaveErrorKey } from "./researchTruthfulCopy";
 import type { TwResearchUiStage } from "./researchStatusCardModel";
 import type { TwResearchTranslationKey } from "./twResearchI18n";
 
 type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string;
+type ThemeLabels = ReturnType<typeof useThemeLabels>;
 
 export type TwResearchPickStepProps = {
   t: Translate;
@@ -79,12 +81,246 @@ export type TwResearchPickStepProps = {
 
 function industryLabel(
   keys: string[],
-  themes: ReturnType<typeof useThemeLabels>,
+  themes: ThemeLabels,
   language: AppLanguage,
   t: Translate,
 ): string {
   if (keys.length === 0) return t("research.tw.pick.unclassified");
   return keys.map((key) => themeDisplayLabel(key, themes, language, t)).join(t("research.tw.watchlistReasonJoiner"));
+}
+
+function pickDraftIdentity(run: TwResearchRun | null | undefined, snapshotId: string | null): string {
+  return `${run?.researchRunId ?? ""}:${snapshotId ?? ""}`;
+}
+
+function PickChips({
+  t,
+  chips,
+  readOnly,
+  onRemove,
+}: Readonly<{
+  t: Translate;
+  chips: PickSymbolRow[];
+  readOnly: boolean;
+  onRemove: (stockId: string) => void;
+}>) {
+  if (chips.length === 0) return null;
+  return (
+    <div data-testid="tw-research-pick-chips">
+      <p className="cds--label-01">{t("research.tw.pick.selected")}</p>
+      <Stack gap={2} orientation="horizontal">
+        {chips.map((chip) =>
+          readOnly ? (
+            <Tag key={chip.stockId} type="blue" data-testid={`tw-research-pick-chip-${chip.stockId}`}>
+              {chip.displayLabel}
+            </Tag>
+          ) : (
+            <DismissibleTag
+              key={chip.stockId}
+              type="blue"
+              text={chip.displayLabel}
+              data-testid={`tw-research-pick-chip-${chip.stockId}`}
+              onClose={() => onRemove(chip.stockId)}
+              dismissTooltipLabel={t("research.tw.pick.removeChip", { label: chip.displayLabel })}
+            />
+          ),
+        )}
+      </Stack>
+    </div>
+  );
+}
+
+function PickFilters({
+  t,
+  language,
+  search,
+  industryKey,
+  industryKeys,
+  themeLabels,
+  readOnly,
+  onSearch,
+  onIndustry,
+}: Readonly<{
+  t: Translate;
+  language: AppLanguage;
+  search: string;
+  industryKey: string;
+  industryKeys: string[];
+  themeLabels: ThemeLabels;
+  readOnly: boolean;
+  onSearch: (value: string) => void;
+  onIndustry: (value: string) => void;
+}>) {
+  return (
+    <Stack gap={3}>
+      <TextInput
+        id="tw-research-pick-search"
+        data-testid="tw-research-pick-search"
+        labelText={t("research.tw.pick.search")}
+        value={search}
+        onChange={(event) => onSearch(event.target.value)}
+        disabled={readOnly}
+      />
+      <Select
+        id="tw-research-pick-industry"
+        data-testid="tw-research-pick-industry"
+        labelText={t("research.tw.pick.industry")}
+        value={industryKey}
+        onChange={(event) => onIndustry(event.target.value)}
+        disabled={readOnly}
+      >
+        <SelectItem value="" text={t("research.tw.pick.industryAll")} />
+        {industryKeys.map((key) => (
+          <SelectItem
+            key={key}
+            value={key}
+            text={themeDisplayLabel(key, themeLabels, language, t)}
+          />
+        ))}
+      </Select>
+    </Stack>
+  );
+}
+
+function PickTable({
+  t,
+  language,
+  rows,
+  activeIds,
+  readOnly,
+  themeLabels,
+  onToggle,
+}: Readonly<{
+  t: Translate;
+  language: AppLanguage;
+  rows: PickSymbolRow[];
+  activeIds: string[];
+  readOnly: boolean;
+  themeLabels: ThemeLabels;
+  onToggle: (stockId: string, checked: boolean) => void;
+}>) {
+  return (
+    <div className="tw-research-pick-table-wrap">
+      <TableContainer>
+        <Table size="sm" data-testid="tw-research-pick-table">
+          <TableHead>
+            <TableRow>
+              <TableHeader />
+              <TableHeader>{t("research.tw.colStock")}</TableHeader>
+              <TableHeader>{t("research.tw.pick.colIndustry")}</TableHeader>
+              <TableHeader>{t("research.tw.pick.colStatus")}</TableHeader>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {rows.map((row) => {
+              const checked = activeIds.includes(row.stockId);
+              const statusKey = pickStatusCopyKey(row.status);
+              return (
+                <TableRow key={row.stockId} data-testid={`tw-research-pick-row-${row.stockId}`}>
+                  <TableCell>
+                    <Checkbox
+                      id={`tw-research-pick-${row.stockId}`}
+                      labelText={row.displayLabel}
+                      hideLabel
+                      checked={checked}
+                      disabled={readOnly}
+                      onChange={(_event, { checked: next }) => onToggle(row.stockId, Boolean(next))}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    {row.displayLabel} {row.code}
+                  </TableCell>
+                  <TableCell>{industryLabel(row.sectorThemeKeys, themeLabels, language, t)}</TableCell>
+                  <TableCell>{statusKey ? t(statusKey) : "—"}</TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </TableContainer>
+    </div>
+  );
+}
+
+function PickConflictPanel({
+  t,
+  message,
+  pending,
+  onUseServer,
+  onKeepMine,
+}: Readonly<{
+  t: Translate;
+  message: string;
+  pending: boolean;
+  onUseServer: () => Promise<void>;
+  onKeepMine: () => void;
+}>) {
+  return (
+    <Stack gap={3} data-testid="tw-research-candidate-conflict">
+      <p className="cds--body-compact-01" role="alert">
+        {message}
+      </p>
+      <Stack gap={3} orientation="horizontal">
+        <Button
+          kind="secondary"
+          size="sm"
+          data-testid="tw-research-candidate-use-server"
+          onClick={() => void onUseServer()}
+        >
+          {t("research.tw.pick.useServerSelection")}
+        </Button>
+        <Button
+          kind="primary"
+          size="sm"
+          data-testid="tw-research-candidate-keep-mine"
+          disabled={pending}
+          onClick={onKeepMine}
+        >
+          {t("research.tw.pick.keepMineAndResubmit")}
+        </Button>
+      </Stack>
+    </Stack>
+  );
+}
+
+function PickStartBar({
+  t,
+  count,
+  disabledReason,
+  pending,
+  onStart,
+  onRetryDigest,
+}: Readonly<{
+  t: Translate;
+  count: number;
+  disabledReason: TwResearchTranslationKey | null;
+  pending: boolean;
+  onStart: () => void;
+  onRetryDigest: () => void;
+}>) {
+  return (
+    <Stack gap={3} orientation="horizontal">
+      <Button
+        kind="primary"
+        size="sm"
+        data-testid="tw-research-start-pick-technical"
+        disabled={Boolean(disabledReason) || pending}
+        onClick={onStart}
+      >
+        {t("research.tw.pick.startTechnical", { count: String(count) })}
+      </Button>
+      {disabledReason ? (
+        <p className="cds--helper-text-01" data-testid="tw-research-approve-reason">
+          {t(disabledReason)}
+        </p>
+      ) : null}
+      {disabledReason === "research.tw.approveReason.digestError" ? (
+        <Button kind="ghost" size="sm" data-testid="tw-research-approve-retry" onClick={onRetryDigest}>
+          {t("research.tw.approveReason.retry")}
+        </Button>
+      ) : null}
+    </Stack>
+  );
 }
 
 export function TwResearchPickStep({
@@ -104,7 +340,7 @@ export function TwResearchPickStep({
   startTechnical,
   refreshLatestCandidateSet,
   onCandidateSetSaved,
-}: TwResearchPickStepProps) {
+}: Readonly<TwResearchPickStepProps>) {
   const themeLabels = useThemeLabels();
   const readOnly = pickReadOnly(run);
   const [search, setSearch] = useState("");
@@ -115,12 +351,17 @@ export function TwResearchPickStep({
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
   const [conflictVersion, setConflictVersion] = useState(candidateSetVersion);
   const [pending, setPending] = useState(false);
+  const draftIdentity = pickDraftIdentity(run, snapshotId);
 
   const symbolsQuery = useQuery({
-    queryKey: ["tw-research-pick-symbols", pickJobId],
+    queryKey: ["tw-research-pick-symbols", pickJobId, snapshotId, run?.phase ?? null],
     enabled: Boolean(pickJobId),
-    queryFn: () => fetchTwResearchFirstPassSymbols(pickJobId as string, { limit: PICK_SYMBOLS_LIMIT }),
+    queryFn: () => {
+      if (!pickJobId) throw new Error("missing_pick_job");
+      return fetchTwResearchFirstPassSymbols(pickJobId, { limit: PICK_SYMBOLS_LIMIT });
+    },
     staleTime: 15_000,
+    refetchInterval: pickJobId && !snapshotId ? 5_000 : false,
     retry: false,
   });
   const runSetRef = runCandidateSetRef(run);
@@ -156,6 +397,15 @@ export function TwResearchPickStep({
     selectedCount: activeIds.length,
     snapshotReason,
   });
+
+  useEffect(() => {
+    setSelectedIds([]);
+    setSearch("");
+    setIndustryKey("");
+    setSaveError(null);
+    setStartError(null);
+    setConflictMessage(null);
+  }, [draftIdentity]);
 
   useEffect(() => {
     if (readOnly) return;
@@ -210,15 +460,21 @@ export function TwResearchPickStep({
         const version = Number(latest?.version ?? 0);
         setConflictVersion(version);
         onCandidateSetSaved(latest ?? {});
-        setConflictMessage(
-          t("research.tw.candidateVersionConflict", { version: String(version) }),
-        );
+        setConflictMessage(t("research.tw.candidateVersionConflict", { version: String(version) }));
       } catch {
         setConflictMessage(t("research.tw.candidateVersionConflictRefreshFailed"));
       }
     } finally {
       setPending(false);
     }
+  }
+
+  async function useServerSelection() {
+    const latest = await refreshLatestCandidateSet();
+    const ids = Array.isArray(latest?.stockIds) ? latest.stockIds.map(String) : [];
+    setSelectedIds(ids);
+    setConflictMessage(null);
+    if (latest) onCandidateSetSaved(latest);
   }
 
   return (
@@ -234,58 +490,25 @@ export function TwResearchPickStep({
               {t("research.tw.pick.readOnlyNote")}
             </p>
           ) : null}
-          {chips.length ? (
-            <div data-testid="tw-research-pick-chips">
-              <p className="cds--label-01">{t("research.tw.pick.selected")}</p>
-              <Stack gap={2} orientation="horizontal">
-                {chips.map((chip) =>
-                  readOnly ? (
-                    <Tag key={chip.stockId} type="blue" data-testid={`tw-research-pick-chip-${chip.stockId}`}>
-                      {chip.displayLabel}
-                    </Tag>
-                  ) : (
-                    <DismissibleTag
-                      key={chip.stockId}
-                      type="blue"
-                      text={chip.displayLabel}
-                      data-testid={`tw-research-pick-chip-${chip.stockId}`}
-                      onClose={() =>
-                        setSelectedIds((current) => togglePickSelection(current, chip.stockId, false))
-                      }
-                      dismissTooltipLabel={t("research.tw.pick.removeChip", { label: chip.displayLabel })}
-                    />
-                  ),
-                )}
-              </Stack>
-            </div>
-          ) : null}
-          <Stack gap={3}>
-            <TextInput
-              id="tw-research-pick-search"
-              data-testid="tw-research-pick-search"
-              labelText={t("research.tw.pick.search")}
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              disabled={readOnly}
-            />
-            <Select
-              id="tw-research-pick-industry"
-              data-testid="tw-research-pick-industry"
-              labelText={t("research.tw.pick.industry")}
-              value={industryKey}
-              onChange={(event) => setIndustryKey(event.target.value)}
-              disabled={readOnly}
-            >
-              <SelectItem value="" text={t("research.tw.pick.industryAll")} />
-              {industryKeys.map((key) => (
-                <SelectItem
-                  key={key}
-                  value={key}
-                  text={themeDisplayLabel(key, themeLabels, language, t)}
-                />
-              ))}
-            </Select>
-          </Stack>
+          <PickChips
+            t={t}
+            chips={chips}
+            readOnly={readOnly}
+            onRemove={(stockId) =>
+              setSelectedIds((current) => togglePickSelection(current, stockId, false))
+            }
+          />
+          <PickFilters
+            t={t}
+            language={language}
+            search={search}
+            industryKey={industryKey}
+            industryKeys={industryKeys}
+            themeLabels={themeLabels}
+            readOnly={readOnly}
+            onSearch={setSearch}
+            onIndustry={setIndustryKey}
+          />
           {pickSymbolsTruncated(parsed.total, parsed.rows.length) ? (
             <p className="cds--helper-text-01" data-testid="tw-research-pick-truncated">
               {t("research.tw.pick.truncated", {
@@ -299,127 +522,44 @@ export function TwResearchPickStep({
               {t("research.tw.pick.empty")}
             </p>
           ) : (
-            <div className="tw-research-pick-table-wrap">
-            <TableContainer>
-              <Table size="sm" data-testid="tw-research-pick-table">
-                <TableHead>
-                  <TableRow>
-                    <TableHeader />
-                    <TableHeader>{t("research.tw.colStock")}</TableHeader>
-                    <TableHeader>{t("research.tw.pick.colIndustry")}</TableHeader>
-                    <TableHeader>{t("research.tw.pick.colStatus")}</TableHeader>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {visibleRows.map((row) => {
-                    const checked = activeIds.includes(row.stockId);
-                    const statusKey = pickStatusCopyKey(row.status);
-                    return (
-                      <TableRow key={row.stockId} data-testid={`tw-research-pick-row-${row.stockId}`}>
-                        <TableCell>
-                          <Checkbox
-                            id={`tw-research-pick-${row.stockId}`}
-                            labelText={row.displayLabel}
-                            hideLabel
-                            checked={checked}
-                            disabled={readOnly}
-                            onChange={(_event, { checked: next }) =>
-                              setSelectedIds((current) =>
-                                togglePickSelection(current, row.stockId, Boolean(next)),
-                              )
-                            }
-                          />
-                        </TableCell>
-                        <TableCell>
-                          {row.displayLabel} {row.code}
-                        </TableCell>
-                        <TableCell>
-                          {industryLabel(row.sectorThemeKeys, themeLabels, language, t)}
-                        </TableCell>
-                        <TableCell>{statusKey ? t(statusKey) : "—"}</TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </TableContainer>
-            </div>
+            <PickTable
+              t={t}
+              language={language}
+              rows={visibleRows}
+              activeIds={activeIds}
+              readOnly={readOnly}
+              themeLabels={themeLabels}
+              onToggle={(stockId, checked) =>
+                setSelectedIds((current: string[]) => togglePickSelection(current, stockId, checked))
+              }
+            />
           )}
           {!readOnly && conflictMessage ? (
-            <Stack gap={3} data-testid="tw-research-candidate-conflict">
-              <p className="cds--body-compact-01" role="alert">
-                {conflictMessage}
-              </p>
-              <Stack gap={3} orientation="horizontal">
-                <Button
-                  kind="secondary"
-                  size="sm"
-                  data-testid="tw-research-candidate-use-server"
-                  onClick={async () => {
-                    const latest = await refreshLatestCandidateSet();
-                    const ids = Array.isArray(latest?.stockIds) ? latest.stockIds.map(String) : [];
-                    setSelectedIds(ids);
-                    setConflictMessage(null);
-                    if (latest) onCandidateSetSaved(latest);
-                  }}
-                >
-                  {t("research.tw.pick.useServerSelection")}
-                </Button>
-                <Button
-                  kind="primary"
-                  size="sm"
-                  data-testid="tw-research-candidate-keep-mine"
-                  disabled={pending}
-                  onClick={() => void submitSelection(selectedIds, conflictVersion)}
-                >
-                  {t("research.tw.pick.keepMineAndResubmit")}
-                </Button>
-              </Stack>
-            </Stack>
+            <PickConflictPanel
+              t={t}
+              message={conflictMessage}
+              pending={pending}
+              onUseServer={useServerSelection}
+              onKeepMine={() => void submitSelection(selectedIds, conflictVersion)}
+            />
           ) : null}
           {!readOnly ? (
-            <Stack gap={3} orientation="horizontal">
-              <Button
-                kind="primary"
-                size="sm"
-                data-testid="tw-research-start-pick-technical"
-                disabled={Boolean(disabledReason) || pending}
-                onClick={() => void submitSelection(selectedIds, candidateSetVersion)}
-              >
-                {t("research.tw.pick.startTechnical", { count: String(activeIds.length) })}
-              </Button>
-              {disabledReason ? (
-                <p className="cds--helper-text-01" data-testid="tw-research-approve-reason">
-                  {t(disabledReason)}
-                </p>
-              ) : null}
-              {disabledReason === "research.tw.approveReason.digestError" ? (
-                <Button
-                  kind="ghost"
-                  size="sm"
-                  data-testid="tw-research-approve-retry"
-                  onClick={onRetryDigest}
-                >
-                  {t("research.tw.approveReason.retry")}
-                </Button>
-              ) : null}
-            </Stack>
+            <PickStartBar
+              t={t}
+              count={activeIds.length}
+              disabledReason={disabledReason}
+              pending={pending}
+              onStart={() => void submitSelection(selectedIds, candidateSetVersion)}
+              onRetryDigest={onRetryDigest}
+            />
           ) : null}
           {saveError && !conflictMessage ? (
-            <p
-              className="cds--helper-text-01"
-              role="alert"
-              data-testid="tw-research-candidate-save-error"
-            >
+            <p className="cds--helper-text-01" role="alert" data-testid="tw-research-candidate-save-error">
               {t(saveError)}
             </p>
           ) : null}
           {startError ? (
-            <p
-              className="cds--helper-text-01"
-              role="alert"
-              data-testid="tw-research-pick-start-error"
-            >
+            <p className="cds--helper-text-01" role="alert" data-testid="tw-research-pick-start-error">
               {startError}
             </p>
           ) : null}

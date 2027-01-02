@@ -90,14 +90,23 @@ function renderPick(overrides: Partial<TwResearchPickStepProps> = {}) {
     onCandidateSetSaved,
     ...overrides,
   };
-  const view = render(
+  const ui = (next: TwResearchPickStepProps) => (
     <QueryClientProvider client={client}>
       <LanguageProvider>
-        <TwResearchPickStep {...props} />
+        <TwResearchPickStep {...next} />
       </LanguageProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { ...view, saveCandidates, startTechnical, refreshLatestCandidateSet, onCandidateSetSaved };
+  const view = render(ui(props));
+  return {
+    ...view,
+    props,
+    rerenderPick: (next: Partial<TwResearchPickStepProps>) => view.rerender(ui({ ...props, ...next })),
+    saveCandidates,
+    startTechnical,
+    refreshLatestCandidateSet,
+    onCandidateSetSaved,
+  };
 }
 
 describe("TwResearchPickStep", () => {
@@ -252,5 +261,48 @@ describe("TwResearchPickStep", () => {
       "fpj_hist",
       expect.anything(),
     );
+  });
+
+  it("reloads checklist symbols when collection finishes and a snapshot appears", async () => {
+    vi.mocked(fetchTwResearchFirstPassSymbols).mockResolvedValueOnce({ total: 0, records: [] });
+    const { rerenderPick } = renderPick({
+      snapshotId: null,
+      run: {
+        researchRunId: "rr_1",
+        userId: "u1",
+        phase: "phase1_first_pass",
+        status: "running",
+        firstPassJobId: "fpj_run",
+      },
+    });
+    expect(await screen.findByTestId("tw-research-pick-empty")).toBeInTheDocument();
+    vi.mocked(fetchTwResearchFirstPassSymbols).mockResolvedValue(SYMBOLS);
+    rerenderPick({
+      snapshotId: "snap_a",
+      run: {
+        researchRunId: "rr_1",
+        userId: "u1",
+        phase: "awaiting_analyst_candidate_selection",
+        status: "gated",
+        firstPassJobId: "fpj_run",
+        firstPassSnapshotId: "snap_a",
+      },
+    });
+    expect(await screen.findByTestId("tw-research-pick-row-TW:2330")).toBeInTheDocument();
+  });
+
+  it("clears the checklist draft when the research run identity changes", async () => {
+    const user = userEvent.setup();
+    const { rerenderPick, props } = renderPick();
+    const row = await screen.findByTestId("tw-research-pick-row-TW:2330");
+    await user.click(within(row).getByRole("checkbox"));
+    expect(await screen.findByTestId("tw-research-pick-chip-TW:2330")).toBeInTheDocument();
+    rerenderPick({
+      run: { ...props.run!, researchRunId: "rr_2" },
+      snapshotId: "snap_b",
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("tw-research-pick-chip-TW:2330")).toBeNull();
+    });
   });
 });
