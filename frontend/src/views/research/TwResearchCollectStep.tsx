@@ -45,12 +45,20 @@ type RefetchableQuery = {
 };
 
 export type JobManageAction =
-  | "cancel"
+  | "cancel_job"
   | "archive"
   | "unarchive"
   | "delete"
   | "delete_full_run"
   | "retry_delete";
+
+export type TwResearchConfirmModal =
+  | "stop_run"
+  | "cancel_job"
+  | "archive"
+  | "adopt"
+  | "start_new"
+  | null;
 
 export type ChipEvidenceQueryData = Awaited<
   ReturnType<typeof fetchTwResearchFirstPassChipEvidence>
@@ -111,8 +119,8 @@ export type TwResearchCollectStepModel = {
   adoptReasonI18n: Record<string, TranslationKey>;
   selectedAdoptDigest: string;
   confirmAdoptModal: () => void;
-  confirmModal: "cancel" | "archive" | "adopt" | "start_new" | null;
-  setConfirmModal: StateSetter<"cancel" | "archive" | "adopt" | "start_new" | null>;
+  confirmModal: TwResearchConfirmModal;
+  setConfirmModal: StateSetter<TwResearchConfirmModal>;
   confirmManageModal: () => Promise<void>;
   confirmStartNew: () => void;
   jobManageBusy: boolean;
@@ -460,9 +468,9 @@ export function TwResearchCollectStep({ model }: { model: TwResearchCollectStepM
             kind="ghost"
             disabled={jobManageBusy}
             data-testid="tw-research-job-cancel"
-            onClick={() => void runJobManage("cancel")}
+            onClick={() => void runJobManage("cancel_job")}
           >
-            {t("research.tw.cancelJob")}
+            {t("research.tw.cancelDisplayedJob")}
           </Button>
         ) : null}
         {firstPassJobId ? (

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { ApiError } from "../../services/api/client";
 import type { TwResearchRun } from "../../services/api/twResearch";
 import {
   filterPickRows,
@@ -10,7 +11,9 @@ import {
   pickChecklistJobId,
   pickReadOnly,
   pickStartDisabledReason,
+  pickStartErrorMessage,
   pickStatusCopyKey,
+  pickSubmittedSet,
   pickSymbolsTruncated,
   sameStockIdSet,
   seedPickSelection,
@@ -226,5 +229,78 @@ describe("pickStepModel", () => {
       }),
     ).toEqual(["TW:2303"]);
     expect(sameStockIdSet(["2330", "TW:2303"], ["TW:2303", "TW:2330"])).toBe(true);
+  });
+
+  it("does not seed when either snapshot id is missing or the ids differ", () => {
+    expect(
+      seedPickSelection({
+        current: [],
+        latest: { stockIds: ["TW:2330"], firstPassSnapshotId: "snap_a" },
+        snapshotId: null,
+      }),
+    ).toEqual([]);
+    expect(
+      seedPickSelection({
+        current: [],
+        latest: { stockIds: ["TW:2330"] },
+        snapshotId: "snap_a",
+      }),
+    ).toEqual([]);
+    expect(
+      seedPickSelection({
+        current: [],
+        latest: { stockIds: ["TW:2330"], firstPassSnapshotId: "snap_b" },
+        snapshotId: "snap_a",
+      }),
+    ).toEqual([]);
+  });
+
+  it("prefers the candidate set the run used over the latest set", () => {
+    const latest = { stockIds: ["TW:2330"], version: 9 };
+    const runSet = { stockIds: ["TW:2303"], version: 2 };
+    expect(
+      pickSubmittedSet({
+        runSetRef: { id: "cs_run", version: 2 },
+        runCandidateSet: runSet,
+        latest,
+      }),
+    ).toEqual(runSet);
+    expect(
+      pickSubmittedSet({
+        runSetRef: null,
+        runCandidateSet: runSet,
+        latest,
+      }),
+    ).toEqual(latest);
+    expect(
+      pickSubmittedSet({
+        runSetRef: { id: "cs_run", version: 2 },
+        runCandidateSet: null,
+        latest,
+      }),
+    ).toEqual(latest);
+  });
+
+  it("maps a research-run version mismatch start error to the plain reason", () => {
+    const translate = (key: string) =>
+      key === "research.tw.pick.startVersionMismatch"
+        ? "核准版本不同"
+        : "技術分析尚未開始";
+    expect(
+      pickStartErrorMessage(
+        new ApiError("conflict", {
+          status: 409,
+          detail: JSON.stringify({
+            error: "candidate_set_version_mismatch_with_research_run",
+          }),
+          kind: "validation",
+          body: {
+            detail: { error: "candidate_set_version_mismatch_with_research_run" },
+          },
+        }),
+        "zh-TW",
+        translate,
+      ),
+    ).toBe("核准版本不同");
   });
 });

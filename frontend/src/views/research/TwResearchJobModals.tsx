@@ -68,7 +68,9 @@ export function TwResearchJobModals({ model }: { model: TwResearchJobModalsModel
                 ? "research.tw.resumeCollectionModalTitle"
                 : confirmModal === "archive"
                   ? "research.tw.archiveJobModalTitle"
-                  : "research.tw.cancelJobModalTitle",
+                  : confirmModal === "cancel_job"
+                    ? "research.tw.cancelDisplayedJobModalTitle"
+                    : "research.tw.stopRunModalTitle",
           )}
         />
         <ModalBody>
@@ -113,7 +115,9 @@ export function TwResearchJobModals({ model }: { model: TwResearchJobModalsModel
               : t(
                   confirmModal === "archive"
                     ? "research.tw.archiveJobConfirm"
-                    : "research.tw.cancelJobConfirm",
+                    : confirmModal === "cancel_job"
+                      ? "research.tw.cancelDisplayedJobConfirm"
+                      : "research.tw.stopRunConfirm",
                 )}
           </p>
           {confirmModal === "adopt" && !selectedAdoptDigest ? (
@@ -131,7 +135,7 @@ export function TwResearchJobModals({ model }: { model: TwResearchJobModalsModel
           </Button>
           <Button
             kind={
-              confirmModal === "cancel"
+              confirmModal === "stop_run" || confirmModal === "cancel_job"
                 ? "danger"
                 : "primary"
             }

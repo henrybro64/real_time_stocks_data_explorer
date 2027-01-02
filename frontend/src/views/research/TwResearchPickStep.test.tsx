@@ -5,7 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LanguageProvider } from "../../app/i18n";
 import { ApiError } from "../../services/api/client";
-import { fetchTwResearchFirstPassSymbols } from "../../services/api/twResearch";
+import {
+  fetchTwResearchCandidateSet,
+  fetchTwResearchFirstPassSymbols,
+} from "../../services/api/twResearch";
 import { twResearchMessages } from "./twResearchI18n";
 import { TwResearchPickStep, type TwResearchPickStepProps } from "./TwResearchPickStep";
 
@@ -16,6 +19,7 @@ vi.mock("../../services/api/twResearch", async () => {
   return {
     ...actual,
     fetchTwResearchFirstPassSymbols: vi.fn(),
+    fetchTwResearchCandidateSet: vi.fn(),
   };
 });
 
@@ -99,6 +103,7 @@ function renderPick(overrides: Partial<TwResearchPickStepProps> = {}) {
 describe("TwResearchPickStep", () => {
   beforeEach(() => {
     vi.mocked(fetchTwResearchFirstPassSymbols).mockResolvedValue(SYMBOLS);
+    vi.mocked(fetchTwResearchCandidateSet).mockReset();
   });
 
   it("selects a stock, shows a chip, and puts N in the button label", async () => {
@@ -144,6 +149,28 @@ describe("TwResearchPickStep", () => {
     expect(screen.queryByText(/技術分析正在進行/)).toBeNull();
   });
 
+  it("shows the plain start-error reason for a research-run version mismatch", async () => {
+    const user = userEvent.setup();
+    const startTechnical = vi.fn(async () => {
+      throw new ApiError("conflict", {
+        status: 409,
+        detail: JSON.stringify({
+          error: "candidate_set_version_mismatch_with_research_run",
+        }),
+        kind: "validation",
+        body: { detail: { error: "candidate_set_version_mismatch_with_research_run" } },
+      });
+    });
+    renderPick({ startTechnical });
+    const row = await screen.findByTestId("tw-research-pick-row-TW:2330");
+    await user.click(within(row).getByRole("checkbox"));
+    await user.click(screen.getByTestId("tw-research-start-pick-technical"));
+    expect(await screen.findByTestId("tw-research-pick-start-error")).toHaveTextContent(
+      "這筆研究使用的核准版本不同",
+    );
+    expect(screen.queryByText(/技術分析正在進行/)).toBeNull();
+  });
+
   it("disables checkboxes in read-only mode and shows the submitted set", async () => {
     renderPick({
       run: {
@@ -166,6 +193,32 @@ describe("TwResearchPickStep", () => {
     expect(screen.getByTestId("tw-research-pick-chip-TW:2330")).toBeInTheDocument();
     expect(screen.queryByTestId("tw-research-start-pick-technical")).toBeNull();
     expect(screen.queryByTestId("tw-research-candidate-conflict")).toBeNull();
+  });
+
+  it("shows the run's submitted candidate set in read-only chips", async () => {
+    vi.mocked(fetchTwResearchCandidateSet).mockResolvedValue({
+      stockIds: ["TW:2303"],
+      firstPassSnapshotId: "snap_a",
+      version: 2,
+    });
+    renderPick({
+      run: {
+        researchRunId: "rr_1",
+        userId: "u1",
+        phase: "phase2_technical",
+        status: "running",
+        firstPassJobId: "fpj_run",
+        technicalScanId: "scan_1",
+        candidateSetId: "cs_run",
+        candidateSetVersion: 2,
+        gates: { candidateSelection: "approved" },
+      },
+      latestCandidateSet: { stockIds: ["TW:2330"], firstPassSnapshotId: "snap_a", version: 9 },
+      candidateApproved: true,
+    });
+    expect(await screen.findByTestId("tw-research-pick-chip-TW:2303")).toBeInTheDocument();
+    expect(screen.queryByTestId("tw-research-pick-chip-TW:2330")).toBeNull();
+    expect(fetchTwResearchCandidateSet).toHaveBeenCalledWith("cs_run", 2);
   });
 
   it("offers both conflict actions after a version mismatch", async () => {

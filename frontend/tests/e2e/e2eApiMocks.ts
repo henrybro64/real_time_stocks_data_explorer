@@ -1350,6 +1350,56 @@ export async function installE2eApiMocks(page: Page): Promise<void> {
       });
       return;
     }
+    if (
+      path.startsWith("/api/tw-research/candidate-sets/") &&
+      path !== "/api/tw-research/candidate-sets/latest" &&
+      path !== "/api/tw-research/candidate-sets/technical-scan" &&
+      request.method() === "GET"
+    ) {
+      const candidateSetId = decodeURIComponent(
+        path.slice("/api/tw-research/candidate-sets/".length),
+      );
+      const version = Number(url.searchParams.get("version"));
+      const latest = state.twResearchFirstPass?.candidateSet;
+      if (
+        latest &&
+        String(latest.candidateSetId ?? "") === candidateSetId &&
+        Number(latest.version) === version
+      ) {
+        await fulfillJson(route, { candidateSet: latest });
+        return;
+      }
+      const provenance = state.twResearchFirstPass?.technicalScan?.candidateProvenance as
+        | {
+            candidateSetId?: unknown;
+            candidateSetVersion?: unknown;
+            firstPassSnapshotId?: unknown;
+            firstPassDigest?: unknown;
+            approvedStockIds?: unknown;
+          }
+        | undefined;
+      if (
+        provenance &&
+        String(provenance.candidateSetId ?? "") === candidateSetId &&
+        Number(provenance.candidateSetVersion) === version
+      ) {
+        await fulfillJson(route, {
+          candidateSet: {
+            candidateSetId,
+            version,
+            firstPassSnapshotId: provenance.firstPassSnapshotId,
+            firstPassDigest: provenance.firstPassDigest,
+            stockIds: Array.isArray(provenance.approvedStockIds)
+              ? provenance.approvedStockIds
+              : [],
+            origin: "manual",
+          },
+        });
+        return;
+      }
+      await fulfillJson(route, { detail: "candidate_set_not_found" }, 404);
+      return;
+    }
     if (path === "/api/tw-research/candidate-sets" && request.method() === "POST") {
       if (!state.authStatus.loggedIn) {
         await fulfillJson(route, { detail: "Not authenticated" }, 401);

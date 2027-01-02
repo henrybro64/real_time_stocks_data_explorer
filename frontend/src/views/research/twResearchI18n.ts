@@ -891,10 +891,16 @@ const TW_RESEARCH_ROWS = [
   ],
   ["research.tw.showArchivedJobs", "Show archived jobs", "顯示封存工作"],
   ["research.tw.cancelJob", "Stop research", "停止研究"],
+  ["research.tw.cancelDisplayedJob", "Cancel this job", "取消此工作"],
   [
-    "research.tw.cancelJobConfirm",
-    "Stop this research run? Saved progress stays. In-flight work may take a short time to finish stopping.",
-    "停止這次研究？已儲存的進度會保留。進行中的處理可能需一點時間才會完全停止。",
+    "research.tw.stopRunConfirm",
+    "Stop the current research? Saved progress stays. In-flight work may take a short time to finish stopping.",
+    "停止目前這筆研究？已儲存的進度會保留。進行中的處理可能需一點時間才會完全停止。",
+  ],
+  [
+    "research.tw.cancelDisplayedJobConfirm",
+    "Cancel the job shown in Step 2? This does not stop a different research run.",
+    "取消步驟 2 目前顯示的工作？這不會停止另一筆研究。",
   ],
   ["research.tw.archiveJob", "Archive", "封存"],
   [
@@ -977,9 +983,14 @@ const TW_RESEARCH_ROWS = [
     "正在停止研究並準備刪除…通常約 5 分鐘內完成。",
   ],
   [
-    "research.tw.cancelJobModalTitle",
-    "Stop this research?",
-    "停止這次研究？",
+    "research.tw.stopRunModalTitle",
+    "Stop the current research?",
+    "停止目前這筆研究？",
+  ],
+  [
+    "research.tw.cancelDisplayedJobModalTitle",
+    "Cancel this job?",
+    "取消此工作？",
   ],
   [
     "research.tw.archiveJobModalTitle",
@@ -1791,6 +1802,11 @@ const TW_RESEARCH_ROWS = [
     "research.tw.pick.startFailed",
     "The selection was saved, but technical analysis did not start. Use Start technical analysis on the status card to retry.",
     "選取已儲存，但技術分析尚未開始。請用狀態卡上的「開始技術分析」重試。",
+  ],
+  [
+    "research.tw.pick.startVersionMismatch",
+    "The selection was saved, but technical analysis did not start because this research run is using a different approved version. Reload the page, then start technical analysis again.",
+    "選取已儲存，但技術分析尚未開始，因為這筆研究使用的核准版本不同。請重新整理頁面後再開始技術分析。",
   ],
   ["research.tw.pick.empty", "No collected stocks are available to choose yet.", "目前還沒有可勾選的已收集股票。"],
   ["research.tw.manageJob", "Manage this job", "管理此工作"],

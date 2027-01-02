@@ -35,6 +35,7 @@ import { TechnicalResultsPanel } from "./TechnicalResultsPanel";
 import {
   TwResearchCollectStep,
   type TwResearchCollectStepModel,
+  type TwResearchConfirmModal,
 } from "./TwResearchCollectStep";
 import { TwResearchPickStep } from "./TwResearchPickStep";
 import { pickChecklistJobId } from "./pickStepModel";
@@ -570,9 +571,7 @@ export function TwResearchPage({
     setPendingFullRunDeletionState(pending);
     writeSession(PENDING_RUN_DELETION_KEY, pending ? "1" : null);
   };
-  const [confirmModal, setConfirmModal] = useState<
-    "cancel" | "archive" | "adopt" | "start_new" | null
-  >(null);
+  const [confirmModal, setConfirmModal] = useState<TwResearchConfirmModal>(null);
   const [adoptConflictCode, setAdoptConflictCode] = useState<string | null>(null);
 
   useEffect(() => {
@@ -788,7 +787,14 @@ export function TwResearchPage({
   };
 
   const runJobManage = async (
-    action: "cancel" | "archive" | "unarchive" | "delete" | "delete_full_run" | "retry_delete",
+    action:
+      | "stop_run"
+      | "cancel_job"
+      | "archive"
+      | "unarchive"
+      | "delete"
+      | "delete_full_run"
+      | "retry_delete",
   ) => {
     if (jobManageBusy) return;
     if (action === "delete") {
@@ -808,8 +814,12 @@ export function TwResearchPage({
       }
       return;
     }
+    if (action === "stop_run") {
+      setConfirmModal("stop_run");
+      return;
+    }
     if (!firstPassJobId) return;
-    if (action === "cancel" || action === "archive") {
+    if (action === "cancel_job" || action === "archive") {
       setConfirmModal(action);
       return;
     }
@@ -835,18 +845,25 @@ export function TwResearchPage({
   };
 
   const confirmManageModal = async () => {
-    if (!confirmModal || !firstPassJobId || jobManageBusy) return;
+    if (!confirmModal || jobManageBusy) return;
+    const displayedJobId = firstPassJobId;
+    if ((confirmModal === "cancel_job" || confirmModal === "archive") && !displayedJobId) return;
     setJobManageBusy(true);
     setJobManageMessage(null);
     try {
-      if (confirmModal === "cancel") {
-        if (String(researchRunQuery.data?.phase ?? "") === "phase2_technical") {
+      if (confirmModal === "stop_run") {
+        const phase = String(researchRunQuery.data?.phase ?? "");
+        if (phase === "phase2_technical") {
           await stopTwResearchRun();
-        } else {
-          await cancelTwResearchFirstPassJob(firstPassJobId);
+        } else if (phase === "phase1_first_pass") {
+          const ownedJobId = researchRunQuery.data?.firstPassJobId;
+          if (!ownedJobId) throw new Error("missing_run_owned_job");
+          await cancelTwResearchFirstPassJob(String(ownedJobId));
         }
-      } else if (confirmModal === "archive") {
-        await archiveTwResearchFirstPassJob(firstPassJobId);
+      } else if (confirmModal === "cancel_job" && displayedJobId) {
+        await cancelTwResearchFirstPassJob(displayedJobId);
+      } else if (confirmModal === "archive" && displayedJobId) {
+        await archiveTwResearchFirstPassJob(displayedJobId);
       }
       setConfirmModal(null);
       invalidateJobQueries();
@@ -2963,10 +2980,8 @@ export function TwResearchPage({
     return {
       ...model,
       primary: membershipSaveIsPrimary ? null : model.primary,
-      showStop: model.showStop && !browsingHistoricalFirstPassJob,
     };
   }, [
-    browsingHistoricalFirstPassJob,
     executionStatusMessage,
     membershipSaveIsPrimary,
     statusCardProgress,
@@ -3201,7 +3216,7 @@ export function TwResearchPage({
               }
             }}
             onStartNew={requestStartResearch}
-            onStop={() => void runJobManage("cancel")}
+            onStop={() => void runJobManage("stop_run")}
             onExportEvidence={() => exportReportEvidenceMutation.mutate()}
             onLoadExample={() => loadEvidenceExampleMutation.mutate()}
           />

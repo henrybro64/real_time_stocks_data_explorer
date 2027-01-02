@@ -1,6 +1,8 @@
 /** Pure Step 3 checklist helpers for the TW research page (#408 PR2). */
 
+import { toApiError } from "../../services/api/client";
 import type { TwResearchRun } from "../../services/api/twResearch";
+import { researchErrorCopy } from "./researchErrorCopy";
 import { candidateSaveErrorCode } from "./researchTruthfulCopy";
 import { normalizeTwStockId, normalizeTwStockIds } from "./twStockIds";
 import type { TwResearchTranslationKey } from "./twResearchI18n";
@@ -174,12 +176,44 @@ export function seedPickSelection(input: {
 }): string[] {
   if (input.current.length > 0) return input.current;
   if (!input.latest || !Array.isArray(input.latest.stockIds)) return input.current;
-  if (
-    input.snapshotId &&
-    input.latest.firstPassSnapshotId &&
-    String(input.latest.firstPassSnapshotId) !== String(input.snapshotId)
-  ) {
-    return input.current;
-  }
+  const latestSnapshotId = input.latest.firstPassSnapshotId;
+  if (!input.snapshotId || !latestSnapshotId) return input.current;
+  if (String(latestSnapshotId) !== String(input.snapshotId)) return input.current;
   return normalizeTwStockIds(input.latest.stockIds);
+}
+
+export function runCandidateSetRef(
+  run: TwResearchRun | null | undefined,
+): { id: string; version: number } | null {
+  const id = typeof run?.candidateSetId === "string" ? run.candidateSetId : "";
+  if (!id || run?.candidateSetVersion == null) return null;
+  const version = Number(run.candidateSetVersion);
+  if (!Number.isFinite(version)) return null;
+  return { id, version };
+}
+
+export function pickSubmittedSet(input: {
+  runSetRef: { id: string; version: number } | null;
+  runCandidateSet: PickCandidateSetLike;
+  latest: PickCandidateSetLike;
+}): PickCandidateSetLike {
+  if (input.runSetRef && Array.isArray(input.runCandidateSet?.stockIds)) {
+    return input.runCandidateSet;
+  }
+  return input.latest;
+}
+
+export function pickStartErrorMessage(
+  error: unknown,
+  language: string,
+  translate: (key: TwResearchTranslationKey) => string,
+): string {
+  const api = toApiError(error);
+  const code = candidateSaveErrorCode(api.body ?? api.detail ?? api.message);
+  if (code === "candidate_set_version_mismatch_with_research_run") {
+    return translate("research.tw.pick.startVersionMismatch");
+  }
+  const copy = researchErrorCopy(error, language);
+  if (copy.kind !== "generic") return `${copy.title} ${copy.nextAction}`;
+  return translate("research.tw.pick.startFailed");
 }

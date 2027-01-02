@@ -1263,6 +1263,89 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
     expect(cancelTwResearchFirstPassJob).not.toHaveBeenCalled();
   });
 
+  it("stops Phase 1 research by cancelling the run-owned job, not the displayed historical job", async () => {
+    const user = userEvent.setup();
+    const owned = "fpj_run_owned";
+    const historical = "fpj_hist";
+    vi.mocked(cancelTwResearchFirstPassJob).mockClear();
+    vi.mocked(stopTwResearchRun).mockClear();
+    seed({
+      jobs: [
+        jobRecord({ jobId: owned, status: "running" }),
+        jobRecord({ jobId: historical, status: "running" }),
+      ],
+      run: {
+        status: "running",
+        phase: "phase1_first_pass",
+        firstPassJobId: owned,
+        scheduleEnabled: true,
+      },
+    });
+    vi.mocked(fetchTwResearchFirstPassJob).mockImplementation(async (jobId: string) =>
+      jobRecord({ jobId, status: "running" }),
+    );
+    vi.mocked(fetchTwResearchFirstPassProgress).mockImplementation(async (jobId: string) =>
+      progressRecord({ jobId, status: "running" }),
+    );
+    renderPage("en");
+    const history = await screen.findByTestId("tw-research-first-pass-job-history");
+    await user.selectOptions(history, historical);
+    expect(history).toHaveValue(historical);
+    await user.click(await screen.findByText("Manage"));
+    await user.click(await screen.findByTestId("tw-research-stop-research"));
+    expect(await screen.findByText("Stop the current research?")).toBeInTheDocument();
+    await user.click(await screen.findByTestId("tw-research-confirm-modal-confirm"));
+    await waitFor(() => {
+      expect(cancelTwResearchFirstPassJob).toHaveBeenCalledWith(owned);
+    });
+    expect(cancelTwResearchFirstPassJob).not.toHaveBeenCalledWith(historical);
+    expect(stopTwResearchRun).not.toHaveBeenCalled();
+  });
+
+  it("cancels the displayed standalone job without stopping a Phase 2 run", async () => {
+    const user = userEvent.setup();
+    const owned = "fpj_run_owned";
+    const displayed = "fpj_standalone";
+    vi.mocked(cancelTwResearchFirstPassJob).mockClear();
+    vi.mocked(stopTwResearchRun).mockClear();
+    seed({
+      jobs: [
+        jobRecord({ jobId: owned, status: "completed", activeSnapshotId: "fps_1" }),
+        jobRecord({ jobId: displayed, status: "running" }),
+      ],
+      run: {
+        status: "running",
+        phase: "phase2_technical",
+        firstPassJobId: owned,
+        technicalScanId: "scan_phase2_cancel_job",
+        scheduleEnabled: false,
+        gates: { candidateSelection: "approved" },
+      },
+    });
+    vi.mocked(fetchTwResearchFirstPassJob).mockImplementation(async (jobId: string) =>
+      jobRecord({
+        jobId,
+        status: jobId === owned ? "completed" : "running",
+      }),
+    );
+    vi.mocked(fetchTwResearchFirstPassProgress).mockImplementation(async (jobId: string) =>
+      progressRecord({
+        jobId,
+        status: jobId === owned ? "completed" : "running",
+      }),
+    );
+    renderPage("en");
+    const history = await screen.findByTestId("tw-research-first-pass-job-history");
+    await user.selectOptions(history, displayed);
+    await user.click(await screen.findByTestId("tw-research-job-cancel"));
+    expect(await screen.findByText("Cancel this job?")).toBeInTheDocument();
+    await user.click(await screen.findByTestId("tw-research-confirm-modal-confirm"));
+    await waitFor(() => {
+      expect(cancelTwResearchFirstPassJob).toHaveBeenCalledWith(displayed);
+    });
+    expect(stopTwResearchRun).not.toHaveBeenCalled();
+  });
+
   it("keeps Start enabled to re-arm when job exists but schedule is off (#366)", async () => {
     const user = userEvent.setup();
     seed({

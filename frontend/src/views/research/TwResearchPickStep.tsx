@@ -24,6 +24,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { AppLanguage, TranslationKey } from "../../app/i18n";
 import { toApiError } from "../../services/api/client";
 import {
+  fetchTwResearchCandidateSet,
   fetchTwResearchFirstPassSymbols,
   type TwResearchRun,
 } from "../../services/api/twResearch";
@@ -37,9 +38,12 @@ import {
   pickChipRows,
   pickReadOnly,
   pickStartDisabledReason,
+  pickStartErrorMessage,
   pickStatusCopyKey,
+  pickSubmittedSet,
   pickSymbolsTruncated,
   PICK_SYMBOLS_LIMIT,
+  runCandidateSetRef,
   seedPickSelection,
   shouldSkipCandidateSave,
   togglePickSelection,
@@ -107,7 +111,7 @@ export function TwResearchPickStep({
   const [industryKey, setIndustryKey] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [saveError, setSaveError] = useState<TwResearchTranslationKey | null>(null);
-  const [startError, setStartError] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
   const [conflictMessage, setConflictMessage] = useState<string | null>(null);
   const [conflictVersion, setConflictVersion] = useState(candidateSetVersion);
   const [pending, setPending] = useState(false);
@@ -119,6 +123,18 @@ export function TwResearchPickStep({
     staleTime: 15_000,
     retry: false,
   });
+  const runSetRef = runCandidateSetRef(run);
+  const runCandidateSetQuery = useQuery({
+    queryKey: ["tw-research-run-candidate-set", runSetRef?.id, runSetRef?.version],
+    enabled: Boolean(runSetRef),
+    queryFn: () => {
+      const ref = runCandidateSetRef(run);
+      if (!ref) throw new Error("missing_run_candidate_set");
+      return fetchTwResearchCandidateSet(ref.id, ref.version);
+    },
+    staleTime: 15_000,
+    retry: false,
+  });
 
   const parsed = useMemo(() => parsePickSymbolRows(symbolsQuery.data), [symbolsQuery.data]);
   const visibleRows = useMemo(
@@ -126,8 +142,13 @@ export function TwResearchPickStep({
     [parsed.rows, search, industryKey],
   );
   const industryKeys = useMemo(() => industryKeysFromRows(parsed.rows), [parsed.rows]);
-  const submittedIds = Array.isArray(latestCandidateSet?.stockIds)
-    ? latestCandidateSet.stockIds.map(String)
+  const submittedSet = pickSubmittedSet({
+    runSetRef,
+    runCandidateSet: runCandidateSetQuery.data,
+    latest: latestCandidateSet,
+  });
+  const submittedIds = Array.isArray(submittedSet?.stockIds)
+    ? submittedSet.stockIds.map(String)
     : [];
   const activeIds = readOnly ? submittedIds : selectedIds;
   const chips = pickChipRows(activeIds, parsed.rows);
@@ -157,7 +178,7 @@ export function TwResearchPickStep({
   async function submitSelection(nextIds: string[], expectedVersion: number) {
     setPending(true);
     setSaveError(null);
-    setStartError(false);
+    setStartError(null);
     try {
       let version = expectedVersion;
       const skipSave = shouldSkipCandidateSave({
@@ -174,8 +195,8 @@ export function TwResearchPickStep({
       try {
         await startTechnical(version);
         setConflictMessage(null);
-      } catch {
-        setStartError(true);
+      } catch (error) {
+        setStartError(pickStartErrorMessage(error, language, t));
       }
     } catch (error) {
       const apiError = toApiError(error);
@@ -399,7 +420,7 @@ export function TwResearchPickStep({
               role="alert"
               data-testid="tw-research-pick-start-error"
             >
-              {t("research.tw.pick.startFailed")}
+              {startError}
             </p>
           ) : null}
           <p className="cds--helper-text-01" data-testid="tw-research-candidate-version">
