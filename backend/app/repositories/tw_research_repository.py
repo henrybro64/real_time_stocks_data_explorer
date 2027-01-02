@@ -804,20 +804,29 @@ class TwResearchRepository(SessionBoundRepository):
           fields may still apply when no technical fence was requested.
         - When neither generation is supplied (scan create seed rows, fixtures,
           unfenced maintenance), the write applies without lease checks.
+        - A cancelled scan rejects every fenced write and leaves the symbol row
+          untouched.
         """
         session_factory = self._session_factory()
         with session_factory() as session:
             now = datetime.now(timezone.utc)
             scan_row = None
-            if scan_lease_generation is not None or (
-                enrich_lease_generation is not None
-                and dict(payload.get("payload_json") or {}).get("enrichment")
+            if (
+                scan_lease_generation is not None
+                or enrich_lease_generation is not None
             ):
                 scan_row = session.execute(
                     select(TwResearchScan)
                     .where(TwResearchScan.scan_id == payload["scan_id"])
                     .with_for_update()
                 ).scalar_one_or_none()
+                if scan_row is not None and str(scan_row.status) == "cancelled":
+                    session.commit()
+                    return {
+                        "applied": False,
+                        "enrichment_rejected": False,
+                        "technical_rejected": True,
+                    }
 
             if scan_lease_generation is not None:
                 current_generation = (

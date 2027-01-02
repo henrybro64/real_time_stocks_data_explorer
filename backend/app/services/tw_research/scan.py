@@ -1821,13 +1821,20 @@ class TwResearchScanService:
                 return state
 
             calculation_now = _calculation_now(state.trading_day, override=now)
-            for stock_id in batch_ids:
-                self._enrich_symbol(
+            try:
+                self._enrich_claimed_symbols(
                     state,
-                    stock_id,
+                    batch_ids,
                     enrich_fn=enrich_fn,
                     calculation_now=calculation_now,
                 )
+            except TwResearchScanLeaseStaleError as exc:
+                raise TwResearchConflictError(
+                    "Technical scan was cancelled and cannot accept enrichment batches.",
+                    scan_id=scan_id,
+                    operation="run_enrichment_batch",
+                    code="technical_scan_cancelled",
+                ) from exc
 
             self._complete_durable_enrichment(state)
             with self._lock:
@@ -1841,6 +1848,22 @@ class TwResearchScanService:
             if state.status != "failed":
                 self._maybe_finalize(state, allow_verified_refresh=True)
             return state
+
+    def _enrich_claimed_symbols(
+        self,
+        state: ScanState,
+        batch_ids: list[str],
+        *,
+        enrich_fn: Callable[..., Any],
+        calculation_now: datetime,
+    ) -> None:
+        for stock_id in batch_ids:
+            self._enrich_symbol(
+                state,
+                stock_id,
+                enrich_fn=enrich_fn,
+                calculation_now=calculation_now,
+            )
 
     def _enrich_symbol(
         self,
