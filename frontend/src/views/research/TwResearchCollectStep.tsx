@@ -24,7 +24,7 @@ import {
   jobHistoryOptionLabel,
   type FirstPassProgressLike,
 } from "./researchStatusCopy";
-import type { TwResearchUiStage } from "./TwResearchPage";
+import type { TwResearchUiStage } from "./researchStatusCardModel";
 import { TwResearchChipEvidenceTile } from "./TwResearchChipEvidenceTile";
 import { TwResearchJobModals } from "./TwResearchJobModals";
 import { TwResearchPipelinePanel } from "./TwResearchPipelinePanel";
@@ -111,9 +111,10 @@ export type TwResearchCollectStepModel = {
   adoptReasonI18n: Record<string, TranslationKey>;
   selectedAdoptDigest: string;
   confirmAdoptModal: () => void;
-  confirmModal: "cancel" | "archive" | "adopt" | null;
-  setConfirmModal: StateSetter<"cancel" | "archive" | "adopt" | null>;
+  confirmModal: "cancel" | "archive" | "adopt" | "start_new" | null;
+  setConfirmModal: StateSetter<"cancel" | "archive" | "adopt" | "start_new" | null>;
   confirmManageModal: () => Promise<void>;
+  confirmStartNew: () => void;
   jobManageBusy: boolean;
   jobManageMessage: string | null;
   runJobManage: (action: JobManageAction) => Promise<void>;

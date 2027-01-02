@@ -87,8 +87,7 @@ test.describe("TW research approved candidate gate survives reload (#411)", () =
   test("save candidates, reload, and 開始技術分析 is enabled", async ({ page }) => {
     await openResearch(page);
 
-    const start = page.getByTestId("tw-research-start-technical-from-candidates");
-    await expect(start).toBeDisabled();
+    await expect(page.getByTestId("tw-research-start-technical-from-candidates")).toHaveCount(0);
     await expect(page.getByTestId("tw-research-technical-gate-hint")).toBeVisible();
 
     await page.getByTestId("tw-research-candidate-ids").fill("2303\n2330");
@@ -101,6 +100,7 @@ test.describe("TW research approved candidate gate survives reload (#411)", () =
     );
     await approve.click();
     expect((await saveResponse).ok()).toBe(true);
+    const start = page.getByTestId("tw-research-start-technical-from-candidates");
     await expect(start).toBeEnabled({ timeout: 15_000 });
 
     await page.reload();

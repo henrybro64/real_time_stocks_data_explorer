@@ -3,6 +3,7 @@ import {
   setE2eTwResearchFirstPass,
   type E2eTwResearchFirstPassFixture,
 } from "./e2eApiMocks";
+import { openTwResearchTechnicalDisclosure } from "./helpers";
 import { expect, test } from "./setup";
 
 /**
@@ -86,7 +87,8 @@ async function openResearch(
   }, options?.language ?? "zh-TW");
   await page.goto("/research/tw");
   await expect(page.locator("#main-content")).toBeVisible();
-  await expect(page.getByTestId("tw-research-investor-summary")).toBeVisible();
+  await expect(page.getByTestId("tw-research-status-card")).toBeVisible();
+  await openTwResearchTechnicalDisclosure(page);
 }
 
 test("empty / first-time: idle status and start action", async ({ page }) => {
@@ -311,6 +313,7 @@ test("Phase 2 Stop research cancels the technical scan, not the finished collect
     }),
   );
   await openResearch(page, { language: "en" });
+  await page.getByText("Manage", { exact: true }).click();
   await page.getByTestId("tw-research-stop-research").click();
   await page.getByTestId("tw-research-confirm-modal-confirm").click();
   await expect.poll(() => calls.stop).toBe(1);
@@ -325,7 +328,7 @@ test("mobile viewport keeps investor summary readable", async ({ page }) => {
     }),
   );
   await openResearch(page, { viewport: { width: 390, height: 844 } });
-  await expect(page.getByTestId("tw-research-investor-summary")).toBeVisible();
+  await expect(page.getByTestId("tw-research-status-card")).toBeVisible();
   await expect(page.getByTestId("tw-research-plain-status")).toHaveAttribute(
     "data-bucket",
     "paused_manual",
