@@ -848,6 +848,11 @@ class ResearchRunStore:
         run = self.reconcile(user_id)
         if run is None:
             raise KeyError("research_run_not_found")
+        if not self._is_active_nonterminal(run):
+            raise ResearchRunConflict(
+                "research_stop_requires_active_run",
+                reason="research_stop_requires_active_run",
+            )
         if run.phase == "phase2_technical" and run.technical_scan_id:
             from app.services.tw_research.scan import tw_research_scan_service
 
