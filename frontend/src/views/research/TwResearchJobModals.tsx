@@ -2,8 +2,85 @@
 
 import { Button, ComposedModal, ModalBody, ModalFooter, ModalHeader } from "@carbon/react";
 
+import type { TranslationKey } from "../../app/i18n";
 import type { FirstPassProgressLike } from "./researchStatusCopy";
-import type { TwResearchCollectStepModel } from "./TwResearchCollectStep";
+import type { TwResearchCollectStepModel, TwResearchConfirmModal } from "./TwResearchCollectStep";
+
+function confirmModalTitleKey(confirmModal: TwResearchConfirmModal): TranslationKey {
+  if (confirmModal === "start_new") return "research.tw.startNewModalTitle";
+  if (confirmModal === "adopt") return "research.tw.resumeCollectionModalTitle";
+  if (confirmModal === "archive") return "research.tw.archiveJobModalTitle";
+  if (confirmModal === "cancel_job") return "research.tw.cancelDisplayedJobModalTitle";
+  return "research.tw.stopRunModalTitle";
+}
+
+function confirmModalActionKey(confirmModal: TwResearchConfirmModal): TranslationKey {
+  if (confirmModal === "archive") return "research.tw.archiveJobConfirm";
+  if (confirmModal === "cancel_job") return "research.tw.cancelDisplayedJobConfirm";
+  return "research.tw.stopRunConfirm";
+}
+
+function confirmModalBusy(input: {
+  confirmModal: TwResearchConfirmModal;
+  adoptPending: boolean;
+  hasDigest: boolean;
+  jobManageBusy: boolean;
+}): boolean {
+  if (input.confirmModal === "adopt") return input.adoptPending || !input.hasDigest;
+  if (input.confirmModal === "start_new") return false;
+  return input.jobManageBusy;
+}
+
+function confirmModalBody(input: {
+  confirmModal: TwResearchConfirmModal;
+  t: TwResearchCollectStepModel["t"];
+  firstPassJobId: string | null;
+  firstPassProgressQuery: TwResearchCollectStepModel["firstPassProgressQuery"];
+  selectedFirstPassJob: Record<string, unknown> | null;
+}): string {
+  if (input.confirmModal === "start_new") return input.t("research.tw.startNewConfirm");
+  if (input.confirmModal === "adopt") {
+    return adoptConfirmText({
+      t: input.t,
+      firstPassJobId: input.firstPassJobId,
+      firstPassProgressQuery: input.firstPassProgressQuery,
+      selectedFirstPassJob: input.selectedFirstPassJob,
+    });
+  }
+  return input.t(confirmModalActionKey(input.confirmModal));
+}
+
+function adoptConfirmText(input: {
+  t: TwResearchCollectStepModel["t"];
+  firstPassJobId: string | null;
+  firstPassProgressQuery: TwResearchCollectStepModel["firstPassProgressQuery"];
+  selectedFirstPassJob: Record<string, unknown> | null;
+}): string {
+  const progress = input.firstPassProgressQuery.data as
+    | (FirstPassProgressLike & { jobId?: string })
+    | undefined;
+  const progressMatches = Boolean(
+    progress && String(progress.jobId ?? "") === String(input.firstPassJobId ?? ""),
+  );
+  const jobMeta = input.selectedFirstPassJob as
+    | (FirstPassProgressLike & { universeSize?: number; stockIds?: string[] })
+    | null;
+  const universe = Number(
+    (progressMatches ? progress?.universeSize : undefined) ??
+      jobMeta?.universeSize ??
+      (Array.isArray(jobMeta?.stockIds) ? jobMeta.stockIds.length : 0),
+  );
+  const done = progressMatches
+    ? Number(progress?.okCount ?? 0) +
+      Number(progress?.partialCount ?? 0) +
+      Number(progress?.failedCount ?? 0)
+    : Number(jobMeta?.processedCount ?? jobMeta?.okCount ?? 0);
+  return input.t("research.tw.resumeCollectionConfirm", {
+    done: String(done),
+    total: String(universe || "?"),
+    pending: String(Math.max(0, universe - done)),
+  });
+}
 
 type TwResearchJobModalsModel = Pick<
   TwResearchCollectStepModel,
@@ -60,61 +137,16 @@ export function TwResearchJobModals({ model }: { model: TwResearchJobModalsModel
         size="sm"
         data-testid="tw-research-confirm-modal"
       >
-        <ModalHeader
-          title={t(
-            confirmModal === "start_new"
-              ? "research.tw.startNewModalTitle"
-              : confirmModal === "adopt"
-                ? "research.tw.resumeCollectionModalTitle"
-                : confirmModal === "archive"
-                  ? "research.tw.archiveJobModalTitle"
-                  : "research.tw.cancelJobModalTitle",
-          )}
-        />
+        <ModalHeader title={t(confirmModalTitleKey(confirmModal))} />
         <ModalBody>
           <p className="cds--body-compact-01">
-            {confirmModal === "start_new"
-              ? t("research.tw.startNewConfirm")
-              : confirmModal === "adopt"
-              ? (() => {
-                  const progress = firstPassProgressQuery.data as
-                    | (FirstPassProgressLike & { jobId?: string })
-                    | undefined;
-                  const progressMatches =
-                    progress &&
-                    String(progress.jobId ?? "") === String(firstPassJobId ?? "");
-                  const jobMeta = selectedFirstPassJob as
-                    | (FirstPassProgressLike & {
-                        universeSize?: number;
-                        stockIds?: string[];
-                      })
-                    | null;
-                  const universe = Number(
-                    (progressMatches ? progress?.universeSize : undefined) ??
-                      jobMeta?.universeSize ??
-                      (Array.isArray(jobMeta?.stockIds)
-                        ? jobMeta?.stockIds.length
-                        : 0),
-                  );
-                  const done = progressMatches
-                    ? Number(progress?.okCount ?? 0) +
-                      Number(progress?.partialCount ?? 0) +
-                      Number(progress?.failedCount ?? 0)
-                    : Number(
-                        jobMeta?.processedCount ?? jobMeta?.okCount ?? 0,
-                      );
-                  const pending = Math.max(0, universe - done);
-                  return t("research.tw.resumeCollectionConfirm", {
-                    done: String(done),
-                    total: String(universe || "?"),
-                    pending: String(pending),
-                  });
-                })()
-              : t(
-                  confirmModal === "archive"
-                    ? "research.tw.archiveJobConfirm"
-                    : "research.tw.cancelJobConfirm",
-                )}
+            {confirmModalBody({
+              confirmModal,
+              t,
+              firstPassJobId,
+              firstPassProgressQuery,
+              selectedFirstPassJob,
+            })}
           </p>
           {confirmModal === "adopt" && !selectedAdoptDigest ? (
             <p
@@ -131,17 +163,16 @@ export function TwResearchJobModals({ model }: { model: TwResearchJobModalsModel
           </Button>
           <Button
             kind={
-              confirmModal === "cancel"
+              confirmModal === "stop_run" || confirmModal === "cancel_job"
                 ? "danger"
                 : "primary"
             }
-            disabled={
-              confirmModal === "adopt"
-                ? adoptFirstPassMutation.isPending || !selectedAdoptDigest
-                : confirmModal === "start_new"
-                  ? false
-                  : jobManageBusy
-            }
+            disabled={confirmModalBusy({
+              confirmModal,
+              adoptPending: adoptFirstPassMutation.isPending,
+              hasDigest: Boolean(selectedAdoptDigest),
+              jobManageBusy,
+            })}
             data-testid="tw-research-confirm-modal-confirm"
             onClick={() => {
               if (confirmModal === "start_new") {

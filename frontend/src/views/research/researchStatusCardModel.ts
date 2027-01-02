@@ -217,6 +217,33 @@ function resumePrimary(): ResearchStatusCardModel["primary"] {
   return { action: "resume", labelKey: "research.tw.statusCard.resume" };
 }
 
+/** Shared collecting detail for pause, ready, and in-progress card states. */
+export function collectingDetail(input: ResearchStatusCardInput): {
+  detailKey: TwResearchTranslationKey;
+  detailParams: Record<string, string>;
+  progress: { done: number; total: number } | null;
+} {
+  const progress = collectingProgress(input.progress);
+  const fallback = progress
+    ? "research.tw.statusCard.collectingDetail"
+    : "research.tw.statusCard.collectingDetailNoCount";
+  const detail = detailFor(input.executionStatusMessage, fallback);
+  return {
+    detailKey: detail.detailKey,
+    detailParams: collectingDetailParams(input.executionStatusMessage, progress),
+    progress,
+  };
+}
+
+function collectingDetailParams(
+  executionStatusMessage: string | null | undefined,
+  progress: { done: number; total: number } | null,
+): Record<string, string> {
+  if (executionStatusMessage) return { message: executionStatusMessage };
+  if (progress) return { done: String(progress.done), total: String(progress.total) };
+  return {};
+}
+
 function autoPausedModel(
   input: ResearchStatusCardInput,
   showStop: boolean,
@@ -239,22 +266,13 @@ function collectionPausedModel(
   input: ResearchStatusCardInput,
   showStop: boolean,
 ): ResearchStatusCardModel {
-  const collecting = collectingProgress(input.progress);
+  const collecting = collectingDetail(input);
   return {
     step: 2,
     headlineKey: "research.tw.statusCard.collectionPausedHeadline",
-    ...detailFor(
-      input.executionStatusMessage,
-      collecting
-        ? "research.tw.statusCard.collectingDetail"
-        : "research.tw.statusCard.collectingDetailNoCount",
-    ),
-    detailParams: input.executionStatusMessage
-      ? { message: input.executionStatusMessage }
-      : collecting
-        ? { done: String(collecting.done), total: String(collecting.total) }
-        : {},
-    progress: collecting,
+    detailKey: collecting.detailKey,
+    detailParams: collecting.detailParams,
+    progress: collecting.progress,
     primary: resumePrimary(),
     showStop,
     canStartNew: false,
@@ -266,22 +284,13 @@ function collectingReadyModel(
   input: ResearchStatusCardInput,
   showStop: boolean,
 ): ResearchStatusCardModel {
-  const collecting = collectingProgress(input.progress);
+  const collecting = collectingDetail(input);
   return {
     step: 2,
     headlineKey: "research.tw.statusCard.collectingReadyHeadline",
-    ...detailFor(
-      input.executionStatusMessage,
-      collecting
-        ? "research.tw.statusCard.collectingDetail"
-        : "research.tw.statusCard.collectingDetailNoCount",
-    ),
-    detailParams: input.executionStatusMessage
-      ? { message: input.executionStatusMessage }
-      : collecting
-        ? { done: String(collecting.done), total: String(collecting.total) }
-        : {},
-    progress: collecting,
+    detailKey: collecting.detailKey,
+    detailParams: collecting.detailParams,
+    progress: collecting.progress,
     primary: { action: "start", labelKey: "research.tw.startFullResearch" },
     showStop,
     canStartNew: false,
@@ -293,25 +302,16 @@ function collectingActiveModel(
   input: ResearchStatusCardInput,
   showStop: boolean,
 ): ResearchStatusCardModel {
-  const collecting = collectingProgress(input.progress);
+  const collecting = collectingDetail(input);
   const running = Boolean(input.runIsActive);
   return {
     step: 2,
     headlineKey: running
       ? "research.tw.statusCard.collectingHeadline"
       : "research.tw.statusCard.collectingReadyHeadline",
-    ...detailFor(
-      input.executionStatusMessage,
-      collecting
-        ? "research.tw.statusCard.collectingDetail"
-        : "research.tw.statusCard.collectingDetailNoCount",
-    ),
-    detailParams: input.executionStatusMessage
-      ? { message: input.executionStatusMessage }
-      : collecting
-        ? { done: String(collecting.done), total: String(collecting.total) }
-        : {},
-    progress: collecting,
+    detailKey: collecting.detailKey,
+    detailParams: collecting.detailParams,
+    progress: collecting.progress,
     primary: running
       ? null
       : { action: "start", labelKey: "research.tw.startFullResearch" },

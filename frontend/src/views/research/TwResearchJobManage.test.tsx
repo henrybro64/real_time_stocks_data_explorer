@@ -11,6 +11,7 @@ import { LanguageProvider } from "../../app/i18n";
 import { ApiError } from "../../services/api/client";
 import {
   archiveTwResearchFirstPassJob,
+  cancelTwResearchFirstPassJob,
   deleteTwResearchFirstPassJob,
   deleteTwResearchRunCurrent,
   fetchTwResearchFirstPassDeletionPreview,
@@ -24,6 +25,7 @@ import {
   fetchTwResearchScanProgress,
   fetchTwResearchScans,
   listTwResearchFirstPassJobs,
+  stopTwResearchRun,
   unarchiveTwResearchFirstPassJob,
 } from "../../services/api/twResearch";
 import { TwResearchPage } from "./TwResearchPage";
@@ -79,7 +81,8 @@ vi.mock("../../services/api/twResearch", async () => {
     deleteTwResearchRunCurrent: vi.fn(),
     archiveTwResearchFirstPassJob: vi.fn(),
     unarchiveTwResearchFirstPassJob: vi.fn(),
-    cancelTwResearchFirstPassJob: vi.fn(),
+    cancelTwResearchFirstPassJob: vi.fn(async () => ({})),
+    stopTwResearchRun: vi.fn(async () => ({})),
   };
 });
 
@@ -115,6 +118,9 @@ function renderPage(language: "zh-TW" | "en" = "zh-TW") {
 describe("TwResearchJobManage", () => {
   beforeEach(() => {
     sessionStorage.clear();
+    vi.mocked(fetchTwResearchRunCurrent).mockRejectedValue(
+      new ApiError("missing", { status: 404, detail: "x", kind: "not_found" }),
+    );
     vi.mocked(listTwResearchFirstPassJobs).mockResolvedValue([jobRecord()]);
     vi.mocked(fetchTwResearchFirstPassDeletionPreview).mockResolvedValue({
       previewToken: "tok-job",
@@ -137,6 +143,84 @@ describe("TwResearchJobManage", () => {
     cleanup();
     sessionStorage.clear();
     vi.clearAllMocks();
+  });
+
+  it("hides cancel for the run-owned job and keeps delete inside Manage this job", async () => {
+    vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue({
+      researchRunId: "rr_manage",
+      userId: "u1",
+      phase: "phase1_first_pass",
+      status: "running",
+      firstPassJobId: JOB_ID,
+    } as never);
+    vi.mocked(listTwResearchFirstPassJobs).mockResolvedValue([
+      jobRecord({ status: "running", qualityStatus: "incomplete" }),
+    ]);
+    vi.mocked(fetchTwResearchFirstPassProgress).mockResolvedValue({
+      jobId: JOB_ID,
+      status: "running",
+      qualityStatus: "incomplete",
+      universeSize: 1,
+      cursor: 0,
+      processedCount: 0,
+      pendingCount: 1,
+      okCount: 0,
+      partialCount: 0,
+      failedCount: 0,
+      deferredCount: 0,
+      leaseActive: true,
+    });
+    renderPage("en");
+    const manage = await screen.findByTestId("tw-research-manage-job");
+    expect(screen.queryByTestId("tw-research-job-cancel")).toBeNull();
+    expect(manage).toContainElement(screen.getByTestId("tw-research-job-delete"));
+    expect(manage).toContainElement(screen.getByTestId("tw-research-delete-full-run"));
+    expect(manage).not.toHaveAttribute("open");
+  });
+
+  it("shows cancel for a displayed historical job that is still running", async () => {
+    vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue({
+      researchRunId: "rr_manage",
+      userId: "u1",
+      phase: "phase1_first_pass",
+      status: "running",
+      firstPassJobId: "fpj_run_owned",
+    } as never);
+    vi.mocked(listTwResearchFirstPassJobs).mockResolvedValue([
+      jobRecord({ jobId: "fpj_run_owned", status: "running" }),
+      jobRecord({ status: "running", qualityStatus: "incomplete" }),
+    ]);
+    const user = userEvent.setup();
+    renderPage("en");
+    const history = await screen.findByTestId("tw-research-first-pass-job-history");
+    await user.selectOptions(history, JOB_ID);
+    expect(await screen.findByTestId("tw-research-job-cancel")).toBeInTheDocument();
+  });
+
+  it("cancels the displayed running job and does not stop a Phase 2 run", async () => {
+    vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue({
+      researchRunId: "rr_manage",
+      userId: "u1",
+      phase: "phase2_technical",
+      status: "running",
+      firstPassJobId: "fpj_run_owned",
+      technicalScanId: "scan_manage",
+      gates: { candidateSelection: "approved" },
+    } as never);
+    vi.mocked(listTwResearchFirstPassJobs).mockResolvedValue([
+      jobRecord({ jobId: "fpj_run_owned", status: "completed" }),
+      jobRecord({ status: "running", qualityStatus: "incomplete" }),
+    ]);
+    const user = userEvent.setup();
+    renderPage("en");
+    const history = await screen.findByTestId("tw-research-first-pass-job-history");
+    await user.selectOptions(history, JOB_ID);
+    await user.click(await screen.findByTestId("tw-research-job-cancel"));
+    await user.click(await screen.findByTestId("tw-research-confirm-modal-confirm"));
+    await waitFor(() => {
+      expect(cancelTwResearchFirstPassJob).toHaveBeenCalledWith(JOB_ID);
+    });
+    expect(stopTwResearchRun).not.toHaveBeenCalled();
   });
 
   it("delete preview modal shows closure counts and retained items", async () => {

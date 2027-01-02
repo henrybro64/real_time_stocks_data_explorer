@@ -134,21 +134,13 @@ test.describe("TW research Stage-4 ordinary path (#361)", () => {
       scheduleEnabled: false,
     };
     await page.reload();
-    await expect(page.getByTestId("tw-research-approve-candidates")).toBeEnabled({
+    await expect(page.getByTestId("tw-research-start-pick-technical")).toBeEnabled({
       timeout: 15_000,
     });
     await assertLegacyControlsAbsent(page);
 
-    // Approve → awaiting technical start
-    await page.getByTestId("tw-research-approve-candidates").click();
-    await expect(page.getByTestId("tw-research-start-technical-from-candidates")).toBeEnabled({
-      timeout: 15_000,
-    });
-    await page.reload();
-    await expect(page.getByTestId("tw-research-start-technical-from-candidates")).toBeEnabled();
-
-    // Start technical → analyzing with partial results
-    await page.getByTestId("tw-research-start-technical-from-candidates").click();
+    // Combined save + start → analyzing
+    await page.getByTestId("tw-research-start-pick-technical").click();
     await expect(page.getByTestId("tw-research-phase2-execution-status")).toContainText(
       /分析中|Analyzing/,
       { timeout: 15_000 },

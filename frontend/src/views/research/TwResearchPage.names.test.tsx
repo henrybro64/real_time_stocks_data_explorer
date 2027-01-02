@@ -144,7 +144,7 @@ function member(stockId: string) {
 }
 
 function sectorOptions() {
-  const select = screen.getByLabelText("產業", { selector: "select" }) as HTMLSelectElement;
+  const select = document.getElementById("tw-research-sector-select") as HTMLSelectElement;
   return [...select.options].map((option) => [option.value, option.textContent]);
 }
 

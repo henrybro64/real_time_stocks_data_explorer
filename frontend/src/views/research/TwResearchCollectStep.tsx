@@ -28,6 +28,7 @@ import type { TwResearchUiStage } from "./researchStatusCardModel";
 import { TwResearchChipEvidenceTile } from "./TwResearchChipEvidenceTile";
 import { TwResearchJobModals } from "./TwResearchJobModals";
 import { TwResearchPipelinePanel } from "./TwResearchPipelinePanel";
+import { plainResearchText } from "./pickStepModel";
 import { PAGE_SIZE, describeResearchFailure } from "./twResearchFormat";
 
 type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string;
@@ -45,12 +46,20 @@ type RefetchableQuery = {
 };
 
 export type JobManageAction =
-  | "cancel"
+  | "cancel_job"
   | "archive"
   | "unarchive"
   | "delete"
   | "delete_full_run"
   | "retry_delete";
+
+export type TwResearchConfirmModal =
+  | "stop_run"
+  | "cancel_job"
+  | "archive"
+  | "adopt"
+  | "start_new"
+  | null;
 
 export type ChipEvidenceQueryData = Awaited<
   ReturnType<typeof fetchTwResearchFirstPassChipEvidence>
@@ -111,8 +120,8 @@ export type TwResearchCollectStepModel = {
   adoptReasonI18n: Record<string, TranslationKey>;
   selectedAdoptDigest: string;
   confirmAdoptModal: () => void;
-  confirmModal: "cancel" | "archive" | "adopt" | "start_new" | null;
-  setConfirmModal: StateSetter<"cancel" | "archive" | "adopt" | "start_new" | null>;
+  confirmModal: TwResearchConfirmModal;
+  setConfirmModal: StateSetter<TwResearchConfirmModal>;
   confirmManageModal: () => Promise<void>;
   confirmStartNew: () => void;
   jobManageBusy: boolean;
@@ -148,6 +157,7 @@ export function TwResearchCollectStep({ model }: { model: TwResearchCollectStepM
     language,
     researchUiStage,
     researchRunQuery,
+    firstPassProgressQuery,
     firstPassJobsQuery,
     loadFirstPassEvidenceMutation,
     loadFirstPassManifestMutation,
@@ -223,57 +233,6 @@ export function TwResearchCollectStep({ model }: { model: TwResearchCollectStepM
             {t("research.tw.loadFirstPassEvidence")}
           </Button>
         </Stack>
-        <AdvancedDetailsDisclosure>
-          <Stack gap={3} orientation="horizontal">
-            <Button
-              kind="ghost"
-              size="sm"
-              data-testid="tw-research-start-first-pass"
-              disabled={
-                createStandaloneFirstPassMutation.isPending ||
-                startFullResearchMutation.isPending ||
-                runIsActiveNonTerminal
-              }
-              onClick={() => createStandaloneFirstPassMutation.mutate()}
-            >
-              {t("research.tw.createStandaloneFirstPassAdvanced")}
-            </Button>
-            <Button
-              kind="ghost"
-              size="sm"
-              data-testid="tw-research-run-first-pass-batch"
-              title={
-                firstPassBatchDisabledReason
-                  ? t(firstPassBatchDisabledReason)
-                  : t("research.tw.runFirstPassBatch")
-              }
-              disabled={
-                !firstPassJobId ||
-                firstPassBatchMutation.isPending ||
-                firstPassJobIsTerminalFailed
-              }
-              onClick={() => firstPassBatchMutation.mutate()}
-            >
-              {t("research.tw.runFirstPassBatch")}
-            </Button>
-            <Button
-              kind="ghost"
-              size="sm"
-              disabled={!firstPassSnapshotId || loadFirstPassManifestMutation.isPending}
-              onClick={() => loadFirstPassManifestMutation.mutate(0)}
-            >
-              {t("research.tw.loadFirstPassManifest")}
-            </Button>
-          </Stack>
-          {firstPassBatchDisabledReason ? (
-            <p
-              className="cds--helper-text-01"
-              data-testid="tw-research-batch-disabled-reason"
-            >
-              {t(firstPassBatchDisabledReason)}
-            </p>
-          ) : null}
-        </AdvancedDetailsDisclosure>
         {firstPassJobIsTerminalFailed ? (
           <div data-testid="tw-research-first-pass-job-failed">
             <RequestStateNotice
@@ -496,57 +455,70 @@ export function TwResearchCollectStep({ model }: { model: TwResearchCollectStepM
             ) : null}
           </Stack>
         ) : null}
+        {firstPassJobId &&
+        !runOwnsSelectedFirstPassJob &&
+        !["completed", "partial", "failed", "budget_exhausted", "cancelled"].includes(
+          plainResearchText(
+            selectedFirstPassJob?.status ??
+              (firstPassProgressQuery.data as { status?: unknown } | undefined)?.status,
+          ),
+        ) ? (
+          <Button
+            size="sm"
+            kind="ghost"
+            disabled={jobManageBusy}
+            data-testid="tw-research-job-cancel"
+            onClick={() => void runJobManage("cancel_job")}
+          >
+            {t("research.tw.cancelDisplayedJob")}
+          </Button>
+        ) : null}
         {firstPassJobId ? (
-          <Stack gap={3} orientation="horizontal">
-            <Button
-              size="sm"
-              kind="ghost"
-              disabled={jobManageBusy}
-              data-testid="tw-research-job-cancel"
-              onClick={() => void runJobManage("cancel")}
-            >
-              {t("research.tw.cancelJob")}
-            </Button>
-            {selectedFirstPassJob?.archivedAt ? (
+          <details data-testid="tw-research-manage-job">
+            <summary className="cds--productive-heading-01">{t("research.tw.manageJob")}</summary>
+            <p className="cds--helper-text-01">{t("research.tw.manageJobHint")}</p>
+            <Stack gap={3} orientation="horizontal">
+              {selectedFirstPassJob?.archivedAt ? (
+                <Button
+                  size="sm"
+                  kind="ghost"
+                  disabled={jobManageBusy}
+                  data-testid="tw-research-job-unarchive"
+                  onClick={() => void runJobManage("unarchive")}
+                >
+                  {t("research.tw.unarchiveJob")}
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  kind="ghost"
+                  disabled={jobManageBusy}
+                  data-testid="tw-research-job-archive"
+                  onClick={() => void runJobManage("archive")}
+                >
+                  {t("research.tw.archiveJob")}
+                </Button>
+              )}
               <Button
                 size="sm"
-                kind="ghost"
+                kind="danger--ghost"
                 disabled={jobManageBusy}
-                data-testid="tw-research-job-unarchive"
-                onClick={() => void runJobManage("unarchive")}
+                data-testid="tw-research-job-delete"
+                onClick={() => void runJobManage("delete")}
               >
-                {t("research.tw.unarchiveJob")}
+                {t("research.tw.deleteJob")}
               </Button>
-            ) : (
               <Button
                 size="sm"
-                kind="ghost"
+                kind="danger--ghost"
                 disabled={jobManageBusy}
-                data-testid="tw-research-job-archive"
-                onClick={() => void runJobManage("archive")}
+                data-testid="tw-research-delete-full-run"
+                onClick={() => void runJobManage("delete_full_run")}
               >
-                {t("research.tw.archiveJob")}
+                {t("research.tw.deleteFullResearch")}
               </Button>
-            )}
-            <Button
-              size="sm"
-              kind="danger--ghost"
-              disabled={jobManageBusy}
-              data-testid="tw-research-job-delete"
-              onClick={() => void runJobManage("delete")}
-            >
-              {t("research.tw.deleteJob")}
-            </Button>
-            <Button
-              size="sm"
-              kind="danger--ghost"
-              disabled={jobManageBusy}
-              data-testid="tw-research-delete-full-run"
-              onClick={() => void runJobManage("delete_full_run")}
-            >
-              {t("research.tw.deleteFullResearch")}
-            </Button>
-          </Stack>
+            </Stack>
+          </details>
         ) : null}
         {jobManageMessage ? (
           <Stack gap={2} orientation="horizontal">
@@ -621,6 +593,55 @@ export function TwResearchCollectStep({ model }: { model: TwResearchCollectStepM
           </Button>
         </Stack>
         <AdvancedDetailsDisclosure>
+          <Stack gap={3} orientation="horizontal">
+            <Button
+              kind="ghost"
+              size="sm"
+              data-testid="tw-research-start-first-pass"
+              disabled={
+                createStandaloneFirstPassMutation.isPending ||
+                startFullResearchMutation.isPending ||
+                runIsActiveNonTerminal
+              }
+              onClick={() => createStandaloneFirstPassMutation.mutate()}
+            >
+              {t("research.tw.createStandaloneFirstPassAdvanced")}
+            </Button>
+            <Button
+              kind="ghost"
+              size="sm"
+              data-testid="tw-research-run-first-pass-batch"
+              title={
+                firstPassBatchDisabledReason
+                  ? t(firstPassBatchDisabledReason)
+                  : t("research.tw.runFirstPassBatch")
+              }
+              disabled={
+                !firstPassJobId ||
+                firstPassBatchMutation.isPending ||
+                firstPassJobIsTerminalFailed
+              }
+              onClick={() => firstPassBatchMutation.mutate()}
+            >
+              {t("research.tw.runFirstPassBatch")}
+            </Button>
+            <Button
+              kind="ghost"
+              size="sm"
+              disabled={!firstPassSnapshotId || loadFirstPassManifestMutation.isPending}
+              onClick={() => loadFirstPassManifestMutation.mutate(0)}
+            >
+              {t("research.tw.loadFirstPassManifest")}
+            </Button>
+          </Stack>
+          {firstPassBatchDisabledReason ? (
+            <p
+              className="cds--helper-text-01"
+              data-testid="tw-research-batch-disabled-reason"
+            >
+              {t(firstPassBatchDisabledReason)}
+            </p>
+          ) : null}
           <p className="cds--helper-text-01">{t("research.tw.historicalJobsLabel")}</p>
           {selectedFirstPassJob ? (
             <p

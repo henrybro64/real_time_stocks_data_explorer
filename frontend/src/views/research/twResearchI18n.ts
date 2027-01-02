@@ -268,7 +268,7 @@ const TW_RESEARCH_ROWS = [
   ],
   ["research.tw.candidateIds", "Stock IDs for deeper analysis (one per line)", "深入分析股票代號（每行一個）"],
   ["research.tw.approveReason.firstPassIncomplete", "First-pass data is not complete yet. You can approve once it finishes.", "第一輪資料尚未完成，完成後即可核准。"],
-  ["research.tw.approveReason.needStock", "Enter at least one stock, then approve.", "請先輸入至少一檔股票，再按下核准。"],
+  ["research.tw.approveReason.needStock", "Select at least one stock, then start technical analysis.", "請先勾選至少一檔股票，再開始技術分析。"],
   ["research.tw.approveReason.loadingDigest", "Loading the first-pass data summary…", "正在讀取第一輪資料摘要…"],
   ["research.tw.approveReason.digestError", "Could not read the first-pass data summary. Try again.", "無法讀取第一輪資料摘要，請重試。"],
   ["research.tw.approveReason.retry", "Try again", "重試"],
@@ -891,10 +891,16 @@ const TW_RESEARCH_ROWS = [
   ],
   ["research.tw.showArchivedJobs", "Show archived jobs", "顯示封存工作"],
   ["research.tw.cancelJob", "Stop research", "停止研究"],
+  ["research.tw.cancelDisplayedJob", "Cancel this job", "取消此工作"],
   [
-    "research.tw.cancelJobConfirm",
-    "Stop this research run? Saved progress stays. In-flight work may take a short time to finish stopping.",
-    "停止這次研究？已儲存的進度會保留。進行中的處理可能需一點時間才會完全停止。",
+    "research.tw.stopRunConfirm",
+    "Stop the current research? Saved progress stays. In-flight work may take a short time to finish stopping.",
+    "停止目前這筆研究？已儲存的進度會保留。進行中的處理可能需一點時間才會完全停止。",
+  ],
+  [
+    "research.tw.cancelDisplayedJobConfirm",
+    "Cancel the job shown in Step 2? This does not stop a different research run.",
+    "取消步驟 2 目前顯示的工作？這不會停止另一筆研究。",
   ],
   ["research.tw.archiveJob", "Archive", "封存"],
   [
@@ -977,9 +983,14 @@ const TW_RESEARCH_ROWS = [
     "正在停止研究並準備刪除…通常約 5 分鐘內完成。",
   ],
   [
-    "research.tw.cancelJobModalTitle",
-    "Stop this research?",
-    "停止這次研究？",
+    "research.tw.stopRunModalTitle",
+    "Stop the current research?",
+    "停止目前這筆研究？",
+  ],
+  [
+    "research.tw.cancelDisplayedJobModalTitle",
+    "Cancel this job?",
+    "取消此工作？",
   ],
   [
     "research.tw.archiveJobModalTitle",
@@ -1284,8 +1295,8 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.nextAction.ready_for_candidates",
-    "Next: open Collect & check data and save the stocks for deeper analysis.",
-    "下一步：到「收集與檢查資料」儲存要深入分析的股票。",
+    "Next: choose the stocks for deeper analysis in Step 3.",
+    "下一步：到步驟 3 勾選要深入分析的股票。",
   ],
   [
     "research.tw.nextAction.browsing_historical",
@@ -1754,6 +1765,56 @@ const TW_RESEARCH_ROWS = [
     "開始新的研究會用一筆新的資料收集取代目前這筆研究紀錄。先前已保存的工作、快照與結果不會被刪除。要繼續嗎？",
   ],
   ["research.tw.startNewModalTitle", "Start new research", "開始新的研究"],
+  ["research.tw.pick.search", "Search by name or code", "搜尋名稱或代號"],
+  ["research.tw.pick.industry", "Industry", "產業"],
+  ["research.tw.pick.industryAll", "All industries", "全部產業"],
+  ["research.tw.pick.colIndustry", "Industry", "產業"],
+  ["research.tw.pick.colStatus", "Data status", "資料狀態"],
+  ["research.tw.pick.unclassified", "Unclassified", "未分類"],
+  ["research.tw.pick.selected", "Selected stocks", "已選股票"],
+  ["research.tw.pick.removeChip", "Remove {label}", "移除 {label}"],
+  [
+    "research.tw.pick.startTechnical",
+    "Start technical analysis ({count})",
+    "開始技術分析（{count} 檔）",
+  ],
+  [
+    "research.tw.pick.truncated",
+    "This list shows {loaded} of {total} collected stocks. The remaining stocks are not listed here.",
+    "此清單顯示已收集的 {loaded}／{total} 檔。其餘股票未列在這裡。",
+  ],
+  [
+    "research.tw.pick.readOnlyNote",
+    "Analysis has been submitted. Start a new research run to change the selection.",
+    "已送出分析；要改選請開始新的研究",
+  ],
+  [
+    "research.tw.pick.useServerSelection",
+    "Use the server selection",
+    "使用伺服器的選取",
+  ],
+  [
+    "research.tw.pick.keepMineAndResubmit",
+    "Keep my selection and submit again",
+    "保留我的選取並重新送出",
+  ],
+  [
+    "research.tw.pick.startFailed",
+    "The selection was saved, but technical analysis did not start. Use Start technical analysis on the status card to retry.",
+    "選取已儲存，但技術分析尚未開始。請用狀態卡上的「開始技術分析」重試。",
+  ],
+  [
+    "research.tw.pick.startVersionMismatch",
+    "The selection was saved, but technical analysis did not start because this research run is using a different approved version. Reload the page, then start technical analysis again.",
+    "選取已儲存，但技術分析尚未開始，因為這筆研究使用的核准版本不同。請重新整理頁面後再開始技術分析。",
+  ],
+  ["research.tw.pick.empty", "No collected stocks are available to choose yet.", "目前還沒有可勾選的已收集股票。"],
+  ["research.tw.manageJob", "Manage this job", "管理此工作"],
+  [
+    "research.tw.manageJobHint",
+    "Archive or delete this job. Destructive actions ask for confirmation first.",
+    "封存或刪除此工作。破壞性操作會先要求確認。",
+  ],
 ] as const satisfies ReadonlyArray<readonly [string, string, string]>;
 
 export type TwResearchTranslationKey = (typeof TW_RESEARCH_ROWS)[number][0];

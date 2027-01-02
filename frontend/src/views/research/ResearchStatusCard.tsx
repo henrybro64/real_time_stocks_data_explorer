@@ -156,7 +156,7 @@ export function ResearchStatusCard({
               </div>
             </div>
           ) : null}
-          <Stack gap={2} orientation="horizontal">
+          <Stack gap={3} orientation="horizontal">
             {actionsReady && model.primary ? (
               <Button
                 kind="primary"

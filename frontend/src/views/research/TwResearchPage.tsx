@@ -35,10 +35,12 @@ import { TechnicalResultsPanel } from "./TechnicalResultsPanel";
 import {
   TwResearchCollectStep,
   type TwResearchCollectStepModel,
+  type TwResearchConfirmModal,
 } from "./TwResearchCollectStep";
+import { TwResearchPickStep } from "./TwResearchPickStep";
+import { pickChecklistJobId } from "./pickStepModel";
 import { PAGE_SIZE, describeResearchFailure, formatTwStockLabel } from "./twResearchFormat";
 import {
-  candidateSaveErrorKey,
   digestForApprove,
   ledgerMonthlyComputedUnverified,
   localizedStatusCode,
@@ -47,7 +49,6 @@ import {
   snapshotIdForApprove,
 } from "./researchTruthfulCopy";
 import { normalizeTwStockIds } from "./twStockIds";
-import type { TwResearchTranslationKey } from "./twResearchI18n";
 import {
   catalogLookupIds,
   resolveStockName,
@@ -150,6 +151,32 @@ function runHasNoAnalyzedResults(run: TwResearchRun): boolean {
     run.status === "gated" &&
     run.gates?.reportDecision === "blocked_no_analyzed_results"
   );
+}
+
+async function runConfirmedManageAction(input: {
+  confirmModal: TwResearchConfirmModal;
+  displayedJobId: string | null;
+  phase: string;
+  ownedJobId: string | null | undefined;
+}): Promise<void> {
+  if (input.confirmModal === "stop_run") {
+    if (input.phase === "phase2_technical") {
+      await stopTwResearchRun();
+      return;
+    }
+    if (input.phase !== "phase1_first_pass") return;
+    if (!input.ownedJobId) throw new Error("missing_run_owned_job");
+    await cancelTwResearchFirstPassJob(input.ownedJobId);
+    return;
+  }
+  if (!input.displayedJobId) return;
+  if (input.confirmModal === "cancel_job") {
+    await cancelTwResearchFirstPassJob(input.displayedJobId);
+    return;
+  }
+  if (input.confirmModal === "archive") {
+    await archiveTwResearchFirstPassJob(input.displayedJobId);
+  }
 }
 
 function workerActivity(scan: TwResearchScanSnapshot): "active" | "unknown" | "idle" {
@@ -399,12 +426,8 @@ export function TwResearchPage({
   const [chipEvidenceOffset, setChipEvidenceOffset] = useState(0);
   const [chipEvidenceSearch, setChipEvidenceSearch] = useState("");
   const [chipEvidenceQuery, setChipEvidenceQuery] = useState("");
-  const [candidateIdsText, setCandidateIdsText] = useState("");
-  const [committedCandidateIdsText, setCommittedCandidateIdsText] = useState("");
   const [candidateSetText, setCandidateSetText] = useState("");
   const [candidateSetVersion, setCandidateSetVersion] = useState(0);
-  const [candidateSetConflict, setCandidateSetConflict] = useState<string | null>(null);
-  const [candidateConflictServerIds, setCandidateConflictServerIds] = useState<string[]>([]);
   const [firstPassJobs, setFirstPassJobs] = useState<Record<string, unknown>[]>([]);
   const scanRef = useRef<TwResearchScanSnapshot | null>(null);
   const scanIdRef = useRef<string | null>(scanId);
@@ -507,10 +530,6 @@ export function TwResearchPage({
     retry: false,
   });
 
-  const [candidateSaveError, setCandidateSaveError] = useState<TwResearchTranslationKey | null>(
-    null,
-  );
-
   const researchRunQuery = useQuery({
     queryKey: ["tw-research-run-current"],
     queryFn: async (): Promise<TwResearchRun | null> => {
@@ -578,9 +597,7 @@ export function TwResearchPage({
     setPendingFullRunDeletionState(pending);
     writeSession(PENDING_RUN_DELETION_KEY, pending ? "1" : null);
   };
-  const [confirmModal, setConfirmModal] = useState<
-    "cancel" | "archive" | "adopt" | "start_new" | null
-  >(null);
+  const [confirmModal, setConfirmModal] = useState<TwResearchConfirmModal>(null);
   const [adoptConflictCode, setAdoptConflictCode] = useState<string | null>(null);
 
   useEffect(() => {
@@ -616,6 +633,7 @@ export function TwResearchPage({
     void queryClient.invalidateQueries({ queryKey: ["tw-research-progress"] });
     void queryClient.invalidateQueries({ queryKey: ["tw-research-manifest"] });
     void queryClient.invalidateQueries({ queryKey: ["tw-research-chip-evidence"] });
+    void queryClient.invalidateQueries({ queryKey: ["tw-research-pick-symbols"] });
     if (firstPassJobId) {
       void queryClient.invalidateQueries({
         queryKey: ["tw-research-first-pass-progress", firstPassJobId],
@@ -629,9 +647,6 @@ export function TwResearchPage({
   const clearCandidateLocalStateAfterDeletion = () => {
     setCandidateSetVersion(0);
     setCandidateSetText("");
-    setCandidateIdsText("");
-    setCommittedCandidateIdsText("");
-    setCandidateSetConflict(null);
     void queryClient.removeQueries({
       queryKey: ["tw-research-candidate-set-latest"],
     });
@@ -799,7 +814,14 @@ export function TwResearchPage({
   };
 
   const runJobManage = async (
-    action: "cancel" | "archive" | "unarchive" | "delete" | "delete_full_run" | "retry_delete",
+    action:
+      | "stop_run"
+      | "cancel_job"
+      | "archive"
+      | "unarchive"
+      | "delete"
+      | "delete_full_run"
+      | "retry_delete",
   ) => {
     if (jobManageBusy) return;
     if (action === "delete") {
@@ -819,8 +841,12 @@ export function TwResearchPage({
       }
       return;
     }
+    if (action === "stop_run") {
+      setConfirmModal("stop_run");
+      return;
+    }
     if (!firstPassJobId) return;
-    if (action === "cancel" || action === "archive") {
+    if (action === "cancel_job" || action === "archive") {
       setConfirmModal(action);
       return;
     }
@@ -846,19 +872,18 @@ export function TwResearchPage({
   };
 
   const confirmManageModal = async () => {
-    if (!confirmModal || !firstPassJobId || jobManageBusy) return;
+    if (!confirmModal || jobManageBusy) return;
+    const displayedJobId = firstPassJobId;
+    if ((confirmModal === "cancel_job" || confirmModal === "archive") && !displayedJobId) return;
     setJobManageBusy(true);
     setJobManageMessage(null);
     try {
-      if (confirmModal === "cancel") {
-        if (String(researchRunQuery.data?.phase ?? "") === "phase2_technical") {
-          await stopTwResearchRun();
-        } else {
-          await cancelTwResearchFirstPassJob(firstPassJobId);
-        }
-      } else if (confirmModal === "archive") {
-        await archiveTwResearchFirstPassJob(firstPassJobId);
-      }
+      await runConfirmedManageAction({
+        confirmModal,
+        displayedJobId,
+        phase: researchRunQuery.data?.phase ?? "",
+        ownedJobId: researchRunQuery.data?.firstPassJobId,
+      });
       setConfirmModal(null);
       invalidateJobQueries();
     } catch (error) {
@@ -1043,12 +1068,6 @@ export function TwResearchPage({
     if (!candidateSet) return;
     setCandidateSetVersion(Number(candidateSet.version ?? 0));
     setCandidateSetText(JSON.stringify(candidateSet, null, 2));
-    if (Array.isArray(candidateSet.stockIds)) {
-      const text = candidateSet.stockIds.map(String).join("\n");
-      setCommittedCandidateIdsText(text);
-      // Only seed the draft once so refresh/conflict never clobber unsaved edits.
-      setCandidateIdsText((current) => (current.trim() ? current : text));
-    }
     // Only seed snapshot/digest from the saved candidate set for legacy flows
     // with no research run and no first-pass job. A run's snapshot comes from
     // the run itself (#428); starting a new job clears these.
@@ -2338,6 +2357,7 @@ export function TwResearchPage({
       void queryClient.invalidateQueries({
         queryKey: ["tw-research-first-pass-progress", firstPassJobId],
       });
+      void queryClient.invalidateQueries({ queryKey: ["tw-research-pick-symbols"] });
       void queryClient.invalidateQueries({ queryKey: ["tw-research-first-pass-jobs"] });
       refreshFirstPassPipelineQueries();
     },
@@ -2462,93 +2482,66 @@ export function TwResearchPage({
     pageDigest: firstPassDigest,
     manifestDigest: firstPassManifestDigestQuery.data,
   });
-  const approveCandidatesReason: TranslationKey | null = !approveSnapshotId
+  const pickSnapshotReason: TranslationKey | null = !approveSnapshotId
     ? "research.tw.approveReason.firstPassIncomplete"
-    : !candidateIdsText.trim()
-      ? "research.tw.approveReason.needStock"
-      : !effectiveFirstPassDigest
-        ? firstPassManifestDigestQuery.isFetching
-          ? "research.tw.approveReason.loadingDigest"
-          : "research.tw.approveReason.digestError"
-        : null;
+    : !effectiveFirstPassDigest
+      ? firstPassManifestDigestQuery.isFetching
+        ? "research.tw.approveReason.loadingDigest"
+        : "research.tw.approveReason.digestError"
+      : null;
 
-  const saveCandidateSetMutation = useMutation({
-    mutationFn: async () => {
-      if (!approveSnapshotId || !effectiveFirstPassDigest) {
-        throw new Error("missing_first_pass_snapshot_or_digest");
+  const savePickCandidates = async (stockIds: string[], expectedVersion: number) => {
+    if (!approveSnapshotId || !effectiveFirstPassDigest) {
+      throw new Error("missing_first_pass_snapshot_or_digest");
+    }
+    // When a First-Pass Job is selected, refuse mismatched snapshot provenance
+    // so candidate submissions cannot silently use another job's evidence.
+    // A run's own snapshot is authoritative, even while another job is browsed (#428).
+    if (firstPassJobId && !runFirstPassSnapshotId) {
+      const progressSnap = firstPassProgressQuery.data?.activeSnapshotId;
+      if (progressSnap && String(progressSnap) !== String(firstPassSnapshotId)) {
+        throw new Error("snapshot_job_mismatch");
       }
-      // When a First-Pass Job is selected, refuse mismatched snapshot provenance
-      // so candidate submissions cannot silently use another job's evidence.
-      // A run's own snapshot is authoritative, even while another job is browsed (#428).
-      if (firstPassJobId && !runFirstPassSnapshotId) {
-        const progressSnap = firstPassProgressQuery.data?.activeSnapshotId;
-        if (
-          progressSnap &&
-          String(progressSnap) !== String(firstPassSnapshotId)
-        ) {
-          throw new Error("snapshot_job_mismatch");
-        }
-        const listedJob = firstPassJobs.find(
-          (job) => String(job.jobId ?? "") === String(firstPassJobId),
-        );
-        const listedSnap = listedJob?.activeSnapshotId;
-        if (listedSnap && String(listedSnap) !== String(firstPassSnapshotId)) {
-          throw new Error("snapshot_job_mismatch");
-        }
+      const listedJob = firstPassJobs.find(
+        (job) => String(job.jobId ?? "") === String(firstPassJobId),
+      );
+      const listedSnap = listedJob?.activeSnapshotId;
+      if (listedSnap && String(listedSnap) !== String(firstPassSnapshotId)) {
+        throw new Error("snapshot_job_mismatch");
       }
-      setCandidateSetConflict(null);
-      return submitTwResearchCandidateSet({
-        firstPassSnapshotId: approveSnapshotId,
-        firstPassDigest: effectiveFirstPassDigest,
-        stockIds: normalizeTwStockIds(splitLines(candidateIdsText)),
-        origin: "manual",
-        expectedVersion: candidateSetVersion,
-      });
-    },
-    onSuccess: (candidateSet) => {
-      const text = Array.isArray(candidateSet.stockIds)
-        ? candidateSet.stockIds.map(String).join("\n")
-        : candidateIdsText;
-      setCandidateSetText(JSON.stringify(candidateSet, null, 2));
-      setCandidateSetVersion(Number(candidateSet.version ?? 0));
-      setCommittedCandidateIdsText(text);
-      setCandidateIdsText(text);
-      setCandidateConflictServerIds([]);
-      setCandidateSetConflict(null);
-      setCandidateSaveError(null);
-      void queryClient.invalidateQueries({ queryKey: ["tw-research-candidate-set-latest"] });
-      void queryClient.invalidateQueries({ queryKey: ["tw-research-run-current"] });
-    },
-    onError: async (error) => {
-      const apiError = toApiError(error);
-      // Show a plain-language reason instead of failing silently (#428).
-      setCandidateSaveError(candidateSaveErrorKey(apiError.body ?? apiError.detail));
-      if (apiError.status !== 409) return;
-      try {
-        const latest = await fetchTwResearchLatestCandidateSet();
-        const serverIds = Array.isArray(latest.stockIds)
-          ? latest.stockIds.map(String)
-          : [];
-        // Preserve unsaved analyst draft; refresh only server version + committed view.
-        setCandidateSetVersion(Number(latest.version ?? 0));
-        setCandidateSetText(JSON.stringify(latest, null, 2));
-        setCommittedCandidateIdsText(serverIds.join("\n"));
-        setCandidateConflictServerIds(serverIds);
-        setCandidateSetConflict(
-          t("research.tw.candidateVersionConflict", {
-            version: String(latest.version ?? 0),
-          }),
-        );
-      } catch {
-        setCandidateSetConflict(t("research.tw.candidateVersionConflictRefreshFailed"));
-      }
-    },
-  });
+    }
+    return submitTwResearchCandidateSet({
+      firstPassSnapshotId: approveSnapshotId,
+      firstPassDigest: effectiveFirstPassDigest,
+      stockIds: normalizeTwStockIds(stockIds),
+      origin: "manual",
+      expectedVersion,
+    });
+  };
+
+  const applySavedCandidateSet = (candidateSet: Record<string, unknown>) => {
+    if (!candidateSet || Object.keys(candidateSet).length === 0) return;
+    setCandidateSetText(JSON.stringify(candidateSet, null, 2));
+    setCandidateSetVersion(Number(candidateSet.version ?? 0));
+    void queryClient.invalidateQueries({ queryKey: ["tw-research-candidate-set-latest"] });
+    void queryClient.invalidateQueries({ queryKey: ["tw-research-run-current"] });
+  };
+
+  const refreshLatestCandidateSet = async () => {
+    try {
+      return await fetchTwResearchLatestCandidateSet();
+    } catch (error) {
+      if (toApiError(error).status === 404) return null;
+      throw error;
+    }
+  };
 
   const startTechnicalFromCandidateMutation = useMutation({
-    mutationFn: async () =>
+    mutationFn: async (expectedVersion: number | void) =>
       createTwResearchTechnicalScanFromCandidateSet({
-        expectedVersion: candidateSetVersion || undefined,
+        expectedVersion:
+          (typeof expectedVersion === "number" ? expectedVersion : candidateSetVersion) ||
+          undefined,
         targetCount: 10,
       }),
     onSuccess: (created) => {
@@ -3007,10 +3000,8 @@ export function TwResearchPage({
     return {
       ...model,
       primary: membershipSaveIsPrimary ? null : model.primary,
-      showStop: model.showStop && !browsingHistoricalFirstPassJob,
     };
   }, [
-    browsingHistoricalFirstPassJob,
     executionStatusMessage,
     membershipSaveIsPrimary,
     statusCardProgress,
@@ -3245,7 +3236,7 @@ export function TwResearchPage({
               }
             }}
             onStartNew={requestStartResearch}
-            onStop={() => void runJobManage("cancel")}
+            onStop={() => void runJobManage("stop_run")}
             onExportEvidence={() => exportReportEvidenceMutation.mutate()}
             onLoadExample={() => loadEvidenceExampleMutation.mutate()}
           />
@@ -3469,167 +3460,38 @@ export function TwResearchPage({
 
           <TwResearchCollectStep model={collectStepModel} />
 
-          <section
-            data-testid="tw-research-flow-stage-3"
-            aria-current={
-              researchUiStage === "awaiting_candidate_selection" ? "step" : undefined
+          <TwResearchPickStep
+            t={t}
+            language={language}
+            researchUiStage={researchUiStage}
+            run={researchRunQuery.data}
+            pickJobId={pickChecklistJobId({
+              runOwnedJobId: runOwnedFirstPassJobId,
+              hasResearchRun: Boolean(researchRunQuery.data),
+              selectedJobId: firstPassJobId,
+            })}
+            snapshotReason={pickSnapshotReason}
+            onRetryDigest={() => void firstPassManifestDigestQuery.refetch()}
+            snapshotId={approveSnapshotId}
+            candidateSetVersion={candidateSetVersion}
+            latestCandidateSet={candidateSetQuery.data}
+            candidateApproved={candidateSelectionApproved}
+            candidateSetText={candidateSetText}
+            saveCandidates={savePickCandidates}
+            startTechnical={(expectedVersion) =>
+              startTechnicalFromCandidateMutation.mutateAsync(expectedVersion)
             }
-          >
-          <Tile data-testid="tw-research-pick-candidates">
-            <Stack gap={4}>
-              <div>
-                <h2 className="cds--productive-heading-03">{t("research.tw.flow.stage3")}</h2>
-              </div>
-              <TextArea
-                id="tw-research-candidate-ids"
-                data-testid="tw-research-candidate-ids"
-                labelText={t("research.tw.candidateIds")}
-                value={candidateIdsText}
-                onChange={(event) => setCandidateIdsText(event.target.value)}
-                rows={3}
-              />
-              <p className="cds--helper-text-01" data-testid="tw-research-candidate-version">
-                {t("research.tw.candidateVersion", { version: candidateSetVersion })}
-              </p>
-              {candidateSetConflict ? (
-                <Stack gap={3}>
-                  <RequestStateNotice
-                    kind="validation"
-                    scopeLabel={t("research.tw.saveCandidateSet")}
-                    status={409}
-                    detail={candidateSetConflict}
-                  />
-                  <TextArea
-                    id="tw-research-candidate-committed"
-                    data-testid="tw-research-candidate-committed"
-                    labelText={t("research.tw.candidateCommitted")}
-                    value={committedCandidateIdsText}
-                    readOnly
-                    rows={3}
-                  />
-                  <TextArea
-                    id="tw-research-candidate-proposed"
-                    data-testid="tw-research-candidate-proposed"
-                    labelText={t("research.tw.candidateProposed")}
-                    value={candidateIdsText}
-                    readOnly
-                    rows={3}
-                  />
-                  <Stack gap={3} orientation="horizontal">
-                    <Button
-                      kind="secondary"
-                      size="sm"
-                      data-testid="tw-research-candidate-reapply"
-                      onClick={() => {
-                        // Keep draft; only bump expected version already refreshed.
-                        setCandidateSetConflict(null);
-                      }}
-                    >
-                      {t("research.tw.candidateReapply")}
-                    </Button>
-                    <Button
-                      kind="danger--tertiary"
-                      size="sm"
-                      data-testid="tw-research-candidate-discard"
-                      onClick={() => {
-                        setCandidateIdsText(committedCandidateIdsText);
-                        setCandidateConflictServerIds([]);
-                        setCandidateSetConflict(null);
-                      }}
-                    >
-                      {t("research.tw.candidateDiscard")}
-                    </Button>
-                    <Button
-                      kind="secondary"
-                      size="sm"
-                      data-testid="tw-research-candidate-resolve-save"
-                      disabled={saveCandidateSetMutation.isPending}
-                      onClick={() => saveCandidateSetMutation.mutate()}
-                    >
-                      {t("research.tw.candidateResolveSave")}
-                    </Button>
-                  </Stack>
-                  {candidateConflictServerIds.length ? (
-                    <p className="cds--helper-text-01" data-testid="tw-research-candidate-server-count">
-                      {t("research.tw.candidateServerCount", {
-                        count: String(candidateConflictServerIds.length),
-                      })}
-                    </p>
-                  ) : null}
-                </Stack>
-              ) : null}
-              <Stack gap={3} orientation="horizontal">
-                <Button
-                  kind="secondary"
-                  size="sm"
-                  data-testid="tw-research-approve-candidates"
-                  disabled={Boolean(approveCandidatesReason) || saveCandidateSetMutation.isPending}
-                  onClick={() => saveCandidateSetMutation.mutate()}
-                >
-                  {t("research.tw.saveCandidateSet")}
-                </Button>
-                {!candidateSelectionApproved ? (
-                  <p className="cds--helper-text-01">
-                    {t("research.tw.technicalNeedsCandidateApproval")}
-                  </p>
-                ) : null}
-              </Stack>
-              {candidateSaveError ? (
-                <p
-                  className="cds--helper-text-01"
-                  role="alert"
-                  data-testid="tw-research-candidate-save-error"
-                >
-                  {t(candidateSaveError)}
-                </p>
-              ) : null}
-              {approveCandidatesReason ? (
-                <Stack gap={3} orientation="horizontal">
-                  <p className="cds--helper-text-01" data-testid="tw-research-approve-reason">
-                    {t(approveCandidatesReason)}
-                  </p>
-                  {approveCandidatesReason === "research.tw.approveReason.digestError" ? (
-                    <Button
-                      kind="ghost"
-                      size="sm"
-                      data-testid="tw-research-approve-retry"
-                      onClick={() => void firstPassManifestDigestQuery.refetch()}
-                    >
-                      {t("research.tw.approveReason.retry")}
-                    </Button>
-                  ) : null}
-                </Stack>
-              ) : null}
-              {!candidateSelectionApproved ? (
-                <p
-                  className="cds--helper-text-01"
-                  data-testid="tw-research-technical-gate-hint"
-                >
-                  {t("research.tw.technicalNeedsCandidateApproval")}
-                </p>
-              ) : null}
-              {showPhase2ExecutionMessage && phase2ExecutionMessage ? (
-                <p
-                  className="cds--helper-text-01"
-                  data-testid="tw-research-phase2-execution-status"
-                >
-                  {phase2ExecutionMessage}
-                </p>
-              ) : null}
-              {candidateSetText ? (
-                <AdvancedDetailsDisclosure>
-                  <TextArea
-                    id="tw-research-candidate-set-json"
-                    labelText={t("research.tw.saveCandidateSet")}
-                    value={candidateSetText}
-                    readOnly
-                    rows={4}
-                  />
-                </AdvancedDetailsDisclosure>
-              ) : null}
-            </Stack>
-          </Tile>
-          </section>
+            refreshLatestCandidateSet={refreshLatestCandidateSet}
+            onCandidateSetSaved={applySavedCandidateSet}
+          />
+          {showPhase2ExecutionMessage && phase2ExecutionMessage ? (
+            <p
+              className="cds--helper-text-01"
+              data-testid="tw-research-phase2-execution-status"
+            >
+              {phase2ExecutionMessage}
+            </p>
+          ) : null}
 
           <section
             data-testid="tw-research-flow-stage-4"

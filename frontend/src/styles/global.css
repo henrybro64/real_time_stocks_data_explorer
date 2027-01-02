@@ -25,6 +25,45 @@ html {
   background: var(--cds-background);
 }
 
+[data-testid="tw-research-page"],
+[data-testid="tw-research-page"] .cds--css-grid-column,
+[data-testid="tw-research-page"] .cds--css-grid-column > *,
+[data-testid="tw-research-page"] .cds--stack-vertical,
+[data-testid="tw-research-page"] .cds--tile,
+[data-testid="tw-research-tabs"],
+[data-testid="tw-research-single-flow"],
+[data-testid="tw-research-flow-stage-2"],
+[data-testid="tw-research-flow-stage-3"],
+[data-testid="tw-research-collect-check"],
+[data-testid="tw-research-pick-candidates"],
+[data-testid="tw-research-pipeline"],
+[data-testid="tw-research-advanced-details"],
+.tw-research-pick-table-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+
+[data-testid="tw-research-page"] .cds--stack-vertical {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+[data-testid="tw-research-page"] .cds--stack-horizontal {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--cds-stack-gap, 0);
+  max-width: 100%;
+}
+
+.tw-research-pick-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.tw-research-pick-table-wrap .cds--data-table {
+  min-width: 100%;
+}
+
 .tw-research-step-bar {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

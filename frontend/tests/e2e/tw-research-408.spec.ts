@@ -56,7 +56,25 @@ function awaitingFixture(): E2eTwResearchFirstPassFixture {
     phase2Execution: null,
     technicalResults: null,
     technicalScan: null,
+    symbolsResult: {
+      jobId: JOB_ID,
+      total: FROZEN_STOCK_IDS.length,
+      records: FROZEN_STOCK_IDS.map((stockId) => ({
+        stockId,
+        displayLabel: stockId.replace("TW:", ""),
+        status: "ok",
+        sectorThemeKeys: ["tw-semiconductor"],
+      })),
+    },
   };
+}
+
+async function pickStocks(page: Page, stockIds: string[]) {
+  for (const stockId of stockIds) {
+    const row = page.getByTestId(`tw-research-pick-row-${stockId}`);
+    await row.scrollIntoViewIfNeeded();
+    await row.locator("label.cds--checkbox-label").click();
+  }
 }
 
 async function openResearch(page: Page, fixture: E2eTwResearchFirstPassFixture) {
@@ -102,7 +120,7 @@ async function hideCandidateSetUntilSaved(page: Page) {
 }
 
 test.describe("TW research Step 3 approval and Step 4 selected status (#408)", () => {
-  test("completed first pass: approve is enabled with no Step 2 click", async ({ page }) => {
+  test("completed first pass: start is enabled with no Step 2 click", async ({ page }) => {
     await hideCandidateSetUntilSaved(page);
     let manifestRequests = 0;
     await page.route(`**/api/tw-research/first-pass/snapshots/${SNAPSHOT_ID}/manifest`, (route) => {
@@ -111,17 +129,18 @@ test.describe("TW research Step 3 approval and Step 4 selected status (#408)", (
     });
     await openResearch(page, awaitingFixture());
 
-    const approve = page.getByTestId("tw-research-approve-candidates");
-    await expect(approve).toBeDisabled();
-    // Specific reason and next action, visible next to the disabled button.
+    const start = page.getByTestId("tw-research-start-pick-technical");
+    await expect(start).toBeDisabled();
     await expect(page.getByTestId("tw-research-approve-reason")).toHaveText(
-      "請先輸入至少一檔股票，再按下核准。",
+      "請先勾選至少一檔股票，再開始技術分析。",
     );
-    await expect(page.getByTestId("tw-research-technical-gate-hint")).toBeVisible();
+    await page.getByTestId("tw-research-go-to-selection").click();
+    await expect(page.getByTestId("tw-research-flow-stage-3")).toBeInViewport();
 
-    await page.getByTestId("tw-research-candidate-ids").fill("2303\n2330");
+    await pickStocks(page, ["TW:2303", "TW:2330"]);
 
-    await expect(approve).toBeEnabled({ timeout: 15_000 });
+    await expect(start).toBeEnabled({ timeout: 15_000 });
+    await expect(start).toHaveText("開始技術分析（2 檔）");
     await expect(page.getByTestId("tw-research-approve-reason")).toHaveCount(0);
     expect(manifestRequests).toBeGreaterThan(0);
   });
@@ -144,37 +163,33 @@ test.describe("TW research Step 3 approval and Step 4 selected status (#408)", (
     });
     await openResearch(page, awaitingFixture());
 
-    await page.getByTestId("tw-research-candidate-ids").fill("2303");
+    await pickStocks(page, ["TW:2303"]);
 
-    await expect(page.getByTestId("tw-research-approve-candidates")).toBeDisabled();
+    await expect(page.getByTestId("tw-research-start-pick-technical")).toBeDisabled();
     await expect(page.getByTestId("tw-research-approve-reason")).toHaveText(
       "無法讀取第一輪資料摘要，請重試。",
     );
     await page.getByTestId("tw-research-approve-retry").click();
-    await expect(page.getByTestId("tw-research-approve-candidates")).toBeEnabled({
+    await expect(page.getByTestId("tw-research-start-pick-technical")).toBeEnabled({
       timeout: 15_000,
     });
   });
 
-  for (const typed of [["2303", "2330"], ["TW:2303", "TW:2330"]]) {
-    test(`saving candidates typed as ${typed[0]} shows selected stocks as waiting, not not-selected`, async ({
-      page,
-    }) => {
-      await hideCandidateSetUntilSaved(page);
-      await openResearch(page, awaitingFixture());
+  test("starting technical analysis from the checklist saves the selected stocks", async ({
+    page,
+  }) => {
+    await hideCandidateSetUntilSaved(page);
+    await openResearch(page, awaitingFixture());
 
-      await page.getByTestId("tw-research-candidate-ids").fill(typed.join("\n"));
-      await expect(page.getByTestId("tw-research-approve-candidates")).toBeEnabled({
-        timeout: 15_000,
-      });
-      await page.getByTestId("tw-research-approve-candidates").click();
-
-      await expectSelectedStatusInStep4(page, {
-        waiting: ["TW:2303", "TW:2330"],
-        notSelected: ["TW:2454", "TW:3711"],
-      });
+    await pickStocks(page, ["TW:2303", "TW:2330"]);
+    await expect(page.getByTestId("tw-research-start-pick-technical")).toBeEnabled({
+      timeout: 15_000,
     });
-  }
+    await page.getByTestId("tw-research-start-pick-technical").click();
+    await expect(page.getByTestId("tw-research-pick-readonly-note")).toBeVisible({
+      timeout: 15_000,
+    });
+  });
 
   test("pinned scan with a newer approved selection: new picks show as waiting, not not-selected", async ({
     page,
