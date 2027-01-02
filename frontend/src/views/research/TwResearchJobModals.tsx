@@ -19,6 +19,7 @@ type TwResearchJobModalsModel = Pick<
   | "jobManageBusy"
   | "confirmAdoptModal"
   | "confirmManageModal"
+  | "confirmStartNew"
   | "deleteModalOpen"
   | "setDeleteModalOpen"
   | "setDeletePreview"
@@ -42,6 +43,7 @@ export function TwResearchJobModals({ model }: { model: TwResearchJobModalsModel
     jobManageBusy,
     confirmAdoptModal,
     confirmManageModal,
+    confirmStartNew,
     deleteModalOpen,
     setDeleteModalOpen,
     setDeletePreview,
@@ -60,16 +62,20 @@ export function TwResearchJobModals({ model }: { model: TwResearchJobModalsModel
       >
         <ModalHeader
           title={t(
-            confirmModal === "adopt"
-              ? "research.tw.resumeCollectionModalTitle"
-              : confirmModal === "archive"
-                ? "research.tw.archiveJobModalTitle"
-                : "research.tw.cancelJobModalTitle",
+            confirmModal === "start_new"
+              ? "research.tw.startNewModalTitle"
+              : confirmModal === "adopt"
+                ? "research.tw.resumeCollectionModalTitle"
+                : confirmModal === "archive"
+                  ? "research.tw.archiveJobModalTitle"
+                  : "research.tw.cancelJobModalTitle",
           )}
         />
         <ModalBody>
           <p className="cds--body-compact-01">
-            {confirmModal === "adopt"
+            {confirmModal === "start_new"
+              ? t("research.tw.startNewConfirm")
+              : confirmModal === "adopt"
               ? (() => {
                   const progress = firstPassProgressQuery.data as
                     | (FirstPassProgressLike & { jobId?: string })
@@ -132,10 +138,16 @@ export function TwResearchJobModals({ model }: { model: TwResearchJobModalsModel
             disabled={
               confirmModal === "adopt"
                 ? adoptFirstPassMutation.isPending || !selectedAdoptDigest
-                : jobManageBusy
+                : confirmModal === "start_new"
+                  ? false
+                  : jobManageBusy
             }
             data-testid="tw-research-confirm-modal-confirm"
             onClick={() => {
+              if (confirmModal === "start_new") {
+                confirmStartNew();
+                return;
+              }
               if (confirmModal === "adopt") {
                 confirmAdoptModal();
                 return;

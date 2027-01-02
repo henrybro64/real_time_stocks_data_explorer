@@ -104,7 +104,7 @@ async function openResearch(
   }, options?.language ?? "zh-TW");
   await page.goto("/research/tw");
   await expect(page.locator("#main-content")).toBeVisible();
-  await expect(page.getByTestId("tw-research-investor-summary")).toBeVisible();
+  await expect(page.getByTestId("tw-research-status-card")).toBeVisible();
   const panel = page.getByTestId("tw-research-pipeline");
   await expect(panel).toHaveCount(1);
   return panel;

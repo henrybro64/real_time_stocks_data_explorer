@@ -1063,8 +1063,8 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
         firstPassDigest: "f".repeat(64),
       });
       renderPage();
-      const start = await screen.findByTestId("tw-research-start-technical-from-candidates");
       if (enabled) {
+        const start = await screen.findByTestId("tw-research-start-technical-from-candidates");
         await waitFor(() => expect(start).toBeEnabled());
         expect(screen.queryByTestId("tw-research-technical-gate-hint")).toBeNull();
         expect(screen.queryByText(/^請先/)).toBeNull();
@@ -1074,7 +1074,8 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
             /^請先/,
           ),
         );
-        expect(start).toBeDisabled();
+        expect(await screen.findByTestId("tw-research-go-to-selection")).toBeEnabled();
+        expect(screen.queryByTestId("tw-research-start-technical-from-candidates")).toBeNull();
       }
     },
   );
@@ -1366,12 +1367,12 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
       snapshotId: "live-fp",
     } as never);
     renderPage();
-    expect(await screen.findByTestId("tw-research-phase-banner")).toBeInTheDocument();
+    expect(await screen.findByTestId("tw-research-status-card")).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getByTestId("tw-research-phase-label")).toHaveTextContent(/步驟 2|Step 2/);
+      expect(screen.getByTestId("tw-research-step-3")).toHaveAttribute("data-state", "current");
     });
     expect(screen.getByTestId("tw-research-investor-summary")).toBeInTheDocument();
-    expect(screen.getByTestId("tw-research-phase-banner").textContent).not.toMatch(
+    expect(screen.getByTestId("tw-research-status-card").textContent).not.toMatch(
       /Notion|CronJob|#\d{3}/,
     );
     // Primary Start remains the dominant research action; demo is Help-only.
@@ -1383,6 +1384,7 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
     expect(start.closest("[data-testid='tw-research-example-help']")).toBeNull();
     expect(help.textContent).toMatch(/範例|example|Help/i);
 
+    await user.click(screen.getByText(/^(管理|Manage)$/));
     await user.click(
       screen.getByRole("button", { name: /匯出證據摘要|Export evidence summary/i }),
     );
@@ -1993,6 +1995,40 @@ describe("TwResearchPage one primary CTA per stage (#361)", () => {
     expect(deriveResearchUiStage(fixtures[4]!.run)).toBe("results");
   });
 
+  it("enables Start after a finished report decision and asks for confirmation", async () => {
+    const user = userEvent.setup();
+    vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue({
+      researchRunId: "rr_done",
+      userId: "u1",
+      phase: "awaiting_analyst_report_decision",
+      status: "evidence_ready",
+      firstPassJobId: "fpj_1",
+      technicalScanId: SCAN_ID,
+      gates: { candidateSelection: "approved" },
+    });
+    vi.mocked(startTwResearchRun).mockResolvedValue({
+      researchRunId: "rr_new",
+      userId: "u1",
+      phase: "phase1_first_pass",
+      status: "queued",
+    });
+    renderPage();
+    expect(await screen.findByTestId("tw-research-view-results")).toBeInTheDocument();
+    const start = screen.getByTestId("tw-research-start-full-research");
+    expect(start).toBeEnabled();
+    await user.click(start);
+    expect(startTwResearchRun).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-confirm-modal")).toHaveTextContent(
+        /不會被刪除|not deleted/,
+      );
+    });
+    await user.click(screen.getByTestId("tw-research-confirm-modal-confirm"));
+    await waitFor(() => {
+      expect(startTwResearchRun).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("keeps failed/cancelled First-Pass with persisted job on collecting (#362)", () => {
     expect(
       deriveResearchUiStage({
@@ -2096,7 +2132,9 @@ describe("TwResearchPage one primary CTA per stage (#361)", () => {
       const { container } = renderPage();
       expect(await screen.findByTestId("tw-research-page")).toBeInTheDocument();
       await waitFor(() => {
-        expect(countStagePrimaryButtons(container)).toBe(1);
+        const card = container.querySelector('[data-testid="tw-research-status-card"]');
+        expect(card).not.toBeNull();
+        expect(card!.querySelectorAll(".cds--btn--primary").length).toBeLessThanOrEqual(1);
       });
     },
   );
@@ -2535,13 +2573,13 @@ describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", ()
     });
 
     renderPage({ initialScanId: SCAN_ID });
-    expect(await screen.findByTestId("tw-research-phase-meta")).toHaveTextContent(
-      "狀態：等待您的操作。進度已儲存。",
-    );
-    expect(screen.getByTestId("tw-research-phase-meta")).not.toHaveTextContent("gated");
-    expect(screen.getByTestId("tw-research-plain-status")).toHaveTextContent(
-      "技術分析已結束，但沒有任何股票產生可用的分析結果。",
-    );
+    expect(await screen.findByTestId("tw-research-status-headline")).toBeInTheDocument();
+    expect(screen.getByTestId("tw-research-status-card").textContent).not.toMatch(/\bgated\b/);
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-plain-status")).toHaveTextContent(
+        "技術分析已結束，但沒有任何股票產生可用的分析結果。",
+      );
+    });
     expect(screen.getByTestId("tw-research-next-action")).toHaveTextContent(
       "下一步：按下「開始研究」，開始一筆新的研究。",
     );

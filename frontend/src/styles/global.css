@@ -25,6 +25,34 @@ html {
   background: var(--cds-background);
 }
 
+.tw-research-step-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.tw-research-step-bar li {
+  border: 1px solid var(--cds-border-subtle);
+  padding: 0.5rem 0.75rem;
+}
+
+.tw-research-step-bar li[data-state="current"] {
+  border-color: var(--cds-border-interactive);
+}
+
+.tw-research-step-bar li[data-state="done"] {
+  color: var(--cds-text-secondary);
+}
+
+@media (max-width: 672px) {
+  .tw-research-step-bar {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
 body {
   margin: 0;
   min-width: 320px;

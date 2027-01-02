@@ -265,7 +265,7 @@ describe("TwResearchPage investor status scenarios (#350/#351)", () => {
     expect(screen.getByTestId("tw-research-next-action")).toHaveTextContent(
       "下一步：按下「開始研究」",
     );
-    expect(screen.getByRole("button", { name: "開始研究" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "開始研究" })).toBeEnabled();
   });
 
   it("0/73 not started", async () => {
@@ -1223,10 +1223,11 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
       },
     });
     renderPage("en");
-    const start = await screen.findByTestId("tw-research-start-full-research");
+    await screen.findByTestId("tw-research-start-full-research");
     await waitFor(() => {
-      expect(start).toBeDisabled();
+      expect(screen.getByTestId("tw-research-start-full-research")).toBeDisabled();
     });
+    const start = screen.getByTestId("tw-research-start-full-research");
     expect(start).toHaveTextContent(/Start research/i);
     expect(start).not.toHaveTextContent(/View progress|查看進度/i);
     expect(await screen.findByTestId("tw-research-stop-research")).toHaveTextContent(
@@ -1249,6 +1250,7 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
       },
     });
     renderPage("en");
+    await user.click(await screen.findByText("Manage"));
     await user.click(await screen.findByTestId("tw-research-stop-research"));
     await user.click(await screen.findByTestId("tw-research-confirm-modal-confirm"));
     await waitFor(() => {

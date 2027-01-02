@@ -63,6 +63,12 @@ import {
   ResearchInvestorSummary,
   type BatchResultView,
 } from "./ResearchInvestorSummary";
+import { ResearchStatusCard } from "./ResearchStatusCard";
+import {
+  researchRunIsActive,
+  researchStatusCardModel,
+  type ResearchStatusPrimaryAction,
+} from "./researchStatusCardModel";
 import {
   researchErrorCopy,
   researchErrorRawDetail,
@@ -125,22 +131,6 @@ import {
   type TwResearchRun,
   type TwResearchScanSnapshot,
 } from "../../services/api/twResearch";
-
-function researchPhaseLabelKey(phase: string | undefined | null): TranslationKey {
-  switch (phase) {
-    case "phase1_first_pass":
-      return "research.tw.phase1";
-    case "awaiting_analyst_candidate_selection":
-      return "research.tw.phaseAwaitingCandidates";
-    case "phase2_technical":
-      return "research.tw.phase2Technical";
-    case "awaiting_analyst_report_decision":
-    case "complete_evidence_ready":
-      return "research.tw.phaseAwaitingReport";
-    default:
-      return "research.tw.phaseIdle";
-  }
-}
 
 /** Persisted ordinary-page workflow stage for one-primary-CTA rules (#361). */
 export type TwResearchUiStage =
@@ -650,7 +640,7 @@ export function TwResearchPage({
     writeSession(PENDING_RUN_DELETION_KEY, pending ? "1" : null);
   };
   const [confirmModal, setConfirmModal] = useState<
-    "cancel" | "archive" | "adopt" | null
+    "cancel" | "archive" | "adopt" | "start_new" | null
   >(null);
   const [adoptConflictCode, setAdoptConflictCode] = useState<string | null>(null);
 
@@ -909,6 +899,11 @@ export function TwResearchPage({
     } finally {
       setJobManageBusy(false);
     }
+  };
+
+  const confirmStartNew = () => {
+    setConfirmModal(null);
+    startFullResearchMutation.mutate();
   };
 
   const confirmManageModal = async () => {
@@ -2163,48 +2158,21 @@ export function TwResearchPage({
     membershipHasUnsavedChanges &&
     !researchRunQuery.data;
 
-  const startResearchIsPrimary =
-    (researchUiStage === "select_scope" && !membershipSaveIsPrimary) ||
-    researchUiStage === "collecting" ||
-    researchUiStage === "results";
-
-  const approveCandidatesIsPrimary = researchUiStage === "awaiting_candidate_selection";
-  const startTechnicalIsPrimary = researchUiStage === "technical_analysis";
-
-  const runIsActiveNonTerminal = useMemo(() => {
-    const run = researchRunQuery.data;
-    if (!run) return false;
-    const status = String(run.status ?? "");
-    const phase = String(run.phase ?? "");
-    if (["failed", "cancelled", "budget_exhausted"].includes(status)) return false;
-    if (runHasNoAnalyzedResults(run)) return false;
-    if (
-      phase === "awaiting_analyst_candidate_selection" ||
-      phase === "awaiting_analyst_report_decision" ||
-      phase === "complete_evidence_ready" ||
-      status === "gated" ||
-      status === "evidence_ready"
-    ) {
-      return true;
-    }
-    // Queued/running without an attached First-Pass Job is recoverable via
-    // idempotent Start (creation-claim reclaim). Do not treat it as executable
-    // work already in progress — otherwise Start stays disabled forever.
-    if (!run.firstPassJobId) {
-      return false;
-    }
-    // Attached job with schedule_enabled=false must keep Start clickable so
-    // the user can re-arm after the executor becomes available (#366).
-    if (runNeedsDrainRearm) {
-      return false;
-    }
-    return (
-      status === "running" ||
-      status === "queued" ||
-      status === "partial" ||
-      status === "deferred"
-    );
-  }, [researchRunQuery.data, runNeedsDrainRearm]);
+  const runIsActive = researchRunIsActive(researchRunQuery.data);
+  const creationClaimLive = useMemo(() => {
+    const expiresRaw = researchRunQuery.data?.jobClaimExpiresAt;
+    if (researchRunQuery.data?.firstPassJobId) return false;
+    if (typeof expiresRaw !== "string" || !expiresRaw.trim()) return false;
+    const expiresMs = Date.parse(expiresRaw);
+    return Number.isFinite(expiresMs) && expiresMs > Date.now();
+  }, [researchRunQuery.data]);
+  // Queued Phase 1 without a job, and an unarmed drain, stay recoverable via Start.
+  const startRecovery =
+    Boolean(researchRunQuery.data) &&
+    String(researchRunQuery.data?.phase ?? "") === "phase1_first_pass" &&
+    (!researchRunQuery.data?.firstPassJobId || runNeedsDrainRearm) &&
+    !creationClaimLive;
+  const runIsActiveNonTerminal = runIsActive && !startRecovery;
 
   const startRetryHint = useMemo(() => {
     const run = researchRunQuery.data;
@@ -2240,6 +2208,14 @@ export function TwResearchPage({
       setFirstPassProgressText(JSON.stringify(run, null, 2));
     },
   });
+
+  const requestStartResearch = () => {
+    if (researchRunQuery.data && !runIsActive) {
+      setConfirmModal("start_new");
+      return;
+    }
+    startFullResearchMutation.mutate();
+  };
 
   const adoptFirstPassMutation = useMutation({
     mutationFn: async (payload: { jobId: string; confirmUniverseDigest: string }) =>
@@ -3034,6 +3010,34 @@ export function TwResearchPage({
         ? listedSnapshotId
         : null;
 
+  const statusCardModel = useMemo(() => {
+    const model = researchStatusCardModel({
+      run: researchRunQuery.data ?? null,
+      uiStage: researchUiStage,
+      progress: investorProgress,
+      executionStatusMessage,
+      executionState: researchRunQuery.data?.execution?.state ?? null,
+      runIsActive,
+    });
+    if (!runSnapshotResolved) {
+      return { ...model, primary: null, showStop: false, canStartNew: false };
+    }
+    return {
+      ...model,
+      primary: membershipSaveIsPrimary ? null : model.primary,
+      showStop: model.showStop && !browsingHistoricalFirstPassJob,
+    };
+  }, [
+    browsingHistoricalFirstPassJob,
+    executionStatusMessage,
+    investorProgress,
+    membershipSaveIsPrimary,
+    researchRunQuery.data,
+    researchUiStage,
+    runIsActive,
+    runSnapshotResolved,
+  ]);
+
   const collectStepModel: TwResearchCollectStepModel = {
     t,
     language,
@@ -3087,6 +3091,7 @@ export function TwResearchPage({
     confirmModal,
     setConfirmModal,
     confirmManageModal,
+    confirmStartNew,
     jobManageBusy,
     jobManageMessage,
     runJobManage,
@@ -3160,19 +3165,39 @@ export function TwResearchPage({
             );
           })}
 
-          <Tile data-testid="tw-research-phase-banner">
-            <Stack gap={3}>
-              <h2 className="cds--productive-heading-03">{t("research.tw.phaseBannerTitle")}</h2>
-              <p className="cds--body-compact-01" data-testid="tw-research-phase-label">
-                {t(researchPhaseLabelKey(researchRunQuery.data?.phase))}
-              </p>
-              {researchRunQuery.data ? (
-                <p className="cds--helper-text-01" data-testid="tw-research-phase-meta">
-                  {t("research.tw.phaseMeta", {
-                    status: statusCodeLabel(researchRunQuery.data.status ?? "—"),
-                  })}
-                </p>
-              ) : null}
+          <ResearchStatusCard
+            model={statusCardModel}
+            actionsReady={runSnapshotResolved}
+            startDisabled={
+              !runSnapshotResolved ||
+              startFullResearchMutation.isPending ||
+              creationPollPhase === "polling" ||
+              runIsActiveNonTerminal ||
+              creationClaimLive
+            }
+            startTechnicalDisabled={
+              !candidateSelectionApproved ||
+              candidateSetVersion <= 0 ||
+              startTechnicalFromCandidateMutation.isPending
+            }
+            exportPending={exportReportEvidenceMutation.isPending}
+            examplePending={loadEvidenceExampleMutation.isPending}
+            runId={
+              researchRunQuery.data
+                ? String(researchRunQuery.data.researchRunId ?? "—")
+                : null
+            }
+            jobId={String(runOwnedFirstPassJobId ?? firstPassJobId ?? "—")}
+            executionTimestamps={executionAdvancedTimestamps}
+            browsedJobId={
+              browsingHistoricalFirstPassJob ? String(firstPassJobId ?? "—") : null
+            }
+            reportEvidenceText={reportEvidenceText}
+            exampleEvidenceText={exampleEvidenceText}
+            startRetryHint={startRetryHint}
+            startOutcomeMessage={startOutcomeMessage}
+            executionStatusMessage={executionStatusMessage}
+            technicalSummary={
               <ResearchInvestorSummary
                 progress={investorProgress}
                 displayedJobId={firstPassJobId}
@@ -3207,157 +3232,36 @@ export function TwResearchPage({
                   Boolean(researchRunQuery.data && runHasNoAnalyzedResults(researchRunQuery.data))
                 }
               />
-              <Stack gap={2} orientation="horizontal">
-                <Button
-                  kind={startResearchIsPrimary ? "primary" : "secondary"}
-                  size="sm"
-                  data-testid="tw-research-start-full-research"
-                  disabled={
-                    startFullResearchMutation.isPending ||
-                    creationPollPhase === "polling" ||
-                    runIsActiveNonTerminal
-                  }
-                  onClick={() => {
-                    startFullResearchMutation.mutate();
-                  }}
-                >
-                  {t("research.tw.startFullResearch")}
-                </Button>
-                <Button
-                  kind="tertiary"
-                  size="sm"
-                  disabled={exportReportEvidenceMutation.isPending}
-                  onClick={() => exportReportEvidenceMutation.mutate()}
-                >
-                  {t("research.tw.exportReportEvidence")}
-                </Button>
-              </Stack>
-              {firstPassJobId && runIsActiveNonTerminal && !browsingHistoricalFirstPassJob ? (
-                <Button
-                  size="sm"
-                  kind="ghost"
-                  data-testid="tw-research-stop-research"
-                  onClick={() => void runJobManage("cancel")}
-                >
-                  {t("research.tw.cancelJob")}
-                </Button>
-              ) : null}
-              {startRetryHint ? (
-                <p
-                  className="cds--helper-text-01"
-                  data-testid="tw-research-start-retry-hint"
-                >
-                  {startRetryHint}
-                </p>
-              ) : null}
-              {startOutcomeMessage ? (
-                <p
-                  className="cds--helper-text-01"
-                  data-testid="tw-research-start-outcome"
-                  role="status"
-                >
-                  {startOutcomeMessage}
-                </p>
-              ) : null}
-              {executionStatusMessage ? (
-                <p
-                  className="cds--helper-text-01"
-                  data-testid="tw-research-execution-status"
-                >
-                  {executionStatusMessage}
-                </p>
-              ) : null}
-              <p className="cds--helper-text-01">{t("research.tw.evidencePackNote")}</p>
-              {researchRunQuery.data || reportEvidenceText || browsingHistoricalFirstPassJob ? (
-                <AdvancedDetailsDisclosure>
-                  {researchRunQuery.data ? (
-                    <p
-                      className="cds--helper-text-01"
-                      data-testid="tw-research-phase-meta-advanced"
-                    >
-                      {t("research.tw.phaseMetaAdvanced", {
-                        runId: String(researchRunQuery.data.researchRunId ?? "—"),
-                        jobId: String(
-                          runOwnedFirstPassJobId ?? firstPassJobId ?? "—",
-                        ),
-                      })}
-                    </p>
-                  ) : null}
-                  {executionAdvancedTimestamps ? (
-                    <p
-                      className="cds--helper-text-01"
-                      data-testid="tw-research-execution-advanced-timestamps"
-                    >
-                      {executionAdvancedTimestamps}
-                    </p>
-                  ) : null}
-                  {browsingHistoricalFirstPassJob ? (
-                    <p
-                      className="cds--helper-text-01"
-                      data-testid="tw-research-browsed-job-advanced"
-                    >
-                      {t("research.tw.browsedJobAdvanced", {
-                        jobId: String(firstPassJobId ?? "—"),
-                      })}
-                    </p>
-                  ) : null}
-                  {reportEvidenceText ? (
-                    <pre
-                      className="cds--body-compact-01"
-                      data-testid="tw-research-report-evidence"
-                      style={{ whiteSpace: "pre-wrap", maxHeight: 240, overflow: "auto" }}
-                    >
-                      {reportEvidenceText}
-                    </pre>
-                  ) : null}
-                </AdvancedDetailsDisclosure>
-              ) : null}
-              <AdvancedDetailsDisclosure
-                titleKey="research.tw.exampleHelpTitle"
-                hintKey="research.tw.exampleHelpHint"
-              >
-                <div data-testid="tw-research-example-help">
-                  <p className="cds--helper-text-01">
-                    {t("research.tw.loadEvidenceExampleNote")}
-                  </p>
-                  <Button
-                    kind="ghost"
-                    size="sm"
-                    data-testid="tw-research-load-evidence-example"
-                    disabled={loadEvidenceExampleMutation.isPending}
-                    onClick={() => loadEvidenceExampleMutation.mutate()}
-                  >
-                    {t("research.tw.loadEvidenceExample")}
-                  </Button>
-                  {exampleEvidenceText ? (
-                    <pre
-                      className="cds--body-compact-01"
-                      data-testid="tw-research-example-evidence"
-                      style={{ whiteSpace: "pre-wrap", maxHeight: 240, overflow: "auto" }}
-                    >
-                      {exampleEvidenceText}
-                    </pre>
-                  ) : null}
-                </div>
-              </AdvancedDetailsDisclosure>
-            </Stack>
-          </Tile>
+            }
+            onPrimary={(action: ResearchStatusPrimaryAction) => {
+              if (action === "start") {
+                requestStartResearch();
+                return;
+              }
+              if (action === "start_technical") {
+                startTechnicalFromCandidateMutation.mutate();
+                return;
+              }
+              const target =
+                action === "go_to_selection"
+                  ? "tw-research-flow-stage-3"
+                  : "tw-research-flow-stage-4";
+              const section = document.querySelector(`[data-testid="${target}"]`);
+              if (section && typeof section.scrollIntoView === "function") {
+                section.scrollIntoView({ behavior: "smooth", block: "start" });
+              }
+            }}
+            onStartNew={requestStartResearch}
+            onStop={() => void runJobManage("cancel")}
+            onExportEvidence={() => exportReportEvidenceMutation.mutate()}
+            onLoadExample={() => loadEvidenceExampleMutation.mutate()}
+          />
 
           <div data-testid="tw-research-tabs">
           <div
             data-testid="tw-research-single-flow"
             aria-label={t("research.tw.flow.aria")}
           >
-          <p className="cds--helper-text-01" data-testid="tw-research-flow-current">
-            {t("research.tw.flow.currentStage")}:{" "}
-            {researchUiStage === "select_scope"
-              ? t("research.tw.flow.stage1")
-              : researchUiStage === "collecting"
-                ? t("research.tw.flow.stage2")
-                : researchUiStage === "awaiting_candidate_selection"
-                  ? t("research.tw.flow.stage3")
-                  : t("research.tw.flow.stage4")}
-          </p>
                 <Stack gap={6}>
           <section
             data-testid="tw-research-flow-stage-1"
@@ -3663,7 +3567,7 @@ export function TwResearchPage({
               ) : null}
               <Stack gap={3} orientation="horizontal">
                 <Button
-                  kind={approveCandidatesIsPrimary ? "primary" : "secondary"}
+                  kind="secondary"
                   size="sm"
                   data-testid="tw-research-approve-candidates"
                   disabled={Boolean(approveCandidatesReason) || saveCandidateSetMutation.isPending}
@@ -3671,24 +3575,11 @@ export function TwResearchPage({
                 >
                   {t("research.tw.saveCandidateSet")}
                 </Button>
-                <Button
-                  kind={startTechnicalIsPrimary ? "primary" : "secondary"}
-                  size="sm"
-                  data-testid="tw-research-start-technical-from-candidates"
-                  disabled={
-                    !candidateSelectionApproved ||
-                    candidateSetVersion <= 0 ||
-                    startTechnicalFromCandidateMutation.isPending
-                  }
-                  title={
-                    candidateSelectionApproved
-                      ? t("research.tw.startTechnicalFromCandidates")
-                      : t("research.tw.technicalNeedsCandidateApproval")
-                  }
-                  onClick={() => startTechnicalFromCandidateMutation.mutate()}
-                >
-                  {t("research.tw.startTechnicalFromCandidates")}
-                </Button>
+                {!candidateSelectionApproved ? (
+                  <p className="cds--helper-text-01">
+                    {t("research.tw.technicalNeedsCandidateApproval")}
+                  </p>
+                ) : null}
               </Stack>
               {candidateSaveError ? (
                 <p

@@ -1,5 +1,8 @@
 import { setE2eAuthenticatedUser } from "./e2eApiMocks";
-import { openTwResearchProgressDisclosure } from "./helpers";
+import {
+  openTwResearchManageDisclosure,
+  openTwResearchProgressDisclosure,
+} from "./helpers";
 import { expect, test } from "./setup";
 
 /**
@@ -20,10 +23,9 @@ test("single-flow stages expose fundamentals, watchlist, and progress disclosure
 }) => {
   await openResearchPage(page);
 
-  await expect(page.getByTestId("tw-research-phase-banner")).toBeVisible();
-  await expect(page.getByTestId("tw-research-phase-label")).toContainText(/Step 4|步驟 4/);
-  await expect(page.getByTestId("tw-research-investor-summary")).toBeVisible();
-  await expect(page.getByTestId("tw-research-phase-banner")).not.toContainText(/Notion|CronJob|#\d{3}/);
+  await expect(page.getByTestId("tw-research-status-card")).toBeVisible();
+  await expect(page.getByTestId("tw-research-step-4")).toHaveAttribute("data-state", "current");
+  await expect(page.getByTestId("tw-research-status-card")).not.toContainText(/Notion|CronJob|#\d{3}/);
 
   await expect(page.getByTestId("tw-research-flow-stage-1")).toBeVisible();
   await expect(page.getByTestId("tw-research-fundamentals")).toBeVisible();
@@ -42,13 +44,13 @@ test("single-flow stages expose fundamentals, watchlist, and progress disclosure
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByTestId("tw-research-tabs")).toBeVisible();
-  await expect(page.getByTestId("tw-research-phase-banner")).toBeVisible();
+  await expect(page.getByTestId("tw-research-status-card")).toBeVisible();
 });
 
 test("analyst evidence example loads as labeled fixture only", async ({ page }) => {
   await openResearchPage(page);
+  await openTwResearchManageDisclosure(page);
   const exampleHelp = page.getByTestId("tw-research-example-help");
-  await exampleHelp.locator("xpath=ancestor::details").locator("summary").click();
   await exampleHelp.getByTestId("tw-research-load-evidence-example").click();
   await expect(page.getByTestId("tw-research-example-evidence")).toContainText("exampleOnly");
   await expect(page.getByTestId("tw-research-example-evidence")).toContainText(

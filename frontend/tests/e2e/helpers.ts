@@ -133,6 +133,32 @@ export async function ensurePortfolioDoesNotContain(page: Page, stockId = TW_STO
  * Progress / latest-verified live under a closed advanced disclosure in the
  * single-flow research layout (#361). Open it before asserting those nodes.
  */
+export async function openTwResearchTechnicalDisclosure(page: Page) {
+  const details = page.locator(
+    '[data-testid="tw-research-status-card"] details:has([data-testid="tw-research-investor-summary"])',
+  );
+  await expect(details).toHaveCount(1);
+  const summary = details.locator(":scope > summary");
+  const isOpen = await details.evaluate((node) => (node as HTMLDetailsElement).open);
+  if (!isOpen) {
+    await summary.click();
+  }
+  await expect(details).toHaveAttribute("open", "");
+}
+
+export async function openTwResearchManageDisclosure(page: Page) {
+  const manage = page.locator(
+    '[data-testid="tw-research-status-card"] details:has([data-testid="tw-research-example-help"])',
+  );
+  await expect(manage).toHaveCount(1);
+  const summary = manage.locator(":scope > summary");
+  const isOpen = await manage.evaluate((node) => (node as HTMLDetailsElement).open);
+  if (!isOpen) {
+    await summary.click();
+  }
+  await expect(manage).toHaveAttribute("open", "");
+}
+
 export async function openTwResearchProgressDisclosure(page: Page) {
   const progressDetails = page.locator(
     '[data-testid="tw-research-advanced-details"]:has([data-testid="tw-research-tab-progress"])',
