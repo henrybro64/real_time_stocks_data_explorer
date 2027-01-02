@@ -20,6 +20,7 @@ const STEP_KEYS: Record<1 | 2 | 3 | 4, TwResearchTranslationKey> = {
 
 const PRIMARY_TEST_ID: Partial<Record<ResearchStatusPrimaryAction, string>> = {
   start: "tw-research-start-full-research",
+  resume: "tw-research-resume-research",
   start_technical: "tw-research-start-technical-from-candidates",
   go_to_selection: "tw-research-go-to-selection",
   view_results: "tw-research-view-results",
@@ -30,6 +31,7 @@ type Props = {
   actionsReady?: boolean;
   startDisabled: boolean;
   startTechnicalDisabled: boolean;
+  resumeDisabled?: boolean;
   exportPending: boolean;
   examplePending: boolean;
   runId: string | null;
@@ -60,6 +62,7 @@ export function ResearchStatusCard({
   actionsReady = true,
   startDisabled,
   startTechnicalDisabled,
+  resumeDisabled = false,
   exportPending,
   examplePending,
   runId,
@@ -85,6 +88,7 @@ export function ResearchStatusCard({
       : t(model.detailKey, model.detailParams);
   const primaryDisabled =
     (model.primary?.action === "start" && startDisabled) ||
+    (model.primary?.action === "resume" && resumeDisabled) ||
     (model.primary?.action === "start_technical" && startTechnicalDisabled);
 
   return (
@@ -164,7 +168,7 @@ export function ResearchStatusCard({
                 {t(model.primary.labelKey)}
               </Button>
             ) : null}
-            {!actionsReady || model.primary?.action === "start" ? null : (
+            {actionsReady && model.canStartNew ? (
               <Button
                 kind="secondary"
                 size="sm"
@@ -172,11 +176,9 @@ export function ResearchStatusCard({
                 disabled={startDisabled}
                 onClick={onStartNew}
               >
-                {model.canStartNew
-                  ? t("research.tw.statusCard.startNew")
-                  : t("research.tw.startFullResearch")}
+                {t("research.tw.statusCard.startNew")}
               </Button>
-            )}
+            ) : null}
           </Stack>
           {startRetryHint ? (
             <p className="cds--helper-text-01" data-testid="tw-research-start-retry-hint">

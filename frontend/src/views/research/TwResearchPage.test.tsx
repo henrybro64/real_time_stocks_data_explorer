@@ -43,11 +43,8 @@ import {
   type TwResearchScanSnapshot,
   type TwResearchScanSummary,
 } from "../../services/api/twResearch";
-import {
-  TwResearchPage,
-  deriveResearchUiStage,
-  formatTwStockLabel,
-} from "./TwResearchPage";
+import { TwResearchPage, formatTwStockLabel } from "./TwResearchPage";
+import { deriveResearchUiStage } from "./researchStatusCardModel";
 
 vi.mock("../../services/api/twResearch", async () => {
   const actual = await vi.importActual<typeof import("../../services/api/twResearch")>(
@@ -124,6 +121,7 @@ vi.mock("../../services/api/twResearch", async () => {
       });
     }),
     startTwResearchRun: vi.fn(),
+    setTwResearchFirstPassDrain: vi.fn(),
     advanceTwResearchRunGate: vi.fn(),
     postTwResearchReportEvidence: vi.fn(),
     fetchTwResearchReportEvidenceExampleZhTw: vi.fn(async () => ({
@@ -1342,8 +1340,9 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
       },
     });
     renderPage();
-    expect(await screen.findByTestId("tw-research-start-full-research")).toBeInTheDocument();
-    expect(screen.queryAllByTestId("tw-research-start-full-research")).toHaveLength(1);
+    expect(await screen.findByTestId("tw-research-resume-research")).toBeInTheDocument();
+    expect(screen.queryByTestId("tw-research-start-full-research")).toBeNull();
+    expect(screen.queryAllByTestId("tw-research-resume-research")).toHaveLength(1);
     // Advanced standalone create is behind disclosure, not a second primary Start.
     expect(
       await screen.findByTestId("tw-research-execution-status"),

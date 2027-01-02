@@ -142,13 +142,13 @@ const TW_RESEARCH_ROWS = [
   ],
   [
     "research.tw.startWaitingExecutorThenRetry",
-    "Collection job is ready, but automatic collection is not available yet. After the operator enables the executor, press Start again to authorize this same job.",
-    "收集工作已就緒，但自動收集尚未可用。管理員啟用執行器後，請再次按下「開始研究」授權同一個工作。",
+    "Collection job is ready, but automatic collection is not available yet. After the operator enables the executor, press Resume to authorize this same job.",
+    "收集工作已就緒，但自動收集尚未可用。管理員啟用執行器後，請按下「恢復執行」授權同一個工作。",
   ],
   [
     "research.tw.startRearmWhenExecutorReady",
-    "Press Start again to authorize automatic collection for this existing job (no duplicate job will be created).",
-    "請再次按下「開始研究」授權這個既有工作的自動收集（不會建立重複工作）。",
+    "Press Resume to authorize automatic collection for this existing job (no duplicate job will be created).",
+    "請按下「恢復執行」授權這個既有工作的自動收集（不會建立重複工作）。",
   ],
   [
     "research.tw.resumeCollection",
@@ -1718,6 +1718,9 @@ const TW_RESEARCH_ROWS = [
   ["research.tw.statusCard.selectDetail", "Start research after the stock list is ready.", "股票清單就緒後即可開始研究。"],
   ["research.tw.statusCard.collectingHeadline", "Collecting research data.", "正在收集研究資料。"],
   ["research.tw.statusCard.collectingReadyHeadline", "Collection has not started yet.", "資料收集尚未開始。"],
+  ["research.tw.statusCard.pausedHeadline", "Research was paused automatically.", "研究已自動暫停"],
+  ["research.tw.statusCard.collectionPausedHeadline", "Data collection is paused.", "資料收集已暫停"],
+  ["research.tw.statusCard.resume", "Resume", "恢復執行"],
   ["research.tw.statusCard.collectingDetail", "Processed {done} of {total} stocks.", "已處理 {done}／{total} 檔。"],
   ["research.tw.statusCard.collectingDetailNoCount", "Progress counts are not available yet.", "目前還沒有可用的進度數字。"],
   ["research.tw.statusCard.selectionHeadline", "Data collection is finished. Stocks for deeper analysis are not chosen yet.", "資料已收集完成。尚未挑選要深入分析的股票。"],

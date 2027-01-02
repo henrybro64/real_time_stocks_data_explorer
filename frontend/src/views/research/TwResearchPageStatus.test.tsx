@@ -23,8 +23,9 @@ import {
   listTwResearchFirstPassJobs,
   researchProgressRevision,
   runTwResearchFirstPassBatch,
+  setTwResearchFirstPassDrain,
   startTwResearchRun,
-  stopTwResearchRun,
+    stopTwResearchRun,
   type TwResearchRun,
   type TwResearchScanProgress,
   type TwResearchScanSnapshot,
@@ -61,6 +62,7 @@ vi.mock("../../services/api/twResearch", async () => {
     runTwResearchFirstPassBatch: vi.fn(),
     advanceTwResearchRunGate: vi.fn(async () => ({})),
     startTwResearchRun: vi.fn(),
+    setTwResearchFirstPassDrain: vi.fn(),
     adoptTwResearchFirstPassJob: vi.fn(),
     fetchTwResearchFirstPassDeletionPreview: vi.fn(async () => ({
       previewToken: "tok",
@@ -630,14 +632,15 @@ describe("TwResearchPage default UI hides internal terms (#351)", () => {
     expect(advanced).toMatch(/fpj_demo/);
     expect(advanced).toMatch(/rr_demo/);
 
-    // Active run keeps Start as Start research; progress is on the summary (#430).
+    // Active paused collection offers Resume; Start stays hidden while the run is active.
     expect(
       screen.getByRole("button", {
-        name: language === "en" ? /Start research/ : /開始研究/,
+        name: language === "en" ? /Resume/ : /恢復執行/,
       }),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /View progress|查看進度/ })).toBeNull();
-    expect(screen.getAllByTestId("tw-research-start-full-research")).toHaveLength(1);
+    expect(screen.queryByTestId("tw-research-start-full-research")).toBeNull();
+    expect(screen.getAllByTestId("tw-research-resume-research")).toHaveLength(1);
     expect(screen.getByTestId("tw-research-investor-counts").textContent).toMatch(/73/);
     expect(screen.getByTestId("tw-research-next-action").textContent?.length).toBeGreaterThan(
       10,
@@ -1160,7 +1163,7 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
     );
     // Avoid duplicate Start POSTs while the create claim is live.
     await waitFor(() => {
-      expect(screen.getByTestId("tw-research-start-full-research")).toBeDisabled();
+      expect(screen.queryByTestId("tw-research-start-full-research")).toBeNull();
     });
   });
 
@@ -1208,7 +1211,7 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
     });
   });
 
-  it("keeps Start research disabled while an authoritative job is attached and armed", async () => {
+  it("hides Start while an authoritative job is attached and armed", async () => {
     seed({
       run: {
         status: "queued",
@@ -1223,13 +1226,12 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
       },
     });
     renderPage("en");
-    await screen.findByTestId("tw-research-start-full-research");
     await waitFor(() => {
-      expect(screen.getByTestId("tw-research-start-full-research")).toBeDisabled();
+      expect(screen.getByTestId("tw-research-status-card")).toBeInTheDocument();
     });
-    const start = screen.getByTestId("tw-research-start-full-research");
-    expect(start).toHaveTextContent(/Start research/i);
-    expect(start).not.toHaveTextContent(/View progress|查看進度/i);
+    expect(screen.queryByTestId("tw-research-start-full-research")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Start research/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /View progress|查看進度/i })).toBeNull();
     expect(await screen.findByTestId("tw-research-stop-research")).toHaveTextContent(
       /Stop research|停止研究/i,
     );
@@ -1287,16 +1289,16 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
     });
     vi.mocked(startTwResearchRun).mockResolvedValue(armed);
     renderPage("en");
-    const start = await screen.findByTestId("tw-research-start-full-research");
+    const resume = await screen.findByTestId("tw-research-resume-research");
     await waitFor(() => {
-      expect(start).toBeEnabled();
+      expect(resume).toBeEnabled();
     });
     const hint = await screen.findByTestId("tw-research-start-retry-hint");
     expect(hint).toHaveTextContent(/automatic collection is not available|自動收集尚未可用/i);
     expect(hint).not.toHaveTextContent(/actively|collecting|正在進行/i);
-    // After Start succeeds, refetch returns armed-but-not-ticking.
+    // After Resume succeeds, refetch returns armed-but-not-ticking.
     vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue(armed);
-    await user.click(start);
+    await user.click(resume);
     await waitFor(() => {
       expect(startTwResearchRun).toHaveBeenCalled();
     });
@@ -1422,7 +1424,7 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
       startOutcome: "job_resumed",
     });
     renderPage("zh-TW");
-    await user.click(await screen.findByTestId("tw-research-start-full-research"));
+    await user.click(await screen.findByTestId("tw-research-resume-research"));
     const outcome = await screen.findByTestId("tw-research-start-outcome");
     expect(outcome).toHaveTextContent(/已接續現有研究（建立於 2026\/11\/10/);
     expect(outcome).toHaveTextContent(/已處理 12\/73/);
@@ -1457,7 +1459,7 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
       startOutcome: "drain_rearmed",
     });
     renderPage("zh-TW");
-    await user.click(await screen.findByTestId("tw-research-start-full-research"));
+    await user.click(await screen.findByTestId("tw-research-resume-research"));
     expect(await screen.findByTestId("tw-research-start-outcome")).toHaveTextContent(
       /尚未確認自動收集是否會繼續/,
     );
@@ -2032,7 +2034,7 @@ describe("TwResearchPage Start retry when queued without job (#365)", () => {
     );
     expect(startTwResearchRun).toHaveBeenCalledTimes(1);
     await waitFor(() => {
-      expect(screen.getByTestId("tw-research-start-full-research")).toBeDisabled();
+      expect(screen.queryByTestId("tw-research-start-full-research")).toBeNull();
     });
   });
 
@@ -2657,5 +2659,166 @@ describe("truthful First-Pass execution messaging (#371)", () => {
     expect(options).toContain(SAVED_ZH);
     expect(options).toContain("第一輪已嘗試完成");
     expect(options).not.toContain("等待下一次自動收集");
+  });
+});
+
+describe("TwResearchPage paused drain on the status card (#408)", () => {
+  beforeEach(() => {
+    vi.mocked(startTwResearchRun).mockReset();
+    vi.mocked(setTwResearchFirstPassDrain).mockReset();
+  });
+
+  it("shows auto-pause copy on the card without expanding technical details", async () => {
+    seed({
+      run: {
+        firstPassJobId: JOB_ID,
+        scheduleEnabled: false,
+        firstPassDrain: {
+          armed: false,
+          available: true,
+          autoPaused: true,
+          autoPauseReason: "repeated_failures",
+        },
+        execution: { state: "actively_collecting", authorized: true, drainAvailable: true },
+      },
+      progress: { processedCount: 20, universeSize: 73, leaseActive: false },
+    });
+    renderPage("zh-TW");
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-status-headline")).toHaveTextContent(
+        "研究已自動暫停",
+      );
+    });
+    expect(screen.getByTestId("tw-research-status-card-body")).toHaveTextContent(
+      "自動收集因連續失敗已暫停。已儲存的進度會保留。",
+    );
+    expect(screen.getByTestId("tw-research-resume-research")).toHaveTextContent("恢復執行");
+    expect(screen.queryByTestId("tw-research-start-full-research")).toBeNull();
+  });
+
+  it("resumes phase1 through Start without a confirm dialog", async () => {
+    const user = userEvent.setup();
+    seed({
+      run: {
+        firstPassJobId: JOB_ID,
+        scheduleEnabled: false,
+        firstPassDrain: { armed: false, available: true, autoPaused: true },
+      },
+    });
+    vi.mocked(startTwResearchRun).mockResolvedValue(
+      runRecord({
+        firstPassJobId: JOB_ID,
+        scheduleEnabled: true,
+        firstPassDrain: { armed: true, available: true, autoPaused: false },
+      }),
+    );
+    renderPage("zh-TW");
+    await user.click(await screen.findByTestId("tw-research-resume-research"));
+    expect(screen.getByTestId("tw-research-confirm-modal")).not.toHaveClass("is-visible");
+    await waitFor(() => {
+      expect(startTwResearchRun).toHaveBeenCalledTimes(1);
+    });
+    expect(setTwResearchFirstPassDrain).not.toHaveBeenCalled();
+  });
+
+  it("resumes phase2 by enabling the drain and refetching the run", async () => {
+    const user = userEvent.setup();
+    const paused = runRecord({
+      phase: "phase2_technical",
+      status: "running",
+      firstPassJobId: JOB_ID,
+      technicalScanId: "scan_phase2_pause",
+      scheduleEnabled: false,
+      gates: { candidateSelection: "approved" },
+      firstPassDrain: {
+        armed: false,
+        available: true,
+        autoPaused: true,
+        autoPauseReason: "repeated_failures",
+      },
+      phase2Execution: {
+        state: "actively_analyzing",
+        technicalScanId: "scan_phase2_pause",
+      },
+    });
+    const resumed = runRecord({
+      ...paused,
+      firstPassDrain: {
+        armed: true,
+        available: true,
+        autoPaused: false,
+        autoPauseReason: null,
+      },
+    });
+    vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue(paused);
+    vi.mocked(fetchTwResearchScan).mockResolvedValue({
+      scanId: "scan_phase2_pause",
+      status: "running",
+    } as never);
+    vi.mocked(fetchTwResearchScanProgress).mockResolvedValue({
+      scanId: "scan_phase2_pause",
+      status: "running",
+    } as never);
+    vi.mocked(setTwResearchFirstPassDrain).mockImplementation(async () => {
+      vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue(resumed);
+      return resumed;
+    });
+    renderPage("zh-TW");
+    await waitFor(() => {
+      expect(screen.getByTestId("tw-research-status-headline")).toHaveTextContent(
+        "研究已自動暫停",
+      );
+    });
+    const fetchesBefore = vi.mocked(fetchTwResearchRunCurrent).mock.calls.length;
+    await user.click(screen.getByTestId("tw-research-resume-research"));
+    await waitFor(() => {
+      expect(setTwResearchFirstPassDrain).toHaveBeenCalledWith({ enabled: true });
+    });
+    expect(startTwResearchRun).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(vi.mocked(fetchTwResearchRunCurrent).mock.calls.length).toBeGreaterThan(
+        fetchesBefore,
+      );
+    });
+  });
+
+  it("shows a drain 409 through the plain-language error path", async () => {
+    const user = userEvent.setup();
+    seed({
+      run: {
+        phase: "phase2_technical",
+        status: "running",
+        firstPassJobId: JOB_ID,
+        technicalScanId: "scan_phase2_pause",
+        scheduleEnabled: false,
+        gates: { candidateSelection: "approved" },
+        firstPassDrain: { armed: false, available: true, autoPaused: true },
+        phase2Execution: { state: "actively_analyzing" },
+      },
+    });
+    vi.mocked(fetchTwResearchScan).mockResolvedValue({
+      scanId: "scan_phase2_pause",
+      status: "running",
+    } as never);
+    vi.mocked(fetchTwResearchScanProgress).mockResolvedValue({
+      scanId: "scan_phase2_pause",
+      status: "running",
+    } as never);
+    vi.mocked(setTwResearchFirstPassDrain).mockRejectedValue(
+      new ApiError("conflict", {
+        status: 409,
+        detail: JSON.stringify({
+          error: "research_run_revision_conflict",
+          reason: "run_not_active",
+        }),
+        kind: "unknown",
+      }),
+    );
+    renderPage("zh-TW");
+    await user.click(await screen.findByTestId("tw-research-resume-research"));
+    expect(await screen.findByTestId("tw-research-error-first-pass-drain")).toBeInTheDocument();
+    expect(screen.getByTestId("tw-research-error-first-pass-drain")).toHaveTextContent(
+      /發生未預期的錯誤/,
+    );
   });
 });

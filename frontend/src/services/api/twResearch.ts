@@ -304,6 +304,20 @@ export async function stopTwResearchRun() {
   );
 }
 
+export async function setTwResearchFirstPassDrain(body: { enabled: boolean }) {
+  const response = await requestJsonWithBody<{
+    researchRun: TwResearchRun;
+    execution?: TwResearchExecutionStatus | null;
+    phase2Execution?: TwResearchPhase2ExecutionStatus | null;
+  }>("/tw-research/research-runs/first-pass-drain", "POST", body);
+  return {
+    ...response.researchRun,
+    execution: response.execution ?? response.researchRun.execution ?? null,
+    phase2Execution:
+      response.phase2Execution ?? response.researchRun.phase2Execution ?? null,
+  };
+}
+
 export async function archiveTwResearchFirstPassJob(jobId: string) {
   const response = await requestJsonWithBody<{ job: Record<string, unknown> }>(
     `/tw-research/first-pass/jobs/${encodeURIComponent(jobId)}/archive`,

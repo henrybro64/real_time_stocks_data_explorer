@@ -30,7 +30,19 @@ function model(input: Partial<ResearchStatusCardInput> & Pick<ResearchStatusCard
     executionState: input.executionState ?? null,
     runIsActive: input.runIsActive ?? researchRunIsActive(current),
     uiStage: input.uiStage,
+    drainPaused: input.drainPaused ?? null,
+    needsRestart: input.needsRestart ?? false,
   });
+}
+
+function expectSingleResume(card: ReturnType<typeof researchStatusCardModel>) {
+  expect(card.primary).toEqual({
+    action: "resume",
+    labelKey: "research.tw.statusCard.resume",
+  });
+  expect([card.primary].filter(Boolean)).toHaveLength(1);
+  expect(card.headlineKey).not.toBe("research.tw.statusCard.collectingHeadline");
+  expect(card.headlineKey).not.toBe("research.tw.statusCard.technicalRunningHeadline");
 }
 
 function rendered(keys: string[]): string {
@@ -211,5 +223,68 @@ describe("researchStatusCardModel", () => {
     expect(researchRunIsActive(run({ phase: "phase1_first_pass", status: "running", firstPassJobId: "fpj" }))).toBe(
       true,
     );
+  });
+
+  it("auto-paused phase1 with progress offers resume and does not look running", () => {
+    const card = model({
+      run: run({ firstPassJobId: "fpj_1", scheduleEnabled: false }),
+      uiStage: "collecting",
+      progress: { processedCount: 20, universeSize: 73 },
+      drainPaused: { autoPaused: true, reason: "repeated_failures" },
+      needsRestart: true,
+      executionStatusMessage: "正在收集研究資料。",
+    });
+    expectSingleResume(card);
+    expect(card.headlineKey).toBe("research.tw.statusCard.pausedHeadline");
+    expect(card.detailKey).toBe("research.tw.plainStatus.auto_paused");
+    expect(card.progress).toEqual({ done: 20, total: 73 });
+    expect(card.tone).toBe("attention");
+  });
+
+  it("auto-paused phase2 offers resume and does not look running", () => {
+    const card = model({
+      run: run({
+        phase: "phase2_technical",
+        status: "running",
+        technicalScanId: "scan_1",
+        firstPassJobId: "fpj_1",
+      }),
+      uiStage: "technical_analysis",
+      drainPaused: { autoPaused: true, reason: "repeated_failures" },
+      needsRestart: false,
+    });
+    expectSingleResume(card);
+    expect(card.headlineKey).toBe("research.tw.statusCard.pausedHeadline");
+    expect(card.detailKey).toBe("research.tw.plainStatus.auto_paused");
+    expect(card.tone).toBe("attention");
+  });
+
+  it("unarmed phase1 with a job offers resume and shows progress", () => {
+    const card = model({
+      run: run({ firstPassJobId: "fpj_1", scheduleEnabled: false }),
+      uiStage: "collecting",
+      progress: { processedCount: 12, universeSize: 73 },
+      drainPaused: { autoPaused: false, reason: null },
+      needsRestart: true,
+    });
+    expectSingleResume(card);
+    expect(card.headlineKey).toBe("research.tw.statusCard.collectionPausedHeadline");
+    expect(card.progress).toEqual({ done: 12, total: 73 });
+    expect(card.tone).toBe("attention");
+  });
+
+  it("phase1 with no job keeps the not-started copy and a start action", () => {
+    const card = model({
+      run: run({ firstPassJobId: null, status: "queued" }),
+      uiStage: "collecting",
+      needsRestart: true,
+    });
+    expect(card.headlineKey).toBe("research.tw.statusCard.collectingReadyHeadline");
+    expect(card.primary).toEqual({
+      action: "start",
+      labelKey: "research.tw.startFullResearch",
+    });
+    expect([card.primary].filter(Boolean)).toHaveLength(1);
+    expect(card.headlineKey).not.toBe("research.tw.statusCard.collectingHeadline");
   });
 });

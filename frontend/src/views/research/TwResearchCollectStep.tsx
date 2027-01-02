@@ -24,7 +24,7 @@ import {
   jobHistoryOptionLabel,
   type FirstPassProgressLike,
 } from "./researchStatusCopy";
-import type { TwResearchUiStage } from "./TwResearchPage";
+import type { TwResearchUiStage } from "./researchStatusCardModel";
 import { TwResearchChipEvidenceTile } from "./TwResearchChipEvidenceTile";
 import { TwResearchJobModals } from "./TwResearchJobModals";
 import { TwResearchPipelinePanel } from "./TwResearchPipelinePanel";

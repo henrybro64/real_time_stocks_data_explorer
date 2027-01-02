@@ -65,6 +65,7 @@ import {
 } from "./ResearchInvestorSummary";
 import { ResearchStatusCard } from "./ResearchStatusCard";
 import {
+  deriveResearchUiStage,
   researchRunIsActive,
   researchStatusCardModel,
   type ResearchStatusPrimaryAction,
@@ -125,75 +126,13 @@ import {
   saveTwResearchMembership,
   adoptTwResearchFirstPassJob,
   createTwResearchFirstPassJob,
+  setTwResearchFirstPassDrain,
   startTwResearchRun,
   submitTwResearchCandidateSet,
   twResearchCsvUrl,
   type TwResearchRun,
   type TwResearchScanSnapshot,
 } from "../../services/api/twResearch";
-
-/** Persisted ordinary-page workflow stage for one-primary-CTA rules (#361). */
-export type TwResearchUiStage =
-  | "select_scope"
-  | "collecting"
-  | "awaiting_candidate_selection"
-  | "technical_analysis"
-  | "results";
-
-export function deriveResearchUiStage(
-  run: TwResearchRun | null | undefined,
-): TwResearchUiStage {
-  if (!run) return "select_scope";
-  const phase = String(run.phase ?? "");
-  const status = String(run.status ?? "");
-  const approved = String(run.gates?.candidateSelection ?? "") === "approved";
-  const phase2State = String(run.phase2Execution?.state ?? "");
-  const hasPersistedFirstPass = Boolean(
-    run.firstPassJobId || run.firstPassSnapshotId,
-  );
-  const failedOrCancelled =
-    ["failed", "cancelled"].includes(status) || phase2State === "failed";
-
-  // Failure/cancel must win over results — never present as a successful Stage-4 (#362).
-  if (failedOrCancelled) {
-    if (
-      phase === "phase2_technical" ||
-      phase2State === "failed" ||
-      (approved && run.technicalScanId)
-    ) {
-      return "technical_analysis";
-    }
-    if (phase === "phase1_first_pass") {
-      return hasPersistedFirstPass ? "collecting" : "select_scope";
-    }
-    if (hasPersistedFirstPass) {
-      return "collecting";
-    }
-    return "select_scope";
-  }
-
-  if (
-    phase === "awaiting_analyst_report_decision" ||
-    phase === "complete_evidence_ready" ||
-    status === "evidence_ready" ||
-    phase2State === "completed"
-  ) {
-    return "results";
-  }
-  if (phase === "phase2_technical" || (approved && run.technicalScanId)) {
-    return "technical_analysis";
-  }
-  if (approved && phase === "awaiting_analyst_candidate_selection") {
-    return "technical_analysis";
-  }
-  if (phase === "awaiting_analyst_candidate_selection" || status === "gated") {
-    return "awaiting_candidate_selection";
-  }
-  if (phase === "phase1_first_pass") {
-    return "collecting";
-  }
-  return "select_scope";
-}
 
 export { formatTwStockLabel };
 
@@ -2217,6 +2156,22 @@ export function TwResearchPage({
     startFullResearchMutation.mutate();
   };
 
+  const resumeDrainMutation = useMutation({
+    mutationFn: async () => setTwResearchFirstPassDrain({ enabled: true }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["tw-research-run-current"] });
+      await researchRunQuery.refetch();
+    },
+  });
+
+  const requestResumeResearch = () => {
+    if (String(researchRunQuery.data?.phase ?? "") === "phase2_technical") {
+      resumeDrainMutation.mutate();
+      return;
+    }
+    requestStartResearch();
+  };
+
   const adoptFirstPassMutation = useMutation({
     mutationFn: async (payload: { jobId: string; confirmUniverseDigest: string }) =>
       adoptTwResearchFirstPassJob(payload),
@@ -2836,6 +2791,11 @@ export function TwResearchPage({
       error: researchRunQuery.isFetching ? null : researchRunQuery.error,
     },
     {
+      key: "first-pass-drain",
+      label: "research.tw.errorResearchRun",
+      error: resumeDrainMutation.isPending ? null : resumeDrainMutation.error,
+    },
+    {
       key: "first-pass-progress",
       label: "research.tw.errorFirstPassProgress",
       error: firstPassProgressQuery.isFetching ? null : firstPassProgressQuery.error,
@@ -2844,6 +2804,7 @@ export function TwResearchPage({
   const plainLanguageErrorKeys = new Set([
     "first-pass-batch",
     "research-run",
+    "first-pass-drain",
     "first-pass-progress",
   ]);
 
@@ -3018,6 +2979,13 @@ export function TwResearchPage({
       executionStatusMessage,
       executionState: researchRunQuery.data?.execution?.state ?? null,
       runIsActive,
+      drainPaused: researchRunQuery.data?.firstPassDrain
+        ? {
+            autoPaused: Boolean(researchRunQuery.data.firstPassDrain.autoPaused),
+            reason: researchRunQuery.data.firstPassDrain.autoPauseReason ?? null,
+          }
+        : null,
+      needsRestart: startRecovery,
     });
     if (!runSnapshotResolved) {
       return { ...model, primary: null, showStop: false, canStartNew: false };
@@ -3036,6 +3004,7 @@ export function TwResearchPage({
     researchUiStage,
     runIsActive,
     runSnapshotResolved,
+    startRecovery,
   ]);
 
   const collectStepModel: TwResearchCollectStepModel = {
@@ -3180,6 +3149,12 @@ export function TwResearchPage({
               candidateSetVersion <= 0 ||
               startTechnicalFromCandidateMutation.isPending
             }
+            resumeDisabled={
+              !runSnapshotResolved ||
+              startFullResearchMutation.isPending ||
+              resumeDrainMutation.isPending ||
+              creationPollPhase === "polling"
+            }
             exportPending={exportReportEvidenceMutation.isPending}
             examplePending={loadEvidenceExampleMutation.isPending}
             runId={
@@ -3236,6 +3211,10 @@ export function TwResearchPage({
             onPrimary={(action: ResearchStatusPrimaryAction) => {
               if (action === "start") {
                 requestStartResearch();
+                return;
+              }
+              if (action === "resume") {
+                requestResumeResearch();
                 return;
               }
               if (action === "start_technical") {

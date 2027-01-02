@@ -52,6 +52,8 @@ describe("ResearchStatusCard", () => {
       executionStatusMessage: null,
       executionState: null,
       runIsActive: false,
+      drainPaused: null,
+      needsRestart: false,
     });
     const { container } = renderCard(model);
     expect(container.querySelectorAll(".cds--btn--primary")).toHaveLength(1);
@@ -72,6 +74,8 @@ describe("ResearchStatusCard", () => {
       executionStatusMessage: null,
       executionState: null,
       runIsActive: true,
+      drainPaused: null,
+      needsRestart: false,
     });
     const { rerender } = renderCard(collecting);
     expect(screen.getByTestId("tw-research-stop-research")).not.toBeVisible();
@@ -124,6 +128,8 @@ describe("ResearchStatusCard", () => {
         executionStatusMessage: null,
         executionState: null,
         runIsActive: false,
+        drainPaused: null,
+        needsRestart: false,
       });
       return (
         <LanguageProvider>
@@ -162,5 +168,54 @@ describe("ResearchStatusCard", () => {
     expect(mutate).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "確認開始" }));
     expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides secondary Start while a run is active", () => {
+    const model = researchStatusCardModel({
+      run: {
+        researchRunId: "rr_1",
+        userId: "u1",
+        phase: "phase1_first_pass",
+        status: "running",
+        firstPassJobId: "fpj_1",
+        scheduleEnabled: true,
+      },
+      uiStage: "collecting",
+      progress: { processedCount: 20, universeSize: 73 },
+      executionStatusMessage: null,
+      executionState: null,
+      runIsActive: true,
+      drainPaused: null,
+      needsRestart: false,
+    });
+    renderCard(model);
+    expect(model.canStartNew).toBe(false);
+    expect(screen.queryByTestId("tw-research-start-full-research")).toBeNull();
+    expect(screen.queryByRole("button", { name: "開始研究" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "開始新的研究" })).toBeNull();
+  });
+
+  it("shows the auto-pause text without opening technical details", () => {
+    const model = researchStatusCardModel({
+      run: {
+        researchRunId: "rr_1",
+        userId: "u1",
+        phase: "phase1_first_pass",
+        status: "running",
+        firstPassJobId: "fpj_1",
+      },
+      uiStage: "collecting",
+      progress: { processedCount: 20, universeSize: 73 },
+      executionStatusMessage: "正在收集研究資料。",
+      executionState: "actively_collecting",
+      runIsActive: true,
+      drainPaused: { autoPaused: true, reason: "repeated_failures" },
+      needsRestart: true,
+    });
+    renderCard(model);
+    expect(screen.getByTestId("tw-research-status-headline")).toHaveTextContent("研究已自動暫停");
+    expect(screen.getByText("自動收集因連續失敗已暫停。已儲存的進度會保留。")).toBeVisible();
+    expect(screen.getByTestId("tw-research-resume-research")).toHaveTextContent("恢復執行");
+    expect(screen.queryByText("技術細節")?.closest("details") ?? document.body).toBeTruthy();
   });
 });

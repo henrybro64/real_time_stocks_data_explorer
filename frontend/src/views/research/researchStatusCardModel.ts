@@ -10,6 +10,62 @@ export type TwResearchUiStage =
   | "technical_analysis"
   | "results";
 
+/** Persisted ordinary-page workflow stage for one-primary-CTA rules (#361). */
+export function deriveResearchUiStage(
+  run: TwResearchRun | null | undefined,
+): TwResearchUiStage {
+  if (!run) return "select_scope";
+  const phase = String(run.phase ?? "");
+  const status = String(run.status ?? "");
+  const approved = String(run.gates?.candidateSelection ?? "") === "approved";
+  const phase2State = String(run.phase2Execution?.state ?? "");
+  const hasPersistedFirstPass = Boolean(
+    run.firstPassJobId || run.firstPassSnapshotId,
+  );
+  const failedOrCancelled =
+    ["failed", "cancelled"].includes(status) || phase2State === "failed";
+
+  // Failure/cancel must win over results — never present as a successful Stage-4 (#362).
+  if (failedOrCancelled) {
+    if (
+      phase === "phase2_technical" ||
+      phase2State === "failed" ||
+      (approved && run.technicalScanId)
+    ) {
+      return "technical_analysis";
+    }
+    if (phase === "phase1_first_pass") {
+      return hasPersistedFirstPass ? "collecting" : "select_scope";
+    }
+    if (hasPersistedFirstPass) {
+      return "collecting";
+    }
+    return "select_scope";
+  }
+
+  if (
+    phase === "awaiting_analyst_report_decision" ||
+    phase === "complete_evidence_ready" ||
+    status === "evidence_ready" ||
+    phase2State === "completed"
+  ) {
+    return "results";
+  }
+  if (phase === "phase2_technical" || (approved && run.technicalScanId)) {
+    return "technical_analysis";
+  }
+  if (approved && phase === "awaiting_analyst_candidate_selection") {
+    return "technical_analysis";
+  }
+  if (phase === "awaiting_analyst_candidate_selection" || status === "gated") {
+    return "awaiting_candidate_selection";
+  }
+  if (phase === "phase1_first_pass") {
+    return "collecting";
+  }
+  return "select_scope";
+}
+
 const ACTIVE_PHASES = new Set(["phase1_first_pass", "phase2_technical"]);
 const TERMINAL_STATUSES = new Set(["failed", "cancelled", "budget_exhausted"]);
 const JOB_TERMINAL = new Set([
@@ -32,6 +88,7 @@ const SCAN_TERMINAL = new Set([
 
 export type ResearchStatusPrimaryAction =
   | "start"
+  | "resume"
   | "go_to_selection"
   | "start_technical"
   | "view_results";
@@ -43,6 +100,8 @@ export type ResearchStatusCardInput = {
   executionStatusMessage: string | null;
   executionState: string | null;
   runIsActive: boolean;
+  drainPaused: { autoPaused: boolean; reason: string | null } | null;
+  needsRestart: boolean;
 };
 
 export type ResearchStatusCardModel = {
@@ -154,14 +213,138 @@ function detailFor(
   return { detailKey: fallback, detailParams: {} };
 }
 
+function resumePrimary(): ResearchStatusCardModel["primary"] {
+  return { action: "resume", labelKey: "research.tw.statusCard.resume" };
+}
+
+function autoPausedModel(
+  input: ResearchStatusCardInput,
+  showStop: boolean,
+): ResearchStatusCardModel {
+  const collecting = input.uiStage === "collecting" ? collectingProgress(input.progress) : null;
+  return {
+    step: stepForStage(input.uiStage),
+    headlineKey: "research.tw.statusCard.pausedHeadline",
+    detailKey: "research.tw.plainStatus.auto_paused",
+    detailParams: {},
+    progress: collecting,
+    primary: resumePrimary(),
+    showStop,
+    canStartNew: false,
+    tone: "attention",
+  };
+}
+
+function collectionPausedModel(
+  input: ResearchStatusCardInput,
+  showStop: boolean,
+): ResearchStatusCardModel {
+  const collecting = collectingProgress(input.progress);
+  return {
+    step: 2,
+    headlineKey: "research.tw.statusCard.collectionPausedHeadline",
+    ...detailFor(
+      input.executionStatusMessage,
+      collecting
+        ? "research.tw.statusCard.collectingDetail"
+        : "research.tw.statusCard.collectingDetailNoCount",
+    ),
+    detailParams: input.executionStatusMessage
+      ? { message: input.executionStatusMessage }
+      : collecting
+        ? { done: String(collecting.done), total: String(collecting.total) }
+        : {},
+    progress: collecting,
+    primary: resumePrimary(),
+    showStop,
+    canStartNew: false,
+    tone: "attention",
+  };
+}
+
+function collectingReadyModel(
+  input: ResearchStatusCardInput,
+  showStop: boolean,
+): ResearchStatusCardModel {
+  const collecting = collectingProgress(input.progress);
+  return {
+    step: 2,
+    headlineKey: "research.tw.statusCard.collectingReadyHeadline",
+    ...detailFor(
+      input.executionStatusMessage,
+      collecting
+        ? "research.tw.statusCard.collectingDetail"
+        : "research.tw.statusCard.collectingDetailNoCount",
+    ),
+    detailParams: input.executionStatusMessage
+      ? { message: input.executionStatusMessage }
+      : collecting
+        ? { done: String(collecting.done), total: String(collecting.total) }
+        : {},
+    progress: collecting,
+    primary: { action: "start", labelKey: "research.tw.startFullResearch" },
+    showStop,
+    canStartNew: false,
+    tone: "attention",
+  };
+}
+
+function collectingActiveModel(
+  input: ResearchStatusCardInput,
+  showStop: boolean,
+): ResearchStatusCardModel {
+  const collecting = collectingProgress(input.progress);
+  const running = Boolean(input.runIsActive);
+  return {
+    step: 2,
+    headlineKey: running
+      ? "research.tw.statusCard.collectingHeadline"
+      : "research.tw.statusCard.collectingReadyHeadline",
+    ...detailFor(
+      input.executionStatusMessage,
+      collecting
+        ? "research.tw.statusCard.collectingDetail"
+        : "research.tw.statusCard.collectingDetailNoCount",
+    ),
+    detailParams: input.executionStatusMessage
+      ? { message: input.executionStatusMessage }
+      : collecting
+        ? { done: String(collecting.done), total: String(collecting.total) }
+        : {},
+    progress: collecting,
+    primary: running
+      ? null
+      : { action: "start", labelKey: "research.tw.startFullResearch" },
+    showStop,
+    canStartNew: false,
+    tone: running ? "running" : "attention",
+  };
+}
+
+function pausedOrRestartModel(
+  input: ResearchStatusCardInput,
+  showStop: boolean,
+): ResearchStatusCardModel | null {
+  const run = input.run;
+  if (!run) return null;
+  if (input.drainPaused?.autoPaused) {
+    return autoPausedModel(input, showStop);
+  }
+  if (input.uiStage !== "collecting" || !input.needsRestart) return null;
+  if (run.firstPassJobId) return collectionPausedModel(input, showStop);
+  return collectingReadyModel(input, showStop);
+}
+
 export function researchStatusCardModel(
   input: ResearchStatusCardInput,
 ): ResearchStatusCardModel {
-  const { run, uiStage, progress, executionStatusMessage, runIsActive } = input;
+  const { run, uiStage, executionStatusMessage, runIsActive } = input;
   const showStop = Boolean(runIsActive && run?.firstPassJobId);
   if (run && TERMINAL_STATUSES.has(String(run.status ?? ""))) {
     return terminalModel(run, uiStage);
   }
+  const paused = pausedOrRestartModel(input, showStop);
+  if (paused) return paused;
   if (!run || uiStage === "select_scope") {
     return {
       step: 1,
@@ -175,33 +358,7 @@ export function researchStatusCardModel(
     };
   }
   if (uiStage === "collecting") {
-    const collecting = collectingProgress(progress);
-    const recovery = !run.firstPassJobId;
-    return {
-      step: 2,
-      headlineKey: runIsActive && !recovery
-        ? "research.tw.statusCard.collectingHeadline"
-        : "research.tw.statusCard.collectingReadyHeadline",
-      ...detailFor(
-        executionStatusMessage,
-        collecting
-          ? "research.tw.statusCard.collectingDetail"
-          : "research.tw.statusCard.collectingDetailNoCount",
-      ),
-      detailParams: executionStatusMessage
-        ? { message: executionStatusMessage }
-        : collecting
-          ? { done: String(collecting.done), total: String(collecting.total) }
-          : {},
-      progress: collecting,
-      primary:
-        runIsActive && !recovery
-          ? null
-          : { action: "start", labelKey: "research.tw.startFullResearch" },
-      showStop,
-      canStartNew: false,
-      tone: runIsActive && !recovery ? "running" : "attention",
-    };
+    return collectingActiveModel(input, showStop);
   }
   if (uiStage === "awaiting_candidate_selection") {
     return {
