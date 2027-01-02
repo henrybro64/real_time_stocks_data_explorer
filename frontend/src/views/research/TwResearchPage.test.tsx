@@ -2575,6 +2575,18 @@ describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", ()
     expect(await screen.findByTestId("tw-research-status-headline")).toBeInTheDocument();
     expect(screen.getByTestId("tw-research-status-card").textContent).not.toMatch(/\bgated\b/);
     await waitFor(() => {
+      expect(screen.getByTestId("tw-research-status-headline")).toHaveTextContent(
+        "技術分析已結束，但沒有任何股票產生可用的分析結果。",
+      );
+    });
+    expect(screen.getByTestId("tw-research-status-headline")).not.toHaveTextContent(
+      "技術分析尚未開始",
+    );
+    expect(screen.queryByTestId("tw-research-start-technical-from-candidates")).toBeNull();
+    expect(await screen.findByTestId("tw-research-start-full-research")).toHaveTextContent(
+      "開始研究",
+    );
+    await waitFor(() => {
       expect(screen.getByTestId("tw-research-plain-status")).toHaveTextContent(
         "技術分析已結束，但沒有任何股票產生可用的分析結果。",
       );

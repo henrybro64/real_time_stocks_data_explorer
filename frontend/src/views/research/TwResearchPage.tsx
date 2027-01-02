@@ -2971,11 +2971,25 @@ export function TwResearchPage({
         ? listedSnapshotId
         : null;
 
+  // The card describes the current run. Historical-job progress stays in the
+  // investor summary under technical details.
+  const statusCardProgress = useMemo(() => {
+    if (!browsingHistoricalFirstPassJob) return investorProgress;
+    const run = researchRunQuery.data;
+    const nested = run?.firstPassProgress as FirstPassProgressLike | null | undefined;
+    return {
+      processedCount:
+        run?.execution?.processedCount ?? nested?.processedCount ?? nested?.processed ?? null,
+      universeSize:
+        run?.execution?.universeSize ?? nested?.universeSize ?? nested?.total ?? null,
+    };
+  }, [browsingHistoricalFirstPassJob, investorProgress, researchRunQuery.data]);
+
   const statusCardModel = useMemo(() => {
     const model = researchStatusCardModel({
       run: researchRunQuery.data ?? null,
       uiStage: researchUiStage,
-      progress: investorProgress,
+      progress: statusCardProgress,
       executionStatusMessage,
       executionState: researchRunQuery.data?.execution?.state ?? null,
       runIsActive,
@@ -2998,8 +3012,8 @@ export function TwResearchPage({
   }, [
     browsingHistoricalFirstPassJob,
     executionStatusMessage,
-    investorProgress,
     membershipSaveIsPrimary,
+    statusCardProgress,
     researchRunQuery.data,
     researchUiStage,
     runIsActive,

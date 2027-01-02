@@ -321,6 +321,27 @@ function collectingActiveModel(
   };
 }
 
+function runBlockedWithoutResults(run: TwResearchRun): boolean {
+  return (
+    String(run.status ?? "") === "gated" &&
+    String(run.gates?.reportDecision ?? "") === "blocked_no_analyzed_results"
+  );
+}
+
+function blockedNoResultsModel(): ResearchStatusCardModel {
+  return {
+    step: 4,
+    headlineKey: "research.tw.blockedNoResults.status",
+    detailKey: "research.tw.blockedNoResults.nextAction",
+    detailParams: {},
+    progress: null,
+    primary: { action: "start", labelKey: "research.tw.startFullResearch" },
+    showStop: false,
+    canStartNew: false,
+    tone: "attention",
+  };
+}
+
 function pausedOrRestartModel(
   input: ResearchStatusCardInput,
   showStop: boolean,
@@ -342,6 +363,9 @@ export function researchStatusCardModel(
   const showStop = Boolean(runIsActive && run?.firstPassJobId);
   if (run && TERMINAL_STATUSES.has(String(run.status ?? ""))) {
     return terminalModel(run, uiStage);
+  }
+  if (run && runBlockedWithoutResults(run)) {
+    return blockedNoResultsModel();
   }
   const paused = pausedOrRestartModel(input, showStop);
   if (paused) return paused;

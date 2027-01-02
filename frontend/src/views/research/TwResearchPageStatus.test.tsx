@@ -2651,6 +2651,8 @@ describe("truthful First-Pass execution messaging (#371)", () => {
     });
     expect(screen.getByTestId("tw-research-execution-status")).toHaveTextContent(SAVED_ZH);
     expect(screen.getByTestId("tw-research-execution-status")).toHaveTextContent(/13\/73/);
+    expect(screen.getByTestId("tw-research-status-progress")).toHaveTextContent("已處理 13／73");
+    expect(screen.getByTestId("tw-research-status-progress")).not.toHaveTextContent("10／10");
     expect(screen.getByTestId("tw-research-plain-status")).toHaveAttribute(
       "data-bucket",
       "ready_for_candidates",

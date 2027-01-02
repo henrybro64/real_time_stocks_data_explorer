@@ -273,6 +273,35 @@ describe("researchStatusCardModel", () => {
     expect(card.tone).toBe("attention");
   });
 
+  it("blocked no-results run offers start research instead of start technical", () => {
+    const card = model({
+      run: run({
+        phase: "phase2_technical",
+        status: "gated",
+        technicalScanId: "scan_1",
+        firstPassJobId: "fpj_1",
+        gates: {
+          candidateSelection: "approved",
+          reportDecision: "blocked_no_analyzed_results",
+        },
+      }),
+      uiStage: "technical_analysis",
+      runIsActive: false,
+    });
+    expect(card.headlineKey).toBe("research.tw.blockedNoResults.status");
+    expect(card.detailKey).toBe("research.tw.blockedNoResults.nextAction");
+    expect(card.primary).toEqual({
+      action: "start",
+      labelKey: "research.tw.startFullResearch",
+    });
+    expect(card.primary?.action).not.toBe("start_technical");
+    expect(card.canStartNew).toBe(false);
+    expect(card.showStop).toBe(false);
+    const copy = rendered([card.headlineKey, card.detailKey]);
+    expect(copy).toMatch(/no stock produced a usable result|沒有任何股票產生可用的分析結果/);
+    expect(copy).not.toMatch(/has not started|尚未開始/);
+  });
+
   it("phase1 with no job keeps the not-started copy and a start action", () => {
     const card = model({
       run: run({ firstPassJobId: null, status: "queued" }),
