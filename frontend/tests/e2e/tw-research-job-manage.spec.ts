@@ -30,6 +30,11 @@ async function openResearchWithJobs(
   });
   await page.goto("/research/tw");
   await expect(page.getByTestId("tw-research-tabs")).toBeVisible();
+  const manage = page.getByTestId("tw-research-manage-job");
+  await expect(manage).toBeVisible();
+  if (!(await manage.evaluate((node) => (node as HTMLDetailsElement).open))) {
+    await manage.locator("summary").click();
+  }
   await expect(page.getByTestId("tw-research-job-delete")).toBeVisible();
 }
 

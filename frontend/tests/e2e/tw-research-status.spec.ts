@@ -190,7 +190,7 @@ test("10/10 batch failed shows names and plain reasons", async ({ page }) => {
   );
   // Batch button lives under Advanced in the evidence tab.
   const batchBtn = page.getByTestId("tw-research-run-first-pass-batch");
-  await batchBtn.locator("xpath=ancestor::details[@data-testid='tw-research-advanced-details']").locator("summary").click();
+  await batchBtn.locator("xpath=ancestor::details[1]/summary").click();
   await batchBtn.click();
   await expect(page.getByTestId("tw-research-batch-all-failed")).toContainText(
     "本批 10 檔資料收集失敗",
@@ -237,7 +237,7 @@ test("ready for candidates once a snapshot exists", async ({ page }) => {
     "ready_for_candidates",
   );
   await expect(page.getByTestId("tw-research-next-action")).toContainText(
-    "儲存要深入分析的股票",
+    "勾選要深入分析的股票",
   );
   // complete_attempted must not read as "完整"/"Complete" in the job dropdown.
   const history = page.getByTestId("tw-research-first-pass-job-history");

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -89,7 +89,7 @@ vi.mock("../../services/api/twResearch", async () => {
     listTwResearchFirstPassJobs: vi.fn(async () => []),
     submitTwResearchCandidateSet: vi.fn(),
     createTwResearchTechnicalScanFromCandidateSet: vi.fn(),
-    fetchTwResearchFirstPassSymbols: vi.fn(),
+    fetchTwResearchFirstPassSymbols: vi.fn(async () => ({ records: [], total: 0 })),
     fetchTwResearchFirstPassManifest: vi.fn(),
     fetchTwResearchFirstPassChunk: vi.fn(async () => ({ chunkIndex: 0, rows: [] })),
     fetchTwResearchFirstPassProgress: vi.fn(async (jobId: string) => ({
@@ -130,6 +130,41 @@ vi.mock("../../services/api/twResearch", async () => {
     })),
   };
 });
+
+const PICK_SYMBOLS = {
+  total: 3,
+  records: [
+    {
+      stockId: "TW:2330",
+      displayLabel: "台積電 (2330)",
+      status: "ok",
+      sectorThemeKeys: ["tw-semiconductor"],
+    },
+    {
+      stockId: "TW:2303",
+      displayLabel: "聯華電子 (2303)",
+      status: "ok",
+      sectorThemeKeys: ["tw-semiconductor"],
+    },
+    {
+      stockId: "TW:2454",
+      displayLabel: "聯發科技 (2454)",
+      status: "partial",
+      sectorThemeKeys: ["tw-ic-design"],
+    },
+  ],
+};
+
+async function selectPickStocks(user: ReturnType<typeof userEvent.setup>, stockIds: string[]) {
+  vi.mocked(fetchTwResearchFirstPassSymbols).mockResolvedValue(PICK_SYMBOLS);
+  for (const stockId of stockIds) {
+    const row = await screen.findByTestId(`tw-research-pick-row-${stockId}`);
+    const checkbox = within(row).getByRole("checkbox");
+    if (!(checkbox as HTMLInputElement).checked) {
+      await user.click(checkbox);
+    }
+  }
+}
 
 function renderPage(props: { initialScanId?: string | null } = {}) {
   const client = new QueryClient({
@@ -883,6 +918,18 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
 
   it("preserves unsaved candidate edits on version conflict", async () => {
     const user = userEvent.setup();
+    vi.mocked(listTwResearchFirstPassJobs).mockResolvedValue([
+      {
+        jobId: "fpj_conflict",
+        status: "completed",
+        qualityStatus: "complete_attempted",
+        activeSnapshotId: "snap_a",
+      },
+    ]);
+    vi.mocked(fetchTwResearchFirstPassManifest).mockResolvedValue({
+      snapshotId: "snap_a",
+      contentDigest: "d".repeat(64),
+    });
     vi.mocked(fetchTwResearchLatestCandidateSet)
       .mockResolvedValueOnce({
         version: 1,
@@ -890,7 +937,7 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
         firstPassSnapshotId: "snap_a",
         firstPassDigest: "d".repeat(64),
       })
-      .mockResolvedValueOnce({
+      .mockResolvedValue({
         version: 2,
         stockIds: ["TW:2454"],
         firstPassSnapshotId: "snap_a",
@@ -905,27 +952,17 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
     );
 
     renderPage();
+    await selectPickStocks(user, ["TW:2330", "TW:2303"]);
     await waitFor(() => {
-      expect(fetchTwResearchLatestCandidateSet).toHaveBeenCalled();
+      expect(screen.getByTestId("tw-research-start-pick-technical")).toBeEnabled();
     });
-    const draft = await screen.findByTestId("tw-research-candidate-ids");
-    // Set the draft atomically — user.clear+type can race on controlled textareas in CI
-    // and leave a duplicated prefix (e.g. "TW:2330TW:2330").
-    fireEvent.change(draft, { target: { value: "TW:2330\nTW:2303" } });
-    await waitFor(() => {
-      expect(draft).toHaveValue("TW:2330\nTW:2303");
-    });
-    await user.click(
-      screen.getByRole("button", {
-        name: /儲存要深入分析的股票|Save stocks for deeper analysis/i,
-      }),
-    );
+    await user.click(screen.getByTestId("tw-research-start-pick-technical"));
 
-    expect(await screen.findByTestId("tw-research-candidate-proposed")).toHaveValue(
-      "TW:2330\nTW:2303",
-    );
-    expect(screen.getByTestId("tw-research-candidate-committed")).toHaveValue("TW:2454");
-    expect(screen.getByTestId("tw-research-candidate-ids")).toHaveValue("TW:2330\nTW:2303");
+    expect(await screen.findByTestId("tw-research-candidate-conflict")).toBeInTheDocument();
+    expect(screen.getByTestId("tw-research-pick-chip-TW:2330")).toBeInTheDocument();
+    expect(screen.getByTestId("tw-research-pick-chip-TW:2303")).toBeInTheDocument();
+    expect(screen.getByTestId("tw-research-candidate-use-server")).toBeInTheDocument();
+    expect(screen.getByTestId("tw-research-candidate-keep-mine")).toBeInTheDocument();
   });
 
   it("uses server-side evidence search parameters", async () => {
@@ -1064,14 +1101,8 @@ describe("TwResearchPage reliability UX (#335–#337)", () => {
       if (enabled) {
         const start = await screen.findByTestId("tw-research-start-technical-from-candidates");
         await waitFor(() => expect(start).toBeEnabled());
-        expect(screen.queryByTestId("tw-research-technical-gate-hint")).toBeNull();
         expect(screen.queryByText(/^請先/)).toBeNull();
       } else {
-        await waitFor(() =>
-          expect(screen.getByTestId("tw-research-technical-gate-hint")).toHaveTextContent(
-            /^請先/,
-          ),
-        );
         expect(await screen.findByTestId("tw-research-go-to-selection")).toBeEnabled();
         expect(screen.queryByTestId("tw-research-start-technical-from-candidates")).toBeNull();
       }
@@ -1921,7 +1952,7 @@ describe("TwResearchPage one primary CTA per stage (#361)", () => {
   const STAGE_CTA_TEST_IDS = [
     "tw-research-start-full-research",
     "tw-research-save-membership",
-    "tw-research-approve-candidates",
+    "tw-research-start-pick-technical",
     "tw-research-start-technical-from-candidates",
   ] as const;
 
@@ -2251,18 +2282,12 @@ describe("TwResearchPage stage-4 flow (#361)", () => {
     expect(screen.queryByTestId("tw-research-history")).not.toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getByTestId("tw-research-approve-candidates")).toBeEnabled();
+      expect(screen.getByTestId("tw-research-start-pick-technical")).toBeEnabled();
     });
-    await user.click(screen.getByTestId("tw-research-approve-candidates"));
+    await user.click(screen.getByTestId("tw-research-start-pick-technical"));
     await waitFor(() => {
       expect(submitTwResearchCandidateSet).toHaveBeenCalled();
     });
-
-    // After approval refetch, Start technical becomes available.
-    await waitFor(() => {
-      expect(screen.getByTestId("tw-research-start-technical-from-candidates")).toBeEnabled();
-    });
-    await user.click(screen.getByTestId("tw-research-start-technical-from-candidates"));
     await waitFor(() => {
       expect(createTwResearchTechnicalScanFromCandidateSet).toHaveBeenCalled();
     });
@@ -2333,6 +2358,14 @@ describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", ()
       firstPassSnapshotId: "fp_new",
       gates: { candidateSelection: "pending" },
     } as never);
+    vi.mocked(listTwResearchFirstPassJobs).mockResolvedValue([
+      {
+        jobId: "fpj_new",
+        status: "completed",
+        qualityStatus: "complete_attempted",
+        activeSnapshotId: "fp_new",
+      },
+    ]);
     vi.mocked(fetchTwResearchLatestCandidateSet).mockResolvedValue({
       version: 4,
       stockIds: ["TW:2303"],
@@ -2347,12 +2380,11 @@ describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", ()
     });
 
     renderPage();
-    const draft = await screen.findByTestId("tw-research-candidate-ids");
-    fireEvent.change(draft, { target: { value: "TW:2330" } });
+    await selectPickStocks(user, ["TW:2330"]);
     await waitFor(() => {
-      expect(screen.getByTestId("tw-research-approve-candidates")).toBeEnabled();
+      expect(screen.getByTestId("tw-research-start-pick-technical")).toBeEnabled();
     });
-    await user.click(screen.getByTestId("tw-research-approve-candidates"));
+    await user.click(screen.getByTestId("tw-research-start-pick-technical"));
     await waitFor(() => {
       expect(submitTwResearchCandidateSet).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2439,12 +2471,11 @@ describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", ()
     });
     expect(fetchTwResearchFirstPassChunk).toHaveBeenCalledWith("snap_b", 0);
 
-    const draft = await screen.findByTestId("tw-research-candidate-ids");
-    fireEvent.change(draft, { target: { value: "TW:2330" } });
+    await selectPickStocks(user, ["TW:2330"]);
     await waitFor(() => {
-      expect(screen.getByTestId("tw-research-approve-candidates")).toBeEnabled();
+      expect(screen.getByTestId("tw-research-start-pick-technical")).toBeEnabled();
     });
-    await user.click(screen.getByTestId("tw-research-approve-candidates"));
+    await user.click(screen.getByTestId("tw-research-start-pick-technical"));
     await waitFor(() => {
       expect(submitTwResearchCandidateSet).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2453,6 +2484,7 @@ describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", ()
         }),
       );
     });
+    expect(fetchTwResearchFirstPassSymbols).toHaveBeenCalledWith("fpj_a", { limit: 200 });
   });
 
   it.each([
@@ -2486,7 +2518,7 @@ describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", ()
       }),
       message: "第一輪資料已更新，與頁面上的資料不一致，請重新整理頁面後再核准。",
     },
-  ])("shows a plain-language error when approve fails with $name (#428)", async ({ error, message }) => {
+  ])("shows a plain-language error when approve fails with $name (#428)", async ({ name, error, message }) => {
     const user = userEvent.setup();
     vi.mocked(fetchTwResearchRunCurrent).mockResolvedValue({
       researchRunId: "rr_new",
@@ -2497,6 +2529,18 @@ describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", ()
       firstPassSnapshotId: "fp_new",
       gates: { candidateSelection: "pending" },
     } as never);
+    vi.mocked(listTwResearchFirstPassJobs).mockResolvedValue([
+      {
+        jobId: "fpj_new",
+        status: "completed",
+        qualityStatus: "complete_attempted",
+        activeSnapshotId: "fp_new",
+      },
+    ]);
+    vi.mocked(fetchTwResearchFirstPassManifest).mockResolvedValue({
+      snapshotId: "fp_new",
+      contentDigest: "b".repeat(64),
+    });
     vi.mocked(fetchTwResearchLatestCandidateSet).mockRejectedValue(
       new ApiError("missing", {
         status: 404,
@@ -2507,13 +2551,18 @@ describe("TwResearchPage snapshot provenance and truthful copy (#428, #408)", ()
     vi.mocked(submitTwResearchCandidateSet).mockRejectedValue(error);
 
     renderPage();
-    const draft = await screen.findByTestId("tw-research-candidate-ids");
-    fireEvent.change(draft, { target: { value: "TW:2330" } });
+    await selectPickStocks(user, ["TW:2330"]);
     await waitFor(() => {
-      expect(screen.getByTestId("tw-research-approve-candidates")).toBeEnabled();
+      expect(screen.getByTestId("tw-research-start-pick-technical")).toBeEnabled();
     });
-    await user.click(screen.getByTestId("tw-research-approve-candidates"));
+    await user.click(screen.getByTestId("tw-research-start-pick-technical"));
+    if (name === "version mismatch") {
+      expect(await screen.findByTestId("tw-research-candidate-conflict")).toBeInTheDocument();
+      expect(screen.queryByTestId("tw-research-candidate-save-error")).toBeNull();
+      return;
+    }
     expect(await screen.findByTestId("tw-research-candidate-save-error")).toHaveTextContent(message);
+    expect(screen.queryByTestId("tw-research-candidate-conflict")).toBeNull();
   });
 
   it("localizes gated, pass, fail, and not-run codes and marks unverified monthly (#408)", async () => {

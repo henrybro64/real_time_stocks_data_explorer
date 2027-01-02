@@ -52,6 +52,16 @@ function awaitingFixture(): E2eTwResearchFirstPassFixture {
     phase2Execution: null,
     technicalResults: null,
     technicalScan: null,
+    symbolsResult: {
+      jobId: JOB_ID,
+      total: FROZEN_STOCK_IDS.length,
+      records: FROZEN_STOCK_IDS.map((stockId) => ({
+        stockId,
+        displayLabel: stockId.replace("TW:", ""),
+        status: "ok",
+        sectorThemeKeys: ["tw-semiconductor"],
+      })),
+    },
   };
 }
 
@@ -84,30 +94,37 @@ async function openResearch(page: Page) {
 }
 
 test.describe("TW research approved candidate gate survives reload (#411)", () => {
-  test("save candidates, reload, and 開始技術分析 is enabled", async ({ page }) => {
+  test("start technical analysis from the checklist, then reload keeps the submitted selection", async ({
+    page,
+  }) => {
     await openResearch(page);
 
     await expect(page.getByTestId("tw-research-start-technical-from-candidates")).toHaveCount(0);
-    await expect(page.getByTestId("tw-research-technical-gate-hint")).toBeVisible();
 
-    await page.getByTestId("tw-research-candidate-ids").fill("2303\n2330");
-    const approve = page.getByTestId("tw-research-approve-candidates");
-    await expect(approve).toBeEnabled({ timeout: 15_000 });
+    for (const stockId of ["TW:2303", "TW:2330"]) {
+      const row = page.getByTestId(`tw-research-pick-row-${stockId}`);
+      await row.scrollIntoViewIfNeeded();
+      await row.locator("label.cds--checkbox-label").click();
+    }
+    const start = page.getByTestId("tw-research-start-pick-technical");
+    await expect(start).toBeEnabled({ timeout: 15_000 });
     const saveResponse = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
         new URL(response.url()).pathname === "/api/tw-research/candidate-sets",
     );
-    await approve.click();
+    await start.click();
     expect((await saveResponse).ok()).toBe(true);
-    const start = page.getByTestId("tw-research-start-technical-from-candidates");
-    await expect(start).toBeEnabled({ timeout: 15_000 });
+    await expect(page.getByTestId("tw-research-pick-readonly-note")).toBeVisible({
+      timeout: 15_000,
+    });
 
     await page.reload();
     await expect(page.getByTestId("tw-research-page")).toBeVisible();
-    const startAfterReload = page.getByTestId("tw-research-start-technical-from-candidates");
-    await expect(startAfterReload).toBeEnabled({ timeout: 15_000 });
-    await expect(page.getByTestId("tw-research-technical-gate-hint")).toHaveCount(0);
-    await expect(page.getByText(/^請先在上方核准並儲存候選股票/)).toHaveCount(0);
+    await expect(page.getByTestId("tw-research-pick-readonly-note")).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByTestId("tw-research-pick-chip-TW:2303")).toBeVisible();
+    await expect(page.getByTestId("tw-research-pick-chip-TW:2330")).toBeVisible();
   });
 });

@@ -145,10 +145,11 @@ async function measureDefaultStep2(page: Page) {
 }
 
 /**
- * Default Step 2 for the mid-run fixture measured on #406 (main @ e3727445) with
- * the same mocked API: 4 visible sections, 3 visible summaries, 46 text lines.
+ * Default Step 2 for the mid-run fixture. #408 PR2 merged the two identical
+ * advanced disclosures and collapsed manage actions, so the default text is
+ * shorter than the #406 measurement (46 lines). Sections and summaries stay 4 / 3.
  */
-const PR406_DEFAULT_STEP2 = { sections: 4, summaries: 3, lineCount: 46 };
+const PR406_DEFAULT_STEP2 = { sections: 4, summaries: 3, lineCount: 40 };
 
 test("default view: no stage view, no pipeline fetch, Step 2 unchanged vs #406", async ({ page }) => {
   const pipelineRequests: string[] = [];

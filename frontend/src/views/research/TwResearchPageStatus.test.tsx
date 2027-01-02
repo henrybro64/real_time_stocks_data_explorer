@@ -58,7 +58,7 @@ vi.mock("../../services/api/twResearch", async () => {
       throw new ApiError("missing", { status: 404, detail: "x", kind: "not_found" });
     }),
     fetchTwResearchFirstPassProgress: vi.fn(),
-    fetchTwResearchFirstPassSymbols: vi.fn(),
+    fetchTwResearchFirstPassSymbols: vi.fn(async () => ({ records: [], total: 0 })),
     runTwResearchFirstPassBatch: vi.fn(),
     advanceTwResearchRunGate: vi.fn(async () => ({})),
     startTwResearchRun: vi.fn(),
@@ -247,6 +247,7 @@ beforeEach(() => {
   vi.mocked(fetchTwResearchFirstPassProgress).mockClear();
   vi.mocked(listTwResearchFirstPassJobs).mockClear();
   vi.mocked(fetchTwResearchFirstPassSymbols).mockReset();
+  vi.mocked(fetchTwResearchFirstPassSymbols).mockResolvedValue({ records: [], total: 0 });
   vi.mocked(runTwResearchFirstPassBatch).mockReset();
   vi.mocked(advanceTwResearchRunGate).mockResolvedValue({} as never);
 });
@@ -578,7 +579,7 @@ describe("TwResearchPage investor status scenarios (#350/#351)", () => {
     renderPage();
     await waitForBucket("ready_for_candidates");
     expect(screen.getByTestId("tw-research-next-action")).toHaveTextContent(
-      "儲存要深入分析的股票",
+      "勾選要深入分析的股票",
     );
   });
 
@@ -684,9 +685,10 @@ describe("TwResearchPage default UI hides internal terms (#351)", () => {
       if (tabEl) await user.click(tabEl);
     }
 
-    expect(await screen.findByTestId("tw-research-job-delete")).toBeInTheDocument();
+    expect(await screen.findByTestId("tw-research-manage-job")).toBeInTheDocument();
+    expect(screen.getByTestId("tw-research-job-delete")).toBeInTheDocument();
     expect(screen.getByTestId("tw-research-job-archive")).toBeInTheDocument();
-    expect(screen.getByTestId("tw-research-job-cancel")).toBeInTheDocument();
+    expect(screen.queryByTestId("tw-research-job-cancel")).toBeNull();
 
     await user.click(screen.getByTestId("tw-research-job-archive"));
     expect(await screen.findByTestId("tw-research-confirm-modal")).toBeInTheDocument();
